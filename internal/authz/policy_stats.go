@@ -9,6 +9,8 @@ package authz
 //	stats.company.read     S: company_member (recruiter), company_admin/owner; platform_admin
 //	stats.university.read  S: university_rep, career_staff; platform_admin
 //	stats.queues.read      every platform role (admin surface; BE-196)
+//	stats.home.read        S: the panel roles of the three panels above on the org; platform_admin
+//	                       (not on a sensitive club) (BE-234, k38)
 //
 // Resources (03 §3.5): the org panels pass the TypeOrg resource of the
 // path's org (org_kind, org_status) and, for the club panel, Attrs
@@ -21,6 +23,13 @@ package authz
 // 403 without the role. The queue sizes are open to every platform role:
 // each counter is gated again by its queue's own list action (k37), so the
 // action only says "may ask which of the queues it works are how long".
+// The org panels' home page (stats.home.read, k38) is any panel role's on
+// its org, whatever the org's kind: the roles are kind-bound, so a club's
+// home is its club_admin's, a company's its recruiter's, company_admin's and
+// owner's, a university's its university_rep's and career_staff's; it
+// takes the club panel's visibility (a sensitive club's home is its
+// members' only, Y2). Each figure of the home page is gated again by the
+// list action of the module that owns it (the rule of BE-192, k37).
 // MFA follows from the role paths (k-mfa: uni, cma, pad; not cla, cmm,
 // career_staff).
 func statsPolicy() Policy {
@@ -29,7 +38,7 @@ func statsPolicy() Policy {
 			switch act {
 			case StatsPlatformRead, StatsQueuesRead:
 				return r.Type == TypeAdminSurface && AdminSurfaceVisible(a)
-			case StatsClubRead:
+			case StatsClubRead, StatsHomeRead:
 				if r.Type != TypeOrg {
 					return false
 				}
@@ -53,34 +62,35 @@ func statsPolicy() Policy {
 			default:
 			}
 			var gs []Grant
-			if act != StatsClubRead || !r.Flag(AttrSensitive) { // Y2: no staff on a sensitive club
+			if (act != StatsClubRead && act != StatsHomeRead) || !r.Flag(AttrSensitive) { // Y2: no staff on a sensitive club
 				gs = append(gs, pad)
 			}
 			if r.OrgID == nil {
 				return gs
 			}
 			org := *r.OrgID
-			switch act {
-			case StatsClubRead:
-				if a.HasOrgRole(org, MemberClubAdmin) {
-					gs = append(gs, Grant{Role: RoleClubAdmin})
-				}
-			case StatsCompanyRead:
+			home := act == StatsHomeRead // k38: every panel role of the org, whatever its kind
+			if !home && act != StatsClubRead && act != StatsCompanyRead && act != StatsUniversityRead {
+				return nil
+			}
+			if (home || act == StatsClubRead) && a.HasOrgRole(org, MemberClubAdmin) {
+				gs = append(gs, Grant{Role: RoleClubAdmin})
+			}
+			if home || act == StatsCompanyRead {
 				if a.HasOrgRole(org, MemberRecruiter) {
 					gs = append(gs, Grant{Role: RoleCompanyMember})
 				}
 				if a.HasOrgRole(org, MemberCompanyAdmin, MemberCompanyOwner) {
 					gs = append(gs, Grant{Role: RoleCompanyAdmin})
 				}
-			case StatsUniversityRead:
+			}
+			if home || act == StatsUniversityRead {
 				if a.HasOrgRole(org, MemberUniversityRep) {
 					gs = append(gs, Grant{Role: RoleUniversityRep})
 				}
 				if a.HasOrgRole(org, MemberCareerStaff) {
 					gs = append(gs, Grant{Role: RoleCareerStaff})
 				}
-			default:
-				return nil
 			}
 			return asMember(a, r, gs) // BE-214: a member reads its org's panel as a member
 		},

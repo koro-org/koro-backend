@@ -1,5 +1,6 @@
 // Action constants of the stats module (BE-163; 03 §5.23 doc patch): the
-// panel summaries of SR §8 and the platform roles' queue sizes (BE-196).
+// panel summaries of SR §8, the platform roles' queue sizes (BE-196) and
+// the org panels' home page (BE-234).
 // TestActions_CountMatchesDesign and TestActions_MatchDesignDoc pin the
 // content.
 
@@ -12,6 +13,7 @@ const (
 	StatsCompanyRead    Action = "stats.company.read"
 	StatsUniversityRead Action = "stats.university.read"
 	StatsQueuesRead     Action = "stats.queues.read"
+	StatsHomeRead       Action = "stats.home.read"
 )
 
 // statsActions lists the HTTP actions of stats in 03 §5.23 order.
@@ -21,4 +23,5 @@ var statsActions = []Action{
 	StatsCompanyRead,
 	StatsUniversityRead,
 	StatsQueuesRead,
+	StatsHomeRead,
 }

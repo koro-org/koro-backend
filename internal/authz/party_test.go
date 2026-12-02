@@ -58,7 +58,7 @@ var staffOnOwnSurface = []authz.Action{
 	authz.PartiesDocumentRead, authz.PartiesPayeeList, authz.PartiesPayeeRead, authz.PartiesBankAccountList,
 	authz.PartiesBankAccountSubmit,
 	// stats (pad)
-	authz.StatsClubRead, authz.StatsCompanyRead, authz.StatsUniversityRead,
+	authz.StatsClubRead, authz.StatsCompanyRead, authz.StatsUniversityRead, authz.StatsHomeRead,
 	// ingest (pad)
 	authz.IngestSuggestionList,
 }

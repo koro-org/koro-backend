@@ -6,6 +6,7 @@ import (
 	"uuid"
 
 	"koro/internal/authz"
+	"koro/internal/catalog"
 	"koro/internal/directory"
 	"koro/internal/entitlements"
 	"koro/internal/events"
@@ -15,6 +16,7 @@ import (
 	"koro/internal/orders"
 	"koro/internal/orgs"
 	"koro/internal/outreach"
+	"koro/internal/parties"
 	"koro/internal/students"
 )
 
@@ -127,4 +129,29 @@ type DataRequests interface {
 // (identity.EduQueueStatistics: identity.edu_verification.list).
 type StudentDocuments interface {
 	PendingEduDocuments(ctx context.Context, a authz.Actor) (int, error)
+}
+
+// The ports of the org panels' home page (BE-234; home.go) that are the
+// modules' own gated reads: the module authorises the caller with its list
+// action and stats leaves the figure out when it refuses (403/404).
+
+// Suggestions counts a club's event suggestions the caller may list
+// (ingest's listClubImportedEvents read, ingest.suggestion.list): up to
+// limit of them, more when there are others. ingest is stats' layer (L13),
+// so the composition root adapts its service to plain types, read at call
+// time (cmd/koro/wire_stats.go).
+type Suggestions interface {
+	PendingSuggestions(ctx context.Context, a authz.Actor, clubOrgID uuid.UUID, limit int) (count int, more bool, err error)
+}
+
+// Payees lists the org's payees with their approved bank account
+// (parties.payee.list): the home page only asks whether one can be paid.
+type Payees interface {
+	ListOrgPayees(ctx context.Context, a authz.Actor, orgID uuid.UUID) ([]parties.PayeeView, error)
+}
+
+// OrgOfferings lists the org's offerings, drafts included
+// (catalog.offering.list_org): the home page only asks whether it has one.
+type OrgOfferings interface {
+	ListOrgOfferings(ctx context.Context, a authz.Actor, orgID uuid.UUID, q catalog.OrgQuery) (catalog.OfferingPage, error)
 }

@@ -11,7 +11,7 @@ import (
 	"koro/internal/platform/httpx/op"
 )
 
-// Register adds the stats operations (04 §2.23, BE-163, BE-196) to api. svc may be
+// Register adds the stats operations (04 §2.23, BE-163, BE-196, BE-234) to api. svc may be
 // nil (`koro openapi`): handlers only touch it when called.
 func Register(api huma.API, svc Service) {
 	h := handler{svc: svc}
@@ -70,6 +70,18 @@ func Register(api huma.API, svc Service) {
 			"activity, a sensitive club's staying empty; a filter that is not the university's is 422 (BE-190). " +
 			"Default range: the last 12 calendar months. Another kind of org is not found." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsUniversityRead), Surface: op.SurfaceOrg, QuerySyntax: rangeSyntax}, h.university)
+
+	op.Register(api, "stats", huma.Operation{
+		OperationID: "getOrgHomeSummary", Method: http.MethodGet, Path: "/orgs/{org_id}/stats/home",
+		Summary: "Get an org panel's home page",
+		Description: "What waits for the caller now and four figures of the last 30 days, for a club, a company or a " +
+			"university panel (BE-234): the to-do counts of the org's kind, a club's next event and the metrics. Only " +
+			"what the caller may work is in the answer: each to-do item, the next event and the metrics are gated by " +
+			"the list action of the module that owns them and are missing (not null) without it; a count of 0 means " +
+			"nothing to do. Counts and the next event's title and time only, no person. Any panel role of the org " +
+			"reads it (club_admin; recruiter, company_admin; university_rep, career_staff) and platform_admin; " +
+			"another kind of org is not found.",
+	}, op.Meta{Action: string(authz.StatsHomeRead), Surface: op.SurfaceOrg}, h.home)
 }
 
 type handler struct {
@@ -206,4 +218,24 @@ func (h handler) university(ctx context.Context, in *universityInput) (*universi
 		return nil, err
 	}
 	return &universityOutput{Body: st}, nil
+}
+
+type homeInput struct {
+	OrgID string `path:"org_id" doc:"Org ID"`
+}
+
+type homeOutput struct {
+	Body HomeSummary
+}
+
+func (h handler) home(ctx context.Context, in *homeInput) (*homeOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st, err := h.svc.Home(ctx, a, httpx.ParseID(in.OrgID))
+	if err != nil {
+		return nil, err
+	}
+	return &homeOutput{Body: st}, nil
 }

@@ -8,6 +8,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
+	"koro/internal/orgs"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/obs"
 	"koro/internal/stats"
@@ -20,7 +21,7 @@ func (w *statsWiring) useMemStore() {}
 // TestWire_StatsReadsEveryModuleAndRoutes (BE-163): stats builds over the
 // Statistics reads of the modules that own the rows (each asserted on its
 // service), answers the platform panel over the in-memory stores and
-// registers its five read operations on the admin and org surfaces.
+// registers its six read operations on the admin and org surfaces.
 func TestWire_StatsReadsEveryModuleAndRoutes(t *testing.T) {
 	t.Parallel()
 	c := newTestContainer(t)
@@ -51,6 +52,7 @@ func TestWire_StatsReadsEveryModuleAndRoutes(t *testing.T) {
 		{"/api/v1/orgs/{org_id}/stats/club", "getClubStats", "org"},
 		{"/api/v1/orgs/{org_id}/stats/company", "getCompanyStats", "org"},
 		{"/api/v1/orgs/{org_id}/stats/university", "getUniversityStats", "org"},
+		{"/api/v1/orgs/{org_id}/stats/home", "getOrgHomeSummary", "org"},
 	} {
 		p := paths[tc.path]
 		if p == nil || p.Get == nil || p.Get.OperationID != tc.id {
@@ -122,5 +124,46 @@ func TestWire_StatsQueuesGatedByTheModules(t *testing.T) {
 		if _, err := c.stats.svc.Queues(t.Context(), p.Actor); !errors.Is(err, authz.ErrForbidden) {
 			t.Errorf("%s: Queues err = %v, want 403", name, err)
 		}
+	}
+}
+
+// TestWire_StatsHomeReadsTheModulesGatedReads (BE-234, k38): over the real
+// modules (in-memory stores), a club_admin's home page holds every to-do
+// item of the club, its event suggestions through ingest's own gated read
+// resolved at call time (ingest is built after stats); without ingest the
+// item is left out, not an error.
+func TestWire_StatsHomeReadsTheModulesGatedReads(t *testing.T) {
+	t.Parallel()
+	c := newTestContainer(t)
+	if err := c.build(); err != nil {
+		t.Fatal(err)
+	}
+	club, now := authztest.ID("club_a"), c.infra.clock.Now()
+	if _, ok, err := c.orgs.store.InsertOrg(t.Context(), orgs.Org{ID: club, Kind: orgs.KindClub, Name: "Ana Sayfa Kulübü",
+		Slug: "ana-sayfa-kulubu", Status: orgs.StatusActive, VerifiedAt: &now, CreatedAt: now, UpdatedAt: now}); err != nil || !ok {
+		t.Fatalf("org: %v %v", ok, err)
+	}
+	admin, _ := authztest.Get("club_admin")
+	keys := func() string {
+		t.Helper()
+		h, err := c.stats.svc.Home(t.Context(), admin.Actor, club)
+		if err != nil {
+			t.Fatalf("Home: %v", err)
+		}
+		var ks []string
+		for _, td := range h.Todos {
+			ks = append(ks, td.Key)
+		}
+		if h.Metrics == nil {
+			t.Fatal("no metrics for the club_admin")
+		}
+		return strings.Join(ks, " ")
+	}
+	if got, want := keys(), "membership_requests event_suggestions orders_to_deliver payout_account_missing"; got != want {
+		t.Fatalf("todos %q, want %q", got, want)
+	}
+	c.ingest.svc = nil
+	if got, want := keys(), "membership_requests orders_to_deliver payout_account_missing"; got != want {
+		t.Fatalf("without ingest: todos %q, want %q", got, want)
 	}
 }

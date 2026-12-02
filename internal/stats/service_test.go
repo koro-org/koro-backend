@@ -20,6 +20,7 @@ import (
 	"koro/internal/orders"
 	"koro/internal/orgs"
 	"koro/internal/outreach"
+	"koro/internal/parties"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/problem/problemtest"
@@ -69,6 +70,12 @@ type fake struct {
 	audienceAsk *outreach.StatsFilter                       // OrgOutreachStats' filter
 	studentQ    *students.StudentStatsQuery                 // UniversityStudentStats' query
 	figuresAsk  [2]time.Time                                // OrgEventFigures' range
+	// BE-234 home page: the modules' own gated reads.
+	suggestions     int                 // PendingSuggestions
+	moreSuggestions bool                // PendingSuggestions' more
+	payees          []parties.PayeeView // ListOrgPayees
+	orgOffers       int                 // ListOrgOfferings' items
+	suggestionsErr  error               // PendingSuggestions' failure after the gate
 }
 
 func (f *fake) Get(_ context.Context, id uuid.UUID) (orgs.OrgSummary, error) {
@@ -233,7 +240,7 @@ func world(t *testing.T) (*fake, stats.Service) {
 	}
 	mod, err := stats.New(stats.Deps{Orgs: f, Clubs: f, Users: f, OrgCounts: f, Content: f, Events: f, Sales: f, Purchases: f,
 		EventInfo: eventDir{f}, Outreach: f, Contacts: f, Packages: f, Students: f, Universities: f, Offerings: f,
-		DataRequests: f, StudentDocs: f, Clock: clock.NewFake(now), Log: obs.Discard()})
+		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f, Clock: clock.NewFake(now), Log: obs.Discard()})
 	if err != nil {
 		t.Fatal(err)
 	}

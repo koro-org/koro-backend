@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/authz"
+	"koro/internal/ingest"
+	"koro/internal/platform/problem"
 	"koro/internal/stats"
 )
 
@@ -21,7 +26,11 @@ import (
 // orders (sales and purchases), outreach, messaging, entitlements,
 // students and catalog, and the queue counters of kvkk and identity
 // (BE-192: gated by the queue's own list action; getAdminQueues, BE-196,
-// reads the same ports).
+// reads the same ports). The org panels' home page (getOrgHomeSummary,
+// BE-234) also reads the modules' own gated reads: parties' payees,
+// catalog's org offerings and ingest's club suggestions; ingest is built
+// after stats in the same layer, so its read is adapted to plain types and
+// resolved at call time (statsSuggestions).
 // A module that does not offer its read stops the build.
 type statsWiring struct {
 	svc stats.Service // set by build
@@ -52,6 +61,9 @@ func (w *statsWiring) build(c *container) error {
 	port("catalog statistics", c.catalog.svc, func(v any) (ok bool) { d.Offerings, ok = v.(stats.Offerings); return })
 	port("kvkk queue statistics", c.kvkk.svc, func(v any) (ok bool) { d.DataRequests, ok = v.(stats.DataRequests); return })
 	port("identity edu queue statistics", c.identity.svc, func(v any) (ok bool) { d.StudentDocs, ok = v.(stats.StudentDocuments); return })
+	port("parties payees", c.parties.svc, func(v any) (ok bool) { d.Payees, ok = v.(stats.Payees); return })
+	port("catalog org offerings", c.catalog.svc, func(v any) (ok bool) { d.OrgOfferings, ok = v.(stats.OrgOfferings); return })
+	d.Suggestions = statsSuggestions{c: c}
 	if len(missing) > 0 {
 		return fmt.Errorf("stats: %v not built or without the read stats needs", missing)
 	}
@@ -67,6 +79,25 @@ func (w *statsWiring) build(c *container) error {
 func (w *statsWiring) tasks(c *container) {}
 
 // routes: getAdminStats, getAdminQueues (BE-196), getClubStats,
-// getCompanyStats, getUniversityStats (04 §2.23); w.svc is nil under
+// getCompanyStats, getUniversityStats (04 §2.23), getOrgHomeSummary
+// (BE-234); w.svc is nil under
 // `koro openapi`, which Register tolerates.
 func (w *statsWiring) routes(c *container, api huma.API) { stats.Register(api, w.svc) }
+
+// statsSuggestions adapts ingest's listClubImportedEvents read
+// (ingest.suggestion.list, gated by ingest) to stats.Suggestions, read at
+// call time: ingest is built after stats (L13). Without ingest the count
+// is refused (404), so the home page leaves it out.
+type statsSuggestions struct{ c *container }
+
+func (s statsSuggestions) PendingSuggestions(ctx context.Context, a authz.Actor, clubOrgID uuid.UUID, limit int) (int, bool, error) {
+	svc := s.c.ingest.svc
+	if svc == nil {
+		return 0, false, problem.ErrNotFound
+	}
+	p, err := svc.ListSuggestions(ctx, a, clubOrgID, ingest.EventQuery{Limit: limit})
+	if err != nil {
+		return 0, false, err
+	}
+	return len(p.Items), p.Next != nil, nil
+}

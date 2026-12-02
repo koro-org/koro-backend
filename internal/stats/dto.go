@@ -326,3 +326,41 @@ type UniversityPendingDTO struct {
 	ClubClaims        int `json:"club_claims" doc:"Pending claims of its non-sensitive clubs, not yet escalated to the platform"`
 	OfferingApprovals int `json:"offering_approvals" doc:"Offerings of its clubs that wait for its decision"`
 }
+
+// ---- the org panels' home page (getOrgHomeSummary; BE-234)
+
+// HomeSummary is an org panel's home page ("what should I do today"): what
+// waits for the caller now, a club's next event and four figures of the
+// last 30 days. It holds only what the caller may work: a to-do item the
+// caller may not work is not in Todos, and NextEvent and Metrics are left
+// out (not null) when the caller may not read them.
+type HomeSummary struct {
+	OrgKind   string            `json:"org_kind" enum:"club,company,university"`
+	Range     RangeDTO          `json:"range" doc:"The period of metrics: the last 30 days, today included (Europe/Istanbul)"`
+	Todos     []HomeTodoDTO     `json:"todos" doc:"The to-do items of the org's kind that the caller may work, in the order to show; each is gated by the list action of its module and missing without it. A count of 0 means nothing to do (hide the row); an empty list means no work the caller may see. club: membership_requests (orgs.member.list), event_suggestions (ingest.suggestion.list), orders_to_deliver (orders.line.list_sales), payout_account_missing (catalog.offering.list_org and parties.payee.list); company: orders_awaiting_payment, deliveries_to_confirm (orders.order.list); university: offering_approvals (catalog.offering.university_decide), club_claims (directory.club_claim.list, the representative's queue)"`
+	NextEvent *HomeNextEventDTO `json:"next_event,omitempty" doc:"A club's next event: its published event that has not ended and starts first (one under way included, up to a year ahead). Missing when there is none, for another kind of org, or without events.event.list_org"`
+	Metrics   []HomeMetricDTO   `json:"metrics,omitempty" doc:"Four figures of the range, in the order to show; missing without the kind's panel action (stats.club.read, stats.company.read, stats.university.read). club: members, registrations, attendance_rate, sponsorship_orders; company: posts_published, contact_requests_sent, contact_acceptance_rate, orders_placed; university: clubs, active_clubs, club_events, participants"`
+}
+
+// HomeTodoDTO is one to-do item of the home page: how many things wait now.
+type HomeTodoDTO struct {
+	Key   string `json:"key" enum:"membership_requests,event_suggestions,orders_to_deliver,payout_account_missing,orders_awaiting_payment,deliveries_to_confirm,offering_approvals,club_claims" doc:"membership_requests: join requests awaiting a decision; event_suggestions: upcoming imported events waiting for the club (listClubImportedEvents); orders_to_deliver: orders on the club's offerings paid or in fulfilment; payout_account_missing: 1 when the club has an offering (drafts included) and no payee that can be paid now (active, with an approved bank account), else 0; orders_awaiting_payment: the company's orders awaiting payment; deliveries_to_confirm: lines of the company's orders marked delivered by the seller, awaiting the company's confirmation or dispute; offering_approvals: offerings of the university's clubs awaiting its decision; club_claims: claims of its clubs its representative decides"`
+	Count int    `json:"count" minimum:"0"`
+	More  bool   `json:"more" doc:"There are more than count (event_suggestions counts the first 100): show it as count+"`
+}
+
+// HomeNextEventDTO is a club's next event: its title, time and the places kept.
+type HomeNextEventDTO struct {
+	EventID    string    `json:"event_id" format:"uuid"`
+	Title      string    `json:"title"`
+	StartsAt   time.Time `json:"starts_at"`
+	EndsAt     time.Time `json:"ends_at"`
+	Registered int       `json:"registered" doc:"Registrations that keep their place (confirmed, checked in, no-show)"`
+}
+
+// HomeMetricDTO is one figure of the home page's range.
+type HomeMetricDTO struct {
+	Key    string   `json:"key" enum:"members,registrations,attendance_rate,sponsorship_orders,posts_published,contact_requests_sent,contact_acceptance_rate,orders_placed,clubs,active_clubs,club_events,participants" doc:"members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"`
+	Format string   `json:"format" enum:"count,rate,estimate" doc:"count: an exact count; rate: a ratio from 0 to 1, three decimals; estimate: a count about people rounded down to its bucket (10 below 100, 50 below 1000, 100 below 10000, then 1000)"`
+	Value  *float64 `json:"value" doc:"null: a rate without a whole, or an estimate below 10"`
+}

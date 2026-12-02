@@ -114,3 +114,51 @@ func TestStatsPolicy_CareerStaffReadsUniversityPanel(t *testing.T) {
 	wantErr(t, authz.Can(t.Context(), a, authz.StatsUniversityRead, statsOrg("uni_a", authz.OrgUniversity, false)), nil, false)
 	wantErr(t, authz.Can(t.Context(), a, authz.StatsCompanyRead, statsOrg("uni_a", authz.OrgUniversity, false)), authz.ErrForbidden, false)
 }
+
+// TestStatsPolicy_HomeIsEveryPanelRolesOnItsOrg (BE-234, k38): the home
+// page of an org panel is any panel role's on that org whatever its kind
+// (club_admin; recruiter, company_admin; university_rep, career_staff) and
+// platform_admin's; members without a panel role and the other platform
+// roles 403, everyone else 404; a sensitive club's home is its members'
+// only (staff 404, Y2); a panel role on another org grants nothing.
+func TestStatsPolicy_HomeIsEveryPanelRolesOnItsOrg(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	forbidden, notFound := authz.ErrForbidden, authz.ErrNotFound
+	staff := map[string]error{
+		"anonymous": forbidden, "moderator": forbidden, "support": forbidden, "dpo": forbidden,
+		"platform_admin": nil, "finance_admin": forbidden, "talent_auditor": forbidden,
+	}
+	with := func(extra map[string]error) map[string]error {
+		out := maps.Clone(staff)
+		maps.Copy(out, extra)
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		res  authz.Resource
+		want map[string]error // everyone not listed: 404
+	}{
+		{"club_a", statsOrg("club_a", authz.OrgClub, false), with(map[string]error{"club_admin": nil, "club_member": forbidden})},
+		{"club_sensitive", statsOrg("club_sensitive", authz.OrgClub, true), map[string]error{"anonymous": forbidden, "club_member": forbidden}},
+		{"company_a", statsOrg("company_a", authz.OrgCompany, false), with(map[string]error{"company_member": nil, "company_admin": nil})},
+		{"uni_a", statsOrg("uni_a", authz.OrgUniversity, false), with(map[string]error{"university_rep": nil})},
+		{"uni_b", statsOrg("uni_b", authz.OrgUniversity, false), staff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, p := range authztest.Personas() {
+				want, ok := tc.want[p.Name]
+				if !ok {
+					want = notFound
+				}
+				wantErr(t, authz.Can(ctx, p.Actor, authz.StatsHomeRead, tc.res), want, false)
+			}
+		})
+	}
+	sens, _ := authztest.Get("club_admin_sensitive")
+	wantErr(t, authz.Can(ctx, sens.Actor, authz.StatsHomeRead, statsOrg("club_sensitive", authz.OrgClub, true)), nil, false)
+	career := authz.Actor{Kind: authz.KindUser, UserID: authztest.ID("career_staff_a"),
+		Memberships: []authz.Membership{{OrgID: authztest.ID("uni_a"), OrgKind: authz.OrgUniversity, Role: authz.MemberCareerStaff}}}
+	wantErr(t, authz.Can(ctx, career, authz.StatsHomeRead, statsOrg("uni_a", authz.OrgUniversity, false)), nil, false)
+}

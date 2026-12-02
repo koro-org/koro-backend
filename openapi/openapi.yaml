@@ -7723,6 +7723,125 @@ components:
         - role
         - reason
       type: object
+    HomeMetricDTO:
+      additionalProperties: false
+      properties:
+        format:
+          description: "count: an exact count; rate: a ratio from 0 to 1, three decimals; estimate: a count about people rounded down to its bucket (10 below 100, 50 below 1000, 100 below 10000, then 1000)"
+          enum:
+            - count
+            - rate
+            - estimate
+          type: string
+        key:
+          description: "members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"
+          enum:
+            - members
+            - registrations
+            - attendance_rate
+            - sponsorship_orders
+            - posts_published
+            - contact_requests_sent
+            - contact_acceptance_rate
+            - orders_placed
+            - clubs
+            - active_clubs
+            - club_events
+            - participants
+          type: string
+        value:
+          description: "null: a rate without a whole, or an estimate below 10"
+          format: double
+          type:
+            - number
+            - "null"
+      required:
+        - key
+        - format
+        - value
+      type: object
+    HomeNextEventDTO:
+      additionalProperties: false
+      properties:
+        ends_at:
+          format: date-time
+          type: string
+        event_id:
+          format: uuid
+          type: string
+        registered:
+          description: Registrations that keep their place (confirmed, checked in, no-show)
+          format: int64
+          type: integer
+        starts_at:
+          format: date-time
+          type: string
+        title:
+          type: string
+      required:
+        - event_id
+        - title
+        - starts_at
+        - ends_at
+        - registered
+      type: object
+    HomeSummary:
+      additionalProperties: false
+      properties:
+        metrics:
+          description: "Four figures of the range, in the order to show; missing without the kind's panel action (stats.club.read, stats.company.read, stats.university.read). club: members, registrations, attendance_rate, sponsorship_orders; company: posts_published, contact_requests_sent, contact_acceptance_rate, orders_placed; university: clubs, active_clubs, club_events, participants"
+          items:
+            $ref: "#/components/schemas/HomeMetricDTO"
+          type: array
+        next_event:
+          $ref: "#/components/schemas/HomeNextEventDTO"
+          description: "A club's next event: its published event that has not ended and starts first (one under way included, up to a year ahead). Missing when there is none, for another kind of org, or without events.event.list_org"
+        org_kind:
+          enum:
+            - club
+            - company
+            - university
+          type: string
+        range:
+          $ref: "#/components/schemas/RangeDTO"
+          description: "The period of metrics: the last 30 days, today included (Europe/Istanbul)"
+        todos:
+          description: "The to-do items of the org's kind that the caller may work, in the order to show; each is gated by the list action of its module and missing without it. A count of 0 means nothing to do (hide the row); an empty list means no work the caller may see. club: membership_requests (orgs.member.list), event_suggestions (ingest.suggestion.list), orders_to_deliver (orders.line.list_sales), payout_account_missing (catalog.offering.list_org and parties.payee.list); company: orders_awaiting_payment, deliveries_to_confirm (orders.order.list); university: offering_approvals (catalog.offering.university_decide), club_claims (directory.club_claim.list, the representative's queue)"
+          items:
+            $ref: "#/components/schemas/HomeTodoDTO"
+          type: array
+      required:
+        - org_kind
+        - range
+        - todos
+      type: object
+    HomeTodoDTO:
+      additionalProperties: false
+      properties:
+        count:
+          format: int64
+          minimum: 0
+          type: integer
+        key:
+          description: "membership_requests: join requests awaiting a decision; event_suggestions: upcoming imported events waiting for the club (listClubImportedEvents); orders_to_deliver: orders on the club's offerings paid or in fulfilment; payout_account_missing: 1 when the club has an offering (drafts included) and no payee that can be paid now (active, with an approved bank account), else 0; orders_awaiting_payment: the company's orders awaiting payment; deliveries_to_confirm: lines of the company's orders marked delivered by the seller, awaiting the company's confirmation or dispute; offering_approvals: offerings of the university's clubs awaiting its decision; club_claims: claims of its clubs its representative decides"
+          enum:
+            - membership_requests
+            - event_suggestions
+            - orders_to_deliver
+            - payout_account_missing
+            - orders_awaiting_payment
+            - deliveries_to_confirm
+            - offering_approvals
+            - club_claims
+          type: string
+        more:
+          description: "There are more than count (event_suggestions counts the first 100): show it as count+"
+          type: boolean
+      required:
+        - key
+        - count
+        - more
+      type: object
     IBANRevealDTO:
       additionalProperties: false
       properties:
@@ -41552,6 +41671,43 @@ paths:
       tags:
         - stats
       x-koro-action: stats.company.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/stats/home:
+    get:
+      description: "What waits for the caller now and four figures of the last 30 days, for a club, a company or a university panel (BE-234): the to-do counts of the org's kind, a club's next event and the metrics. Only what the caller may work is in the answer: each to-do item, the next event and the metrics are gated by the list action of the module that owns them and are missing (not null) without it; a count of 0 means nothing to do. Counts and the next event's title and time only, no person. Any panel role of the org reads it (club_admin; recruiter, company_admin; university_rep, career_staff) and platform_admin; another kind of org is not found."
+      operationId: getOrgHomeSummary
+      parameters:
+        - description: Org ID
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Org ID
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeSummary"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Get an org panel's home page
+      tags:
+        - stats
+      x-koro-action: stats.home.read
       x-koro-rate-limit: read_default
       x-koro-surface: org
   /api/v1/orgs/{org_id}/stats/university:

@@ -26,6 +26,12 @@
 //     role's (03 k37, admin surface: 403 for everyone else) under the same
 //     rule for each of the five queues: org reviews, club claims, content
 //     reports, KVKK requests and student documents.
+//   - The org panels' home page (getOrgHomeSummary, BE-234; home.go) is
+//     any panel role's on its org (k38) and holds only what the caller may
+//     work: each to-do counter, the next event and the figures are gated
+//     again by the list action of the module that owns them and left out
+//     (not null) when it refuses. Counts and the next event's title and
+//     time only; no person.
 //   - Read only, scoped by the path: the org comes from the path and is
 //     read from orgs (H-38), never from a body; every provider read is
 //     keyed by it (or by the university the directory row of that org
@@ -70,7 +76,8 @@ import (
 	"koro/internal/platform/clock"
 )
 
-// Service is the stats service: the four panel reads and the queue sizes.
+// Service is the stats service: the four panel reads, the queue sizes and
+// the org panels' home page.
 // Every method calls authz.Can first (05 §5.3).
 type Service interface {
 	// Platform is getAdminStats (stats.platform.read).
@@ -83,6 +90,8 @@ type Service interface {
 	Company(ctx context.Context, a authz.Actor, orgID uuid.UUID, q RangeQuery) (CompanyStats, error)
 	// University is getUniversityStats (stats.university.read).
 	University(ctx context.Context, a authz.Actor, orgID uuid.UUID, q RangeQuery) (UniversityStats, error)
+	// Home is getOrgHomeSummary (stats.home.read; BE-234).
+	Home(ctx context.Context, a authz.Actor, orgID uuid.UUID) (HomeSummary, error)
 }
 
 // Deps are the dependencies of the stats module; all are required.
@@ -104,6 +113,9 @@ type Deps struct {
 	Offerings    Offerings
 	DataRequests DataRequests
 	StudentDocs  StudentDocuments
+	Suggestions  Suggestions
+	Payees       Payees
+	OrgOfferings OrgOfferings
 	Clock        clock.Clock
 	Log          *slog.Logger
 }
@@ -120,6 +132,7 @@ func (d Deps) validate() error {
 		{"Outreach", d.Outreach != nil}, {"Contacts", d.Contacts != nil}, {"Packages", d.Packages != nil},
 		{"Students", d.Students != nil}, {"Universities", d.Universities != nil}, {"Offerings", d.Offerings != nil},
 		{"DataRequests", d.DataRequests != nil}, {"StudentDocs", d.StudentDocs != nil},
+		{"Suggestions", d.Suggestions != nil}, {"Payees", d.Payees != nil}, {"OrgOfferings", d.OrgOfferings != nil},
 		{"Clock", d.Clock != nil}, {"Log", d.Log != nil},
 	} {
 		if !c.ok {

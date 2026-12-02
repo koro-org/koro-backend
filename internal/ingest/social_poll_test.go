@@ -33,12 +33,21 @@ type socialEnv struct {
 
 func newSocialEnv(t *testing.T, cfg ingest.Config, handle string) *socialEnv {
 	t.Helper()
+	feed := ingest.NewFakeFeed("fake")
+	s := newSocialEnvFeed(t, cfg, handle, feed)
+	s.feed = feed
+	return s
+}
+
+// newSocialEnvFeed is socialEnv over any Instagram feed (BE-222: a chain);
+// its feed field is nil.
+func newSocialEnvFeed(t *testing.T, cfg ingest.Config, handle string, feed ingest.SocialFeed) *socialEnv {
+	t.Helper()
 	cfg.SocialEnabled = true
 	if cfg.Prices == nil {
 		cfg.Prices = map[string]ingest.Price{"claude-haiku-5-5": haikuPrice}
 	}
-	feed := ingest.NewFakeFeed("fake")
-	s := &socialEnv{feed: feed}
+	s := &socialEnv{}
 	s.env = newEnv(t, cfg, func(d *ingest.Deps) {
 		d.Social = map[ingest.Platform]ingest.SocialFeed{ingest.PlatformInstagram: feed}
 	})
@@ -107,7 +116,8 @@ const workshopCaption = "Yapay Zekâ Atölyesi 14 Kasım 18:00'de B-201'de! Herk
 // sure enough (field confidences × the provider's trust ≥ 0.75), is public
 // at once as an Instagram event of the club with the post's link, time and
 // sign-up form; the provider's run and the model's call are both in the
-// usage ledger; the run is ok, the cursor and the provider hint are kept.
+// usage ledger; the run is ok, the cursor is kept (no provider hint: one
+// is kept only for an account a chain's earlier link cannot read, BE-222).
 // The same post read again costs no call; an edited caption is read again.
 func TestSocialPoll_PublishesAQuotedEventOnce(t *testing.T) {
 	t.Parallel()
@@ -157,7 +167,7 @@ func TestSocialPoll_PublishesAQuotedEventOnce(t *testing.T) {
 		t.Fatalf("runs = %+v", runs)
 	}
 	got, _ := s.store.GetSource(t.Context(), s.source.ID)
-	if got.CursorAt == nil || !got.CursorAt.Equal(posted) || deref(got.ProviderHint) != "fake" || got.FailCount != 0 {
+	if got.CursorAt == nil || !got.CursorAt.Equal(posted) || got.ProviderHint != nil || got.FailCount != 0 {
 		t.Fatalf("source after = %+v", got)
 	}
 

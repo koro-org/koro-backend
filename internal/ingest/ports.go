@@ -122,6 +122,9 @@ type Directory interface {
 	GetUniversity(ctx context.Context, id uuid.UUID) (directory.University, error)
 	GetClub(ctx context.Context, orgID uuid.UUID) (directory.Club, error)
 	UniversityByEmailDomain(ctx context.Context, domain string) (uuid.UUID, bool, error)
+	// UniversityOrgs is the university's own org and its clubs' orgs (the
+	// bulk social sources match a club by name among them; BE-222).
+	UniversityOrgs(ctx context.Context, universityID uuid.UUID) ([]uuid.UUID, error)
 	// ImportClub returns the club of a list entry, opening an unclaimed one
 	// when the university has none of that name, in the caller's
 	// transaction (ingest writes its imported_clubs row in the same one).

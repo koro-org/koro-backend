@@ -22,15 +22,37 @@ func igPost(code string, at time.Time, caption string) ingest.SocialPost {
 
 var providerNameRe = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
+// feedUnderTest is an adapter with its fixture.
+type feedUnderTest struct {
+	feed ingest.SocialFeed
+	seed seedFeed
+	// unreadable is what the provider says of an account it cannot read,
+	// private or missing alike ("": it tells them apart). Business
+	// Discovery says not_professional for both (BE-222): the chain's next
+	// link decides.
+	unreadable ingest.AccountStatus
+}
+
 // socialFeedContract is the SocialFeed contract every adapter passes
-// (ports.go): a valid name; every account asked for answered; an unknown
-// account not_found; only an ok account's posts, published after its Since
-// (a pinned one may be older), at most MaxPosts, each with its handle; a
-// usage entry per call under a valid provider name.
-func socialFeedContract(t *testing.T, mk func(t *testing.T) (ingest.SocialFeed, seedFeed)) {
+// (ports.go): a valid name; every account asked for answered; a private
+// account private and an unknown one not_found (or, for a provider that
+// cannot tell, its unreadable status, which falls through); only an ok
+// account's posts, published after its Since (a pinned one may be older),
+// at most MaxPosts, each with its handle; a usage entry per call under a
+// valid provider name.
+func socialFeedContract(t *testing.T, mk func(t *testing.T) feedUnderTest) {
 	t.Run("answers", func(t *testing.T) {
 		t.Parallel()
-		feed, seed := mk(t)
+		ft := mk(t)
+		feed, seed := ft.feed, ft.seed
+		private, unknown := ingest.AccountPrivate, ingest.AccountNotFound
+		if ft.unreadable != "" {
+			if !slices.Contains([]ingest.AccountStatus{ingest.AccountNotProfessional, ingest.AccountRateLimited,
+				ingest.AccountError}, ft.unreadable) {
+				t.Fatalf("unreadable %s does not fall through", ft.unreadable)
+			}
+			private, unknown = ft.unreadable, ft.unreadable
+		}
 		if !providerNameRe.MatchString(feed.Name()) {
 			t.Fatalf("name %q", feed.Name())
 		}
@@ -45,8 +67,8 @@ func socialFeedContract(t *testing.T, mk func(t *testing.T) (ingest.SocialFeed, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		for h, want := range map[string]ingest.AccountStatus{"kulup_a": ingest.AccountOK, "kulup_b": ingest.AccountPrivate,
-			"kulup_yok": ingest.AccountNotFound} {
+		for h, want := range map[string]ingest.AccountStatus{"kulup_a": ingest.AccountOK, "kulup_b": private,
+			"kulup_yok": unknown} {
 			if r := res.Accounts[h]; r.Status != want || !providerNameRe.MatchString(r.Provider) {
 				t.Errorf("%s = %+v, want %s", h, r, want)
 			}
@@ -70,16 +92,16 @@ func socialFeedContract(t *testing.T, mk func(t *testing.T) (ingest.SocialFeed, 
 
 func TestSocialFeed_Contract_Fake(t *testing.T) {
 	t.Parallel()
-	socialFeedContract(t, func(*testing.T) (ingest.SocialFeed, seedFeed) {
+	socialFeedContract(t, func(*testing.T) feedUnderTest {
 		f := ingest.NewFakeFeed("")
-		return f, f.SetAccount
+		return feedUnderTest{feed: f, seed: f.SetAccount}
 	})
 }
 
 // TestSocialFeed_Contract_Chain: a chain behaves as one feed.
 func TestSocialFeed_Contract_Chain(t *testing.T) {
 	t.Parallel()
-	socialFeedContract(t, func(t *testing.T) (ingest.SocialFeed, seedFeed) {
+	socialFeedContract(t, func(t *testing.T) feedUnderTest {
 		first, second := ingest.NewFakeFeed("first"), ingest.NewFakeFeed("second")
 		c, err := ingest.NewChainFeed(first, second)
 		if err != nil {
@@ -87,10 +109,10 @@ func TestSocialFeed_Contract_Chain(t *testing.T) {
 		}
 		// The first link cannot read any account (a personal account for
 		// Business Discovery): the second answers.
-		return c, func(h string, st ingest.AccountStatus, posts ...ingest.SocialPost) {
+		return feedUnderTest{feed: c, seed: func(h string, st ingest.AccountStatus, posts ...ingest.SocialPost) {
 			first.SetAccount(h, ingest.AccountNotProfessional)
 			second.SetAccount(h, st, posts...)
-		}
+		}}
 	})
 }
 
@@ -121,9 +143,13 @@ func TestChainFeed_FallsThroughAndStartsAtTheHint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// BE-222: the hint is kept for an account the first link cannot read
+	// (not_professional now, or its hint), never for one it read.
 	for h, want := range map[string]ingest.AccountResult{
-		"pro_club": {Status: ingest.AccountOK, Provider: "graph_discovery"}, "personal_club": {Status: ingest.AccountOK, Provider: "apify"},
-		"hinted_club": {Status: ingest.AccountOK, Provider: "apify"}, "hidden_club": {Status: ingest.AccountPrivate, Provider: "graph_discovery"},
+		"pro_club":      {Status: ingest.AccountOK, Provider: "graph_discovery"},
+		"personal_club": {Status: ingest.AccountOK, Provider: "apify", Hint: "apify"},
+		"hinted_club":   {Status: ingest.AccountOK, Provider: "apify", Hint: "apify"},
+		"hidden_club":   {Status: ingest.AccountPrivate, Provider: "graph_discovery"},
 	} {
 		if res.Accounts[h] != want {
 			t.Errorf("%s = %+v, want %+v", h, res.Accounts[h], want)
@@ -153,6 +179,11 @@ func TestChainFeed_FallsThroughAndStartsAtTheHint(t *testing.T) {
 		Accounts: []ingest.SocialAccount{{Handle: "personal_club", Since: since}}})
 	if err != nil || res.Accounts["personal_club"].Provider != "apify" || len(res.Posts) != 1 {
 		t.Fatalf("first link down = %+v %v", res, err)
+	}
+	if h := res.Accounts["personal_club"].Hint; h != "" {
+		// The first link was down, not unable: the account is tried
+		// from the top again next time.
+		t.Fatalf("hint after a failed first link = %q, want none", h)
 	}
 	scraper.Fail(errors.New("apify down"))
 	if _, err := chain.Recent(t.Context(), ingest.FeedRequest{Platform: ingest.PlatformInstagram,

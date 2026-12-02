@@ -79,6 +79,15 @@ type AccountResult struct {
 	Status AccountStatus
 	// Provider is the provider that gave Status (a ChainFeed's link).
 	Provider string
+	// Hint is the link the account's next poll starts at
+	// (ingest_sources.provider_hint; BE-222): a ChainFeed sets it to the
+	// link that answered when an earlier link could not read the account
+	// at all (not_professional: a personal account for Business Discovery)
+	// or when the account came with that hint. A link skipped for a
+	// passing reason (rate limit, error, not configured) leaves it "": the
+	// account is tried from the first link again, so it is classified once
+	// Business Discovery is on.
+	Hint string
 }
 
 // FeedUsage is what one provider's call cost (the usage ledger; Q-76).

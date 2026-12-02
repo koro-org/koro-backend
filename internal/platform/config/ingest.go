@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,10 +108,12 @@ type Ingest struct {
 	SocialProvider string `env:"INGEST_SOCIAL_PROVIDER" envDefault:"off"`
 	// SocialInstagramChain lists the providers tried in order for an
 	// Instagram account (INGEST_SOCIAL_INSTAGRAM_CHAIN, comma separated;
-	// SocialProviders): empty, Instagram is not read. fake is a
-	// development provider (never in staging or prod); BE-222 adds
-	// graph_discovery and apify.
-	SocialInstagramChain string `env:"INGEST_SOCIAL_INSTAGRAM_CHAIN"`
+	// SocialProviders): empty, Instagram is not read. The default is
+	// Business Discovery first (free, professional accounts only), Apify
+	// for the rest (BE-222); a provider without its settings is left out
+	// of the chain at start (said in the log). fake is a development
+	// provider (never in staging or prod).
+	SocialInstagramChain string `env:"INGEST_SOCIAL_INSTAGRAM_CHAIN" envDefault:"graph_discovery,apify"`
 	// SocialPoll is the cron of ingest.social_poll (Europe/Istanbul; R-006
 	// K-10: twice a day). Its runs must be at least an hour apart.
 	SocialPoll string `env:"INGEST_SOCIAL_POLL" envDefault:"0 8,17 * * *"`
@@ -120,14 +123,41 @@ type Ingest struct {
 	// off until the lawyer's review), "enabled" or "disabled".
 	SocialImages string `env:"INGEST_SOCIAL_IMAGES" envDefault:"auto"`
 
+	// ApifyToken is the Apify API token of the apify provider (BE-222; a
+	// Docker secret: INGEST_APIFY_TOKEN_FILE). Empty: apify is left out of
+	// the chain.
+	ApifyToken Secret `env:"INGEST_APIFY_TOKEN"`
+	// ApifyActor is the scraper run for Instagram accounts
+	// (INGEST_APIFY_ACTOR): "<owner>~<name>" (or "<owner>/<name>") or an
+	// actor ID. Its input is {username, resultsLimit, onlyPostsNewerThan}.
+	ApifyActor string `env:"INGEST_APIFY_ACTOR" envDefault:"apify~instagram-post-scraper"`
+	// ApifyUSDPer1000Posts is what 1,000 results of the actor cost
+	// (INGEST_APIFY_USD_PER_1000_POSTS; the plan's published price: Free
+	// $2.70, Starter $2.30 in 2026-11): every result of a run is written
+	// to the usage ledger at this price.
+	ApifyUSDPer1000Posts string `env:"INGEST_APIFY_USD_PER_1000_POSTS" envDefault:"2.70"`
+	// ApifyTimeout bounds one run, start to dataset; a run past it is
+	// aborted (INGEST_APIFY_TIMEOUT, 1m–40m: ingest.social_poll has 45m).
+	ApifyTimeout time.Duration `env:"INGEST_APIFY_TIMEOUT" envDefault:"5m"`
+	// MetaIGUserID is Koro's own Instagram professional account that asks
+	// Business Discovery (INGEST_META_IG_USER_ID); MetaAccessToken its
+	// user token (INGEST_META_ACCESS_TOKEN_FILE). Either empty:
+	// graph_discovery is left out of the chain.
+	MetaIGUserID    string `env:"INGEST_META_IG_USER_ID"`
+	MetaAccessToken Secret `env:"INGEST_META_ACCESS_TOKEN"`
+	// MetaGraphVersion is the Graph API version (INGEST_META_GRAPH_VERSION).
+	MetaGraphVersion string `env:"INGEST_META_GRAPH_VERSION" envDefault:"v24.0"`
+
 	// socialChain is SocialInstagramChain parsed; socialImagesOn
 	// SocialImages resolved for APP_ENV.
 	socialChain    []string
 	socialImagesOn bool
 
-	// prices is LLMPrices parsed by validate; capMicros MonthlySpendCapUSD.
-	prices    map[string]LLMPrice
-	capMicros int64
+	// prices is LLMPrices parsed by validate; capMicros MonthlySpendCapUSD;
+	// apifyPriceMicros ApifyUSDPer1000Posts.
+	prices           map[string]LLMPrice
+	capMicros        int64
+	apifyPriceMicros int64
 
 	// defaultOn is SourceDefault resolved for APP_ENV by validate.
 	defaultOn bool
@@ -145,15 +175,29 @@ const (
 // cmd/koro has one constructor per name (wire_ingest.go).
 func ExtractorProviders() []string { return []string{ExtractorFake, ExtractorClaude} }
 
-// Social provider names (INGEST_SOCIAL_<PLATFORM>_CHAIN; BE-221).
+// Social provider names (INGEST_SOCIAL_<PLATFORM>_CHAIN; BE-221, BE-222).
 const (
-	SocialProviderFake = "fake"
+	SocialProviderFake           = "fake"
+	SocialProviderGraphDiscovery = "graph_discovery"
+	SocialProviderApify          = "apify"
 )
 
 // SocialProviders lists the accepted names of a social chain; cmd/koro has
-// one constructor per name (wire_ingest.go socialFeeds). BE-222 adds
-// graph_discovery and apify.
-func SocialProviders() []string { return []string{SocialProviderFake} }
+// one constructor per name (wire_ingest.go socialFeeds).
+func SocialProviders() []string {
+	return []string{SocialProviderFake, SocialProviderGraphDiscovery, SocialProviderApify}
+}
+
+// ApifyPricePer1000Micros is INGEST_APIFY_USD_PER_1000_POSTS in micro-USD.
+func (g Ingest) ApifyPricePer1000Micros() int64 { return g.apifyPriceMicros }
+
+// metaIGUserIDRe is an Instagram user id; graphVersionRe a Graph API
+// version.
+var (
+	metaIGUserIDRe = regexp.MustCompile(`^[0-9]{5,32}$`)
+	graphVersionRe = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,2}$`)
+	apifyActorRe   = regexp.MustCompile(`^[A-Za-z0-9]{17}$|^[a-z0-9._-]{1,64}[~/][a-z0-9._-]{1,64}$`)
+)
 
 // SocialEnabled is INGEST_SOCIAL_PROVIDER=on.
 func (g Ingest) SocialEnabled() bool { return g.SocialProvider == "on" }
@@ -368,7 +412,31 @@ func (g *Ingest) validate(c Common) error {
 	if g.capMicros, err = usdMicros(g.MonthlySpendCapUSD); err != nil || g.capMicros == 0 {
 		errs = append(errs, errors.New("INGEST_MONTHLY_SPEND_CAP_USD must be a USD amount above 0"))
 	}
+	errs = append(errs, g.validateProviders()...)
 	return errors.Join(errs...)
+}
+
+// validateProviders checks the social providers' settings (BE-222).
+func (g *Ingest) validateProviders() []error {
+	var errs []error
+	var err error
+	if g.apifyPriceMicros, err = usdMicros(g.ApifyUSDPer1000Posts); err != nil || g.apifyPriceMicros == 0 {
+		// The usage ledger and the spend cap need a price for every run.
+		errs = append(errs, errors.New("INGEST_APIFY_USD_PER_1000_POSTS must be a USD amount above 0"))
+	}
+	if g.ApifyActor = strings.TrimSpace(g.ApifyActor); !apifyActorRe.MatchString(g.ApifyActor) {
+		errs = append(errs, errors.New("INGEST_APIFY_ACTOR must be <owner>~<name> or an actor ID"))
+	}
+	if g.ApifyTimeout < time.Minute || g.ApifyTimeout > 40*time.Minute {
+		errs = append(errs, errors.New("INGEST_APIFY_TIMEOUT must be between 1m and 40m"))
+	}
+	if g.MetaIGUserID = strings.TrimSpace(g.MetaIGUserID); g.MetaIGUserID != "" && !metaIGUserIDRe.MatchString(g.MetaIGUserID) {
+		errs = append(errs, errors.New("INGEST_META_IG_USER_ID must be the numeric Instagram user id"))
+	}
+	if g.MetaGraphVersion = strings.TrimSpace(g.MetaGraphVersion); !graphVersionRe.MatchString(g.MetaGraphVersion) {
+		errs = append(errs, errors.New("INGEST_META_GRAPH_VERSION must look like v24.0"))
+	}
+	return errs
 }
 
 // autoSwitch resolves an auto|enabled|disabled setting for APP_ENV (auto:

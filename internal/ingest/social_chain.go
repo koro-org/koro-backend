@@ -49,11 +49,14 @@ func (c *ChainFeed) Name() string {
 func (c *ChainFeed) Recent(ctx context.Context, req FeedRequest) (FeedResult, error) {
 	out := FeedResult{Accounts: map[string]AccountResult{}}
 	start := map[string]int{}
+	// sticky: the account cannot be read by the links before the one that
+	// answers it (its hint, or a not_professional answer in this call).
+	sticky := map[string]bool{}
 	for _, a := range req.Accounts {
 		start[a.Handle] = 0
 		for i, l := range c.links {
 			if a.Hint == l.Name() {
-				start[a.Handle] = i
+				start[a.Handle], sticky[a.Handle] = i, true
 			}
 		}
 	}
@@ -91,6 +94,12 @@ func (c *ChainFeed) Recent(ctx context.Context, req FeedRequest) (FeedResult, er
 			}
 			if r.Provider == "" {
 				r.Provider = link.Name()
+			}
+			r.Hint = ""
+			if r.Status == AccountNotProfessional {
+				sticky[a.Handle] = true
+			} else if sticky[a.Handle] && !r.Status.fallsThrough() {
+				r.Hint = link.Name()
 			}
 			out.Accounts[a.Handle] = r
 			if r.Status.fallsThrough() {

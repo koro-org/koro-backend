@@ -80,13 +80,35 @@ func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] 
 	}
 }
 
-// socialFeeds is the INGEST_SOCIAL_<PLATFORM>_CHAIN selection map (BE-221;
-// BE-222 adds graph_discovery and apify): each name builds one link of a
-// platform's ingest.ChainFeed. fake is the development provider (no
-// account known: every account answers not_found).
-func socialFeeds() adapters[ingest.SocialFeed] {
+// socialFeeds is the INGEST_SOCIAL_<PLATFORM>_CHAIN selection map (BE-221,
+// BE-222): each name builds one link of a platform's ingest.ChainFeed. A
+// provider without its settings builds nil: it is left out of the chain
+// (said at start), so the default chain graph_discovery,apify runs on
+// Apify alone until Koro's Meta account is set. fake is the development
+// provider (no account known: every account answers not_found).
+func socialFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.SocialFeed] {
 	return adapters[ingest.SocialFeed]{
 		config.SocialProviderFake: func() (ingest.SocialFeed, error) { return ingest.NewFakeFeed(config.SocialProviderFake), nil },
+		config.SocialProviderGraphDiscovery: func() (ingest.SocialFeed, error) {
+			if cfg.MetaIGUserID == "" || cfg.MetaAccessToken.IsZero() {
+				log.Warn("INGEST_SOCIAL_INSTAGRAM_CHAIN names graph_discovery without INGEST_META_IG_USER_ID and " +
+					"INGEST_META_ACCESS_TOKEN: left out of the chain")
+				return nil, nil
+			}
+			return ingest.NewGraphDiscoveryFeed(ingest.GraphDiscoveryConfig{
+				IGUserID: cfg.MetaIGUserID, Token: cfg.MetaAccessToken.Reveal(), Version: cfg.MetaGraphVersion,
+			})
+		},
+		config.SocialProviderApify: func() (ingest.SocialFeed, error) {
+			if cfg.ApifyToken.IsZero() {
+				log.Warn("INGEST_SOCIAL_INSTAGRAM_CHAIN names apify without INGEST_APIFY_TOKEN: left out of the chain")
+				return nil, nil
+			}
+			return ingest.NewApifyFeed(ingest.ApifyConfig{
+				Token: cfg.ApifyToken.Reveal(), Actor: cfg.ApifyActor, PricePer1000Micros: cfg.ApifyPricePer1000Micros(),
+				Timeout: cfg.ApifyTimeout, Wait: time.Minute,
+			})
+		},
 	}
 }
 
@@ -107,17 +129,21 @@ func socialChains(cfg config.Ingest, extractor ingest.Extractor, log *slog.Logge
 	if names := cfg.SocialChain(); len(names) > 0 {
 		links := make([]ingest.SocialFeed, 0, len(names))
 		for _, n := range names {
-			f, err := socialFeeds().pick("INGEST_SOCIAL_INSTAGRAM_CHAIN", n)
+			f, err := socialFeeds(cfg, log).pick("INGEST_SOCIAL_INSTAGRAM_CHAIN", n)
 			if err != nil {
 				return nil, err
 			}
-			links = append(links, f)
+			if f != nil {
+				links = append(links, f)
+			}
 		}
-		chain, err := ingest.NewChainFeed(links...)
-		if err != nil {
-			return nil, err
+		if len(links) > 0 {
+			chain, err := ingest.NewChainFeed(links...)
+			if err != nil {
+				return nil, err
+			}
+			out[ingest.PlatformInstagram] = chain
 		}
-		out[ingest.PlatformInstagram] = chain
 	}
 	if len(out) == 0 {
 		log.Warn("INGEST_SOCIAL_PROVIDER=on without a platform chain (INGEST_SOCIAL_INSTAGRAM_CHAIN): nothing is read")

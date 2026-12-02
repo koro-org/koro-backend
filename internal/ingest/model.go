@@ -219,8 +219,9 @@ type Source struct {
 	LastOKAt        *time.Time    `gorm:"column:last_ok_at"`
 	// Handle is a social source's account (lower case; KindSocial only).
 	Handle *string `gorm:"column:handle"`
-	// ProviderHint is the SocialFeed that last read the account (a chain
-	// starts there next time; KindSocial only).
+	// ProviderHint is the chain link that reads the account because an
+	// earlier one cannot (Business Discovery's not_professional; BE-222):
+	// a chain starts there next time. KindSocial only.
 	ProviderHint *string `gorm:"column:provider_hint"`
 	// CursorAt is the time of the newest post of the account processed so
 	// far: the next poll asks only for later ones (KindSocial only).

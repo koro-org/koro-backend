@@ -318,3 +318,31 @@ type SocialOptOutDTO struct {
 	SourcesPaused int    `json:"sources_paused"`
 	EventsHidden  int    `json:"events_hidden"`
 }
+
+// BulkSocialSourceDTO is one row of adminBulkAddSocialSources (BE-222).
+type BulkSocialSourceDTO struct {
+	UniversityID string `json:"university_id" format:"uuid"`
+	ClubID       string `json:"club_id,omitempty" format:"uuid" doc:"The club; or club_name"`
+	ClubName     string `json:"club_name,omitempty" maxLength:"200" doc:"The club's name, matched within the university (kulübü, topluluğu, the parenthesised abbreviation and case ignored); used without club_id"`
+	Platform     string `json:"platform,omitempty" enum:"instagram,x,facebook,tiktok,linkedin" doc:"Default instagram"`
+	Handle       string `json:"handle" minLength:"1" maxLength:"300" doc:"The account name, @name or the profile URL"`
+}
+
+// BulkSocialRowDTO is the outcome of one row.
+type BulkSocialRowDTO struct {
+	Index        int        `json:"index" doc:"The row's position in the request, from 0"`
+	Handle       string     `json:"handle,omitempty" doc:"The account read; absent when unreadable"`
+	Status       string     `json:"status" enum:"created,existing,skipped"`
+	Reason       string     `json:"reason,omitempty" enum:"bad_handle,university_not_found,club_missing,club_not_found,club_ambiguous,club_university_mismatch,opted_out,invalid" doc:"Why a row was skipped"`
+	ClubID       *uuid.UUID `json:"club_id,omitempty"`
+	ClubVerified bool       `json:"club_verified" doc:"true: the row named the club by its ID; false: matched by name (what the source finds waits for review)"`
+	SourceID     *uuid.UUID `json:"source_id,omitempty"`
+}
+
+// BulkSocialResultDTO is the answer of adminBulkAddSocialSources.
+type BulkSocialResultDTO struct {
+	Created  int                `json:"created"`
+	Existing int                `json:"existing"`
+	Skipped  int                `json:"skipped"`
+	Rows     []BulkSocialRowDTO `json:"rows"`
+}

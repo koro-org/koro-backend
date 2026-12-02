@@ -9,6 +9,7 @@ import (
 	"koro/internal/notify"
 	"koro/internal/notify/pushtest"
 	"koro/internal/platform/config"
+	"koro/internal/platform/obs"
 	"koro/internal/platform/storage"
 )
 
@@ -31,7 +32,7 @@ func TestWire_EveryConfiguredAdapterIsWired(t *testing.T) {
 		{"CONSENT_IYS_PROVIDER", iysAdapters(c, config.Consent{}).names(), config.IYSProviders()},
 		{"SMS_PROVIDER", smsSenders(c, config.SMS{}).names(), config.SMSProviders()}, // BE-172
 		{"ERRORS_PROVIDER", errorReporters(config.ErrTrack{}, "koro-api", config.EnvDev).names(), config.ErrorsProviders()},
-		{"INGEST_SOCIAL_INSTAGRAM_CHAIN", socialFeeds().names(), config.SocialProviders()}, // BE-221
+		{"INGEST_SOCIAL_INSTAGRAM_CHAIN", socialFeeds(config.Ingest{}, obs.Discard()).names(), config.SocialProviders()}, // BE-221, BE-222
 	} {
 		if !slices.Equal(p.wired, sorted(p.want)) {
 			t.Errorf("%s: wired adapters %v, configuration accepts %v", p.key, p.wired, p.want)

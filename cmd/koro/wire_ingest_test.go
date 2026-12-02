@@ -109,7 +109,7 @@ func (publishingExtractor) Publishable() bool { return true }
 func TestWire_IngestSocialChainsByConfig(t *testing.T) {
 	t.Parallel()
 	log := obs.Discard()
-	if got, want := socialFeeds().names(), slices.Sorted(slices.Values(config.SocialProviders())); !slices.Equal(got, want) {
+	if got, want := socialFeeds(config.Ingest{}, log).names(), slices.Sorted(slices.Values(config.SocialProviders())); !slices.Equal(got, want) {
 		t.Fatalf("wired social providers %v, configuration accepts %v", got, want)
 	}
 	load := func(kv ...string) config.Ingest {
@@ -147,6 +147,55 @@ func TestWire_IngestSocialChainsByConfig(t *testing.T) {
 		chain, ok := feeds[ingest.PlatformInstagram].(*ingest.ChainFeed)
 		if ok != tc.want || (ok && chain.Name() != config.SocialProviderFake) {
 			t.Errorf("%s: instagram feed = %T, want a chain: %v", tc.name, feeds[ingest.PlatformInstagram], tc.want)
+		}
+	}
+}
+
+// TestWire_IngestSocialProvidersLeftOutWithoutSettings (BE-222): the
+// default chain is graph_discovery,apify; a provider without its settings
+// (Koro's Meta account and token; the Apify token) is left out of the
+// chain, so Apify alone reads until Meta is set, and nothing is read
+// without either.
+func TestWire_IngestSocialProvidersLeftOutWithoutSettings(t *testing.T) {
+	t.Parallel()
+	log := obs.Discard()
+	load := func(kv ...string) config.Ingest {
+		t.Helper()
+		env := map[string]string{"APP_ENV": "dev", "INGEST_SOCIAL_PROVIDER": "on"}
+		for i := 0; i+1 < len(kv); i += 2 {
+			env[kv[i]] = kv[i+1]
+		}
+		cfg, err := config.Load[struct {
+			config.Common
+			Ingest config.Ingest
+		}](env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Ingest
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  config.Ingest
+		want string // the chain's name, "" none
+	}{
+		{"no settings", load(), ""},
+		{"apify only", load("INGEST_APIFY_TOKEN", "test-token-not-a-real-one"), "apify"},
+		{"both", load("INGEST_APIFY_TOKEN", "test-token-not-a-real-one", "INGEST_META_IG_USER_ID", "17841400000000000",
+			"INGEST_META_ACCESS_TOKEN", "test-meta-token"), "graph_discovery_apify"},
+		{"meta only", load("INGEST_META_IG_USER_ID", "17841400000000000", "INGEST_META_ACCESS_TOKEN", "test-meta-token"),
+			"graph_discovery"},
+	} {
+		feeds, err := socialChains(tc.cfg, publishingExtractor{}, log)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := ""
+		if f := feeds[ingest.PlatformInstagram]; f != nil {
+			got = f.Name()
+		}
+		if got != tc.want {
+			t.Errorf("%s: instagram chain = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

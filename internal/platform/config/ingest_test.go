@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -167,7 +168,7 @@ func TestIngest_LLMPricesAndSpendCap(t *testing.T) {
 }
 
 // TestIngest_SocialSwitchChainAndPoll (BE-221): the social collection is
-// off by default with no chain, the poll runs at 08:00 and 17:00, posters of
+// off by default, its chain graph_discovery,apify (BE-222), the poll runs at 08:00 and 17:00, posters of
 // posts are read in dev and staging only (auto); the chain names known
 // providers once each, never the fake one in a prod-like environment; the
 // poll cron fires at one minute of the hour.
@@ -177,8 +178,8 @@ func TestIngest_SocialSwitchChainAndPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := c.Ingest; g.SocialEnabled() || len(g.SocialChain()) != 0 || g.SocialPoll != "0 8,17 * * *" ||
-		!g.SocialImagesEnabled() {
+	if g := c.Ingest; g.SocialEnabled() || strings.Join(g.SocialChain(), ",") != "graph_discovery,apify" ||
+		g.SocialPoll != "0 8,17 * * *" || !g.SocialImagesEnabled() {
 		t.Fatalf("social defaults = %+v", g)
 	}
 	c, err = config.Load[ingestOnly](ingestEnv("INGEST_SOCIAL_PROVIDER", " ON ", "INGEST_SOCIAL_INSTAGRAM_CHAIN", " fake ,",
@@ -212,6 +213,53 @@ func TestIngest_SocialSwitchChainAndPoll(t *testing.T) {
 		{"every minute", []string{"INGEST_SOCIAL_POLL", "* 8 * * *"}, "INGEST_SOCIAL_POLL"},
 		{"every ten minutes", []string{"INGEST_SOCIAL_POLL", "*/10 * * * *"}, "INGEST_SOCIAL_POLL"},
 		{"not a cron", []string{"INGEST_SOCIAL_POLL", "twice a day"}, "INGEST_SOCIAL_POLL"},
+	} {
+		_, err := config.Load[ingestOnly](ingestEnv(tc.kv...))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to name %s", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestIngest_SocialProviderSettings (BE-222): Apify's actor, price per
+// 1,000 results and run timeout have defaults (the published Free plan
+// price, the post scraper, 5m); the price is parsed without a float; the
+// tokens are secrets; Business Discovery's account and Graph version are
+// checked; a bad value names its key.
+func TestIngest_SocialProviderSettings(t *testing.T) {
+	t.Parallel()
+	c, err := config.Load[ingestOnly](ingestEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Ingest
+	if g.ApifyActor != "apify~instagram-post-scraper" || g.ApifyPricePer1000Micros() != 2_700_000 ||
+		g.ApifyTimeout != 5*time.Minute || !g.ApifyToken.IsZero() || g.MetaIGUserID != "" || g.MetaGraphVersion != "v24.0" {
+		t.Fatalf("defaults = %+v", g)
+	}
+	c, err = config.Load[ingestOnly](ingestEnv("INGEST_APIFY_TOKEN", "test-token-not-a-real-one",
+		"INGEST_APIFY_USD_PER_1000_POSTS", "2.30", "INGEST_APIFY_ACTOR", "apify/instagram-post-scraper",
+		"INGEST_META_IG_USER_ID", "17841400000000000", "INGEST_META_ACCESS_TOKEN", "test-meta-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; g.ApifyPricePer1000Micros() != 2_300_000 || g.ApifyToken.Reveal() != "test-token-not-a-real-one" ||
+		strings.Contains(fmt.Sprintf("%v", g), "test-token-not-a-real-one") || g.MetaIGUserID != "17841400000000000" {
+		t.Fatalf("set = %+v", g)
+	}
+	for _, tc := range []struct {
+		name string
+		kv   []string
+		want string
+	}{
+		{"no price", []string{"INGEST_APIFY_USD_PER_1000_POSTS", "0"}, "INGEST_APIFY_USD_PER_1000_POSTS"},
+		{"a comma price", []string{"INGEST_APIFY_USD_PER_1000_POSTS", "2,70"}, "INGEST_APIFY_USD_PER_1000_POSTS"},
+		{"a bad actor", []string{"INGEST_APIFY_ACTOR", "instagram scraper"}, "INGEST_APIFY_ACTOR"},
+		{"a short timeout", []string{"INGEST_APIFY_TIMEOUT", "10s"}, "INGEST_APIFY_TIMEOUT"},
+		{"a long timeout", []string{"INGEST_APIFY_TIMEOUT", "1h"}, "INGEST_APIFY_TIMEOUT"},
+		{"a named user", []string{"INGEST_META_IG_USER_ID", "ornek_kulup"}, "INGEST_META_IG_USER_ID"},
+		{"a bad version", []string{"INGEST_META_GRAPH_VERSION", "latest"}, "INGEST_META_GRAPH_VERSION"},
+		{"an unknown provider", []string{"INGEST_SOCIAL_INSTAGRAM_CHAIN", "graph_discovery,scraper"}, "INGEST_SOCIAL_INSTAGRAM_CHAIN"},
 	} {
 		_, err := config.Load[ingestOnly](ingestEnv(tc.kv...))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

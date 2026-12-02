@@ -103,6 +103,17 @@ func Register(api huma.API, svc Service) {
 		h.adminAddPilot)
 
 	op.Register(api, "ingest", huma.Operation{
+		OperationID: "adminBulkAddSocialSources", Method: http.MethodPost, Path: "/admin/ingest/social-sources/bulk",
+		Summary: "Add many clubs' social accounts as collection sources",
+		Description: "Up to 1000 rows of university, club (club_id, or club_name matched within the university) and " +
+			"account (name, @name or profile URL). A row whose club or account cannot be resolved is skipped and " +
+			"reported (no club is opened, an ambiguous name matches nothing); an account already added is existing. " +
+			"A club matched by name is not verified (club_verified=false): what its source finds waits for review. " +
+			"Sources start enabled or disabled per the environment.",
+	}, op.Meta{Action: string(authz.IngestSourceCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
+		h.adminBulkAddSocial)
+
+	op.Register(api, "ingest", huma.Operation{
 		OperationID: "adminGetIngestSource", Method: http.MethodGet, Path: "/admin/ingest/sources/{source_id}",
 		Summary: "Get a collection source with its latest runs",
 	}, op.Meta{Action: string(authz.IngestSourceRead), Surface: op.SurfaceAdmin}, h.adminGetSource)
@@ -187,6 +198,39 @@ func (h handler) adminOptOut(ctx context.Context, in *adminOptOutInput) (*optOut
 	}
 	return &optOutOutput{Body: SocialOptOutDTO{Platform: string(r.Platform), Handle: r.Handle, Created: r.Created,
 		SourcesPaused: r.SourcesPaused, EventsHidden: r.EventsHidden}}, nil
+}
+
+type adminBulkAddSocialInput struct {
+	Body []BulkSocialSourceDTO `minItems:"1" maxItems:"1000"`
+}
+
+type bulkSocialOutput struct{ Body BulkSocialResultDTO }
+
+func (h handler) adminBulkAddSocial(ctx context.Context, in *adminBulkAddSocialInput) (*bulkSocialOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]BulkSocialItem, len(in.Body))
+	for i, b := range in.Body {
+		items[i] = BulkSocialItem{UniversityID: httpx.ParseID(b.UniversityID), ClubName: b.ClubName,
+			Platform: Platform(b.Platform), Handle: b.Handle}
+		if b.ClubID != "" {
+			id := httpx.ParseID(b.ClubID)
+			items[i].ClubID = &id
+		}
+	}
+	r, err := h.svc.AdminBulkAddSocialSources(ctx, a, items)
+	if err != nil {
+		return nil, err
+	}
+	out := &bulkSocialOutput{Body: BulkSocialResultDTO{Created: r.Created, Existing: r.Existing, Skipped: r.Skipped,
+		Rows: make([]BulkSocialRowDTO, len(r.Rows))}}
+	for i, row := range r.Rows {
+		out.Body.Rows[i] = BulkSocialRowDTO{Index: row.Index, Handle: row.Handle, Status: string(row.Status),
+			Reason: row.Reason, ClubID: row.ClubID, ClubVerified: row.ClubVerified, SourceID: row.SourceID}
+	}
+	return out, nil
 }
 
 type handler struct{ svc Service }

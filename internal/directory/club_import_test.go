@@ -16,12 +16,19 @@ func TestClubNameKey_FoldsListSpellings(t *testing.T) {
 		{"Bilişim Kulübü (COMPEC)", "BİLİŞİM TOPLULUĞU"},
 		{"ÇAĞDAŞ DANS TOPLULUĞU (ÇDT)", "Çağdaş Dans Kulübü"},
 		{"IEEE Kulübü", "IEEE Student Club"},
+		// BE-218 (saha testi B-11): the ODTÜ page's index and body spellings.
+		{"Araştırma ve Geliştirme Topluluğu (AR-GE)", "Araştırma Geliştirme Topluluğu (AR-GE)"},
+		{"Sosyal Bilim Topluluğu", "ODTÜ Sosyal Bilim Topluluğu"},
+		{"Boğaziçi Üniversitesi Caz Kulübü", "Caz Kulübü"},
 	} {
 		if ka, kb := directory.ClubNameKey(tc.a), directory.ClubNameKey(tc.b); ka != kb || ka == "" {
 			t.Errorf("ClubNameKey(%q) = %q, ClubNameKey(%q) = %q", tc.a, ka, tc.b, kb)
 		}
 	}
 	if k := directory.ClubNameKey("Kulüp"); k != "kulup" {
+		t.Errorf("noise-only name key = %q", k)
+	}
+	if k := directory.ClubNameKey("ODTÜ Topluluğu"); k != "odtu toplulugu" {
 		t.Errorf("noise-only name key = %q", k)
 	}
 	if directory.ClubNameKey("Satranç Kulübü") == directory.ClubNameKey("Dans Kulübü") {

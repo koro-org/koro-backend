@@ -128,8 +128,20 @@ func validateCandidate(c Candidate, docs []Document, today time.Time, loc *time.
 		return ValidEvent{}, rejectDate
 	}
 	todayLocal := time.Date(today.In(loc).Year(), today.In(loc).Month(), today.In(loc).Day(), 0, 0, 0, 0, loc)
+	conf := c.Confidence
+	if c.YearStated && !yearWritten(start.Year(), ev, docs[c.Doc].Text) {
+		c.YearStated = false // a year the page does not write is the model's (B-06)
+	}
 	if !c.YearStated {
-		start = nearestFuture(start, todayLocal)
+		var verdict yearVerdict
+		switch start, verdict = resolveYearless(start.Month(), start.Day(), ev, docs[c.Doc].Text, todayLocal); verdict {
+		case yearStale:
+			return ValidEvent{}, rejectStale
+		case yearWeekday:
+			return ValidEvent{}, rejectWeekday
+		case yearUnknown:
+			conf = min(conf, yearlessConfidence)
+		}
 	}
 	if !dayInEvidence(start.Day(), ev) {
 		return ValidEvent{}, rejectEvidence // the date must come from the quote, not from the model
@@ -141,7 +153,7 @@ func validateCandidate(c Candidate, docs []Document, today time.Time, loc *time.
 	if start.Before(todayLocal.Add(-pastWindow)) || start.After(todayLocal.Add(futureWindow)) {
 		return ValidEvent{}, rejectWindow
 	}
-	out := ValidEvent{Doc: c.Doc, Title: title, StartsAt: start, AllDay: allDay, Evidence: ev, Confidence: c.Confidence,
+	out := ValidEvent{Doc: c.Doc, Title: title, StartsAt: start, AllDay: allDay, Evidence: ev, Confidence: conf,
 		Category: CategoryOther, Organizer: strings.TrimSpace(c.Organizer)}
 	if end, ok := endOf(c, start, loc); ok {
 		out.EndsAt = &end
@@ -161,9 +173,9 @@ func validateCandidate(c Candidate, docs []Document, today time.Time, loc *time.
 	return out, ""
 }
 
-// nearestFuture applies the year rule: a date written without a year is
-// the nearest one not before yesterday (a December page announcing
-// "12 Ocak" means next January).
+// nearestFuture is the nearest date of d's month and day not before
+// yesterday (a December page announcing "12 Ocak" means next January);
+// the year rule around it is resolveYearless (yearrule.go).
 func nearestFuture(d, today time.Time) time.Time {
 	d = time.Date(today.Year(), d.Month(), d.Day(), 0, 0, 0, 0, today.Location())
 	if d.Before(today.Add(-pastWindow)) {

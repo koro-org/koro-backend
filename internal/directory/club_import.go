@@ -49,10 +49,16 @@ type ClubImports interface {
 var _ ClubImports = (*service)(nil)
 
 // clubKeyNoise are the words a club's name carries on one list and not on
-// another ("Bilim Kulübü" and "BİLİM TOPLULUĞU" are the same club).
+// another ("Bilim Kulübü" and "BİLİM TOPLULUĞU" are the same club). The
+// university's own name and the conjunctions too (BE-218, saha testi B-11:
+// "ODTÜ Sosyal Bilim Topluluğu", "Araştırma ve Geliştirme" / "Araştırma
+// Geliştirme"); the key is matched within one university.
 var clubKeyNoise = map[string]bool{
 	"kulubu": true, "kulup": true, "kulupler": true, "toplulugu": true, "topluluk": true, "club": true,
 	"society": true, "community": true, "ogrenci": true, "student": true,
+	"ve": true, "and": true, "of": true, "the": true,
+	"odtu": true, "metu": true, "itu": true, "ytu": true, "boun": true, "bogazici": true, "sabanci": true,
+	"universitesi": true, "universite": true, "university": true,
 }
 
 // ClubNameKey is the matching key of a club name: the parenthesised

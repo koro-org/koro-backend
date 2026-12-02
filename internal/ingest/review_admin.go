@@ -39,7 +39,7 @@ func (s *service) reviewQueue(ctx context.Context, q AdminEventQuery) (EventPage
 		return EventPage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
-	views, err := s.views(ctx, rows)
+	views, err := s.views(ctx, rows, true)
 	if err != nil {
 		return EventPage{}, err
 	}
@@ -60,7 +60,7 @@ func (s *service) withGaps(views []EventView) {
 
 // adminView is one event as the admin surface shows it.
 func (s *service) adminView(ctx context.Context, e ImportedEvent) (EventView, error) {
-	v, err := s.views(ctx, []ImportedEvent{e})
+	v, err := s.views(ctx, []ImportedEvent{e}, true)
 	if err != nil {
 		return EventView{}, err
 	}
@@ -105,6 +105,12 @@ func (s *service) decide(ctx context.Context, a authz.Actor, id uuid.UUID, to St
 			return ErrInvalidState
 		}
 		if err := s.d.Store.SetReviewDecision(ctx, id, to, reject); err != nil {
+			return err
+		}
+		// BE-239: the poster is public only while the event is.
+		if to == StatusImported {
+			s.publishPoster(ctx, e)
+		} else if err := s.unpublishPoster(ctx, a, e); err != nil {
 			return err
 		}
 		from := e.Status

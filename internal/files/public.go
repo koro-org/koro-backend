@@ -69,6 +69,10 @@ const (
 
 	// auditRetire is the audit action of Retire (a module call, BE-180).
 	auditRetire = "files.file.retire"
+
+	// auditUnpublish is the audit action of Unpublish (a module call,
+	// BE-239).
+	auditUnpublish = "files.file.unpublish"
 )
 
 // publicKeyRe is files_public_key_format_chk (000149; ingest_poster 000197).
@@ -111,11 +115,58 @@ func (s *service) PublicURL(ctx context.Context, fileID uuid.UUID) (string, erro
 	return s.d.Public.BaseURL + "/" + *f.PublicKey, nil
 }
 
-// needsCopy reports whether f is due for a public copy.
-func (s *service) needsCopy(f File) bool {
-	return s.d.Public.Enabled() && f.Purpose.Publishable() && f.PublicKey == nil && f.RetiredAt == nil && len(f.SHA256) == 32 &&
-		s.servable(f) == nil
+// needsCopy reports whether f is due for a public copy: a gated purpose
+// also needs its owner's PublicGate (an attached file only; BE-239).
+func (s *service) needsCopy(ctx context.Context, f File) (bool, error) {
+	if !s.d.Public.Enabled() || !f.Purpose.Publishable() || f.PublicKey != nil || f.RetiredAt != nil || len(f.SHA256) != 32 ||
+		s.servable(f) != nil {
+		return false, nil //nolint:nilerr // a file that is not servable needs no copy; that is not a failure
+	}
+	if !f.Purpose.Gated() {
+		return true, nil
+	}
+	if s.d.PublicGate == nil || !f.Attached() {
+		return false, nil
+	}
+	ok, err := s.d.PublicGate.MayPublish(ctx, *f.AttachedModule, *f.AttachedEntityID)
+	if err != nil {
+		return false, fmt.Errorf("files: public gate of %s: %w", f.ID, err)
+	}
+	return ok, nil
 }
+
+// Unpublish implements Files.
+func (s *service) Unpublish(ctx context.Context, a authz.Actor, fileID uuid.UUID) error {
+	if err := checkActor(a); err != nil {
+		return err
+	}
+	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		f, err := s.d.Store.Lock(ctx, fileID)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return nil
+		case err != nil:
+			return err
+		case f.PublicKey == nil || !f.Purpose.Gated():
+			return nil
+		}
+		key := *f.PublicKey
+		f.PublicKey = nil
+		if err := s.d.Store.Update(ctx, f); err != nil {
+			return err
+		}
+		if err := s.d.Audit.Log(ctx, fileEvent(auditUnpublish, audit.Success, a, f, nil)); err != nil {
+			return err
+		}
+		if s.d.Public.Enabled() {
+			db.AfterCommit(ctx, func(ctx context.Context) { s.deletePublic(ctx, f.ID, key) })
+		}
+		return nil
+	})
+}
+
+// Publish implements Files.
+func (s *service) Publish(ctx context.Context, fileID uuid.UUID) error { return s.publish(ctx, fileID) }
 
 // Retire implements Files. The audit record has no org scope: the file's
 // org must not read from its own trail why its old logo was kept (a report
@@ -169,8 +220,9 @@ func (s *service) publish(ctx context.Context, id uuid.UUID) error {
 		return nil
 	case err != nil:
 		return err
-	case !s.needsCopy(f):
-		return nil
+	}
+	if due, err := s.needsCopy(ctx, f); err != nil || !due {
+		return err
 	}
 	key := publicKey(f)
 	err = s.d.Objects.Copy(ctx, storage.CopyInput{
@@ -193,7 +245,14 @@ func (s *service) publish(ctx context.Context, id uuid.UUID) error {
 		case cur.PublicKey != nil:
 			drop = *cur.PublicKey != key
 			return nil
-		case !s.needsCopy(cur) || cur.StorageKey != f.StorageKey || !bytes.Equal(cur.SHA256, f.SHA256):
+		}
+		// The gate again, under the row lock: an owner that closed it
+		// meanwhile (Unpublish waits for this lock) wins.
+		due, err := s.needsCopy(ctx, cur)
+		if err != nil {
+			return err
+		}
+		if !due || cur.StorageKey != f.StorageKey || !bytes.Equal(cur.SHA256, f.SHA256) {
 			drop = true
 			return nil
 		}

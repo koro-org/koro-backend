@@ -99,6 +99,7 @@ func (w *filesWiring) build(c *container) error {
 		Buckets: buckets, Public: public, Audit: c.audit.svc, Scanner: scanner, ScanRequired: cfg.ScanRequired, UploadURLTTL: cfg.UploadURLTTL,
 		OrphanRetention: c.retention("files_orphan", 0, files.DefaultOrphanRetention),
 		Notifier:        filesNotifier{c: c}, RescanBatch: cfg.RescanBatch,
+		PublicGate: filesPublicGate{c: c}, // BE-239: ingest (L13, built after files)
 	})
 	if err != nil {
 		return err

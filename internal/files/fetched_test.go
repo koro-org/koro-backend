@@ -2,6 +2,7 @@ package files_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -9,7 +10,9 @@ import (
 	stdpng "image/png"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"koro/internal/authz"
@@ -21,6 +24,28 @@ import (
 var posterURLRe = regexp.MustCompile(`^` + regexp.QuoteMeta(publicBase) + `/ingest_poster/[0-9a-f-]{36}-[0-9a-f]{32}\.jpg$`)
 
 var pollJob = authz.SystemActor("ingest.social_poll")
+
+// gate is a PublicGate over a map of the owners' records (BE-239): a record
+// missing from it may not show its file.
+type gate struct {
+	mu   sync.Mutex
+	open map[uuid.UUID]bool
+}
+
+func (g *gate) MayPublish(_ context.Context, module string, id uuid.UUID) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return module == "ingest" && g.open[id], nil
+}
+
+func (g *gate) set(id uuid.UUID, open bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open[id] = open
+}
+
+// withGate makes g the env's PublicGate.
+func withGate(g *gate) func(*files.Deps) { return func(d *files.Deps) { d.PublicGate = g } }
 
 func poster(content []byte) files.FetchedFile {
 	return files.FetchedFile{Purpose: files.PurposeIngestPoster, Name: "poster", Content: content}
@@ -50,7 +75,9 @@ func transparentPNG(t *testing.T, w, h int) []byte {
 // or comments, then copies it to public media under ingest_poster/….jpg.
 func TestFiles_PutFetchedPoster(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, withPublic, func(d *files.Deps) { d.Scanner = &fakeScanner{verdict: files.ScanVerdict{Status: files.ScanClean}} })
+	event := uuid.NewV7()
+	g := &gate{open: map[uuid.UUID]bool{event: true}}
+	e := newEnv(t, withPublic, withGate(g), func(d *files.Deps) { d.Scanner = &fakeScanner{verdict: files.ScanVerdict{Status: files.ScanClean}} })
 	ctx := t.Context()
 	in := jpegWithEXIF(t, 2000, 1000, 6) // shown rotated: 1000×2000
 	id, err := e.svc.PutFetched(ctx, pollJob, poster(in))
@@ -80,7 +107,7 @@ func TestFiles_PutFetchedPoster(t *testing.T) {
 		t.Fatalf("PublicURL before the scan = %q, %v; want an error", u, err)
 	}
 	// The owning module attaches it at once (before the scan).
-	owner := files.Owner{Module: "ingest", EntityID: uuid.NewV7(), Purpose: files.PurposeIngestPoster}
+	owner := files.Owner{Module: "ingest", EntityID: event, Purpose: files.PurposeIngestPoster}
 	if err := e.svc.Attach(ctx, pollJob, id, owner); err != nil {
 		t.Fatalf("Attach before the scan: %v", err)
 	}
@@ -137,9 +164,13 @@ func TestFiles_PutFetchedPoster(t *testing.T) {
 // image already smaller than 1080 pixels is never enlarged.
 func TestFiles_PosterTransparencyAndSmallSize(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, withPublic)
+	event := uuid.NewV7()
+	e := newEnv(t, withPublic, withGate(&gate{open: map[uuid.UUID]bool{event: true}}))
 	id, err := e.svc.PutFetched(t.Context(), pollJob, poster(transparentPNG(t, 40, 20)))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Attach(t.Context(), pollJob, id, files.Owner{Module: "ingest", EntityID: event, Purpose: files.PurposeIngestPoster}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.scan(t, id); err != nil {
@@ -220,5 +251,127 @@ func TestFiles_PutFetchedRefusals(t *testing.T) {
 	}
 	if _, ok := files.UploadRules()[p]; ok {
 		t.Error("ingest_poster is published as an upload rule")
+	}
+}
+
+// TestFiles_GatedPosterFollowsItsOwner (BE-239): an imported poster has a
+// public copy only while its owner's PublicGate allows it — never
+// unattached, never while its event waits for review (neither after the
+// scan nor from files.publish_public), and without a gate at all. Unpublish
+// removes the copy (audited) while the file stays signable; Publish makes it
+// again once the gate opens. A logo (not gated) ignores the gate.
+func TestFiles_GatedPosterFollowsItsOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	event := uuid.NewV7()
+	g := &gate{open: map[uuid.UUID]bool{}}
+	e := newEnv(t, withPublic, withGate(g), func(d *files.Deps) { d.Scanner = &fakeScanner{verdict: files.ScanVerdict{Status: files.ScanClean}} })
+	publishJob := func() {
+		t.Helper()
+		if err := e.job(t, files.PublishPublicJobName).Handle(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unattached, err := e.svc.PutFetched(ctx, pollJob, poster(transparentPNG(t, 40, 20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.scan(t, unattached); err != nil {
+		t.Fatal(err)
+	}
+	publishJob()
+	if u, _ := e.svc.PublicURL(ctx, unattached); u != "" {
+		t.Fatalf("unattached poster published: %q", u)
+	}
+
+	id, err := e.svc.PutFetched(ctx, pollJob, poster(transparentPNG(t, 40, 20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Attach(ctx, pollJob, id, files.Owner{Module: "ingest", EntityID: event, Purpose: files.PurposeIngestPoster}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.scan(t, id); err != nil {
+		t.Fatal(err)
+	}
+	publishJob()
+	if u, err := e.svc.PublicURL(ctx, id); err != nil || u != "" {
+		t.Fatalf("waiting for review: PublicURL = %q, %v; want none", u, err)
+	}
+	if d, err := e.svc.PresignGet(ctx, id, 5*time.Minute); err != nil || d.URL == "" {
+		t.Fatalf("PresignGet of a private poster = %+v, %v", d, err)
+	}
+
+	g.set(event, true) // approved
+	if err := e.svc.Publish(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.svc.PublicURL(ctx, id)
+	if err != nil || !posterURLRe.MatchString(u) {
+		t.Fatalf("after Publish: PublicURL = %q, %v", u, err)
+	}
+	if _, _, ok := e.publicObject(t, u); !ok {
+		t.Fatal("no public object after Publish")
+	}
+
+	g.set(event, false) // hidden
+	admin := authz.SystemActor("ingest.test")
+	if err := e.svc.Unpublish(ctx, admin, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := e.publicObject(t, u); ok {
+		t.Fatal("public object left after Unpublish")
+	}
+	if got, err := e.svc.PublicURL(ctx, id); err != nil || got != "" {
+		t.Fatalf("after Unpublish: PublicURL = %q, %v", got, err)
+	}
+	recs := e.events(t)
+	if last := recs[len(recs)-1]; last.Action != "files.file.unpublish" || last.SystemJob != "ingest.test" {
+		t.Fatalf("last audit = %s by %q, want files.file.unpublish", last.Action, last.SystemJob)
+	}
+	publishJob()
+	if err := e.svc.Publish(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.svc.PublicURL(ctx, id); got != "" {
+		t.Fatalf("closed gate republished: %q", got)
+	}
+	if err := e.svc.Unpublish(ctx, admin, id); err != nil { // no copy: no-op
+		t.Fatal(err)
+	}
+
+	g.set(event, true) // restored: the backfill job is enough
+	publishJob()
+	if got, _ := e.svc.PublicURL(ctx, id); got != u {
+		t.Fatalf("restored: PublicURL = %q, want %q", got, u)
+	}
+
+	// Without a gate a poster stays private; a logo ignores gates.
+	bare := newEnv(t, withPublic)
+	pid, err := bare.svc.PutFetched(ctx, pollJob, poster(transparentPNG(t, 40, 20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.svc.Attach(ctx, pollJob, pid, files.Owner{Module: "ingest", EntityID: event, Purpose: files.PurposeIngestPoster}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.scan(t, pid); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := bare.svc.PublicURL(ctx, pid); got != "" {
+		t.Fatalf("no gate: PublicURL = %q", got)
+	}
+	logo := e.logo(t, pngWithText(t, 4, 3))
+	if err := e.scan(t, logo); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.svc.PublicURL(ctx, logo); got == "" {
+		t.Fatal("a logo waits for a gate")
+	}
+	if err := e.svc.Unpublish(ctx, admin, logo); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.svc.PublicURL(ctx, logo); got == "" {
+		t.Fatal("Unpublish removed a logo's copy (not gated)")
 	}
 }

@@ -46,7 +46,7 @@ type ImportedEventDTO struct {
 	SourceHandle      string     `json:"source_handle" doc:"instagram: the account without @ (show @<handle>); web: source_host"`
 	SourcePublishedAt *time.Time `json:"source_published_at,omitempty" doc:"When the source published it (the post's time); absent when unknown (most web pages)"`
 	RegistrationURL   string     `json:"registration_url,omitempty" format:"uri" doc:"The event's own sign-up form when the source names one (http or https only, never a social or messaging profile): the primary button opens it in a new tab; absent: link source_url"`
-	ImageURL          string     `json:"image_url,omitempty" format:"uri" doc:"The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"`
+	ImageURL          string     `json:"image_url,omitempty" format:"uri" doc:"The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover. On the admin surface an event that is not public (pending_review, hidden, rejected, promoted) gets a signed URL valid for 5 minutes instead (read the list again for a fresh one): a poster is public only while its event is (BE-239)"`
 }
 
 // ImportedEventSuggestionDTO is an imported event as its club's admin sees it: with the

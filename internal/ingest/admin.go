@@ -338,7 +338,7 @@ func (s *service) AdminListImportedEvents(ctx context.Context, a authz.Actor, q 
 	if isReviewQueue(q.Filter) {
 		return s.reviewQueue(ctx, q)
 	}
-	p, err := s.listEvents(ctx, q.Filter, EventQuery{From: q.Filter.From, To: q.Filter.To, Limit: q.Limit, After: q.After}, false)
+	p, err := s.listEvents(ctx, q.Filter, EventQuery{From: q.Filter.From, To: q.Filter.To, Limit: q.Limit, After: q.After}, false, true)
 	if err != nil {
 		return EventPage{}, err
 	}
@@ -377,6 +377,12 @@ func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uui
 			}
 		}
 		if err := s.d.Store.SetEventStatus(ctx, id, st, reason, nil); err != nil {
+			return err
+		}
+		// BE-239: the poster is public only while the event is.
+		if st == StatusImported {
+			s.publishPoster(ctx, e)
+		} else if err := s.unpublishPoster(ctx, a, e); err != nil {
 			return err
 		}
 		from := e.Status

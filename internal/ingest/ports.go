@@ -104,8 +104,13 @@ type Files interface {
 // public copy yet (or public media is off); an error for a file that may
 // not be shown (unscanned, rejected, another purpose, gone). ingest shows
 // it on the records it shows (01 §4.2: the owning module decides).
+//
+// PresignGet is the admin's read of a poster without a public copy (an
+// event waiting for review, hidden or rejected; BE-239): a short-lived
+// signed URL, never shown on a public record.
 type Media interface {
 	PublicURL(ctx context.Context, fileID uuid.UUID) (string, error)
+	PresignGet(ctx context.Context, fileID uuid.UUID, ttl time.Duration) (files.Download, error)
 }
 
 // Posters is files' poster store (L2; 01 §4.2; BE-238, Q-84): the copy of
@@ -130,6 +135,15 @@ type Posters interface {
 	//
 	// sync-write: files.Files.Delete
 	Delete(ctx context.Context, a authz.Actor, fileID uuid.UUID) error
+	// Unpublish removes the poster's public copy when its event leaves
+	// the public list (hidden, rejected, promoted; BE-239), in that
+	// transaction; the file stays for the admin and for a restore.
+	//
+	// sync-write: files.Files.Unpublish
+	Unpublish(ctx context.Context, a authz.Actor, fileID uuid.UUID) error
+	// Publish makes the copy again once the event is public (after the
+	// commit; files.publish_public retries a failure).
+	Publish(ctx context.Context, fileID uuid.UUID) error
 }
 
 // Limiter is the platform's rate limiter (Redis in production): the quick

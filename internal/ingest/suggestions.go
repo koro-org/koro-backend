@@ -57,7 +57,7 @@ func (s *service) ListSuggestions(ctx context.Context, a authz.Actor, orgID uuid
 		return EventPage{}, err
 	}
 	q.ClubOrgID = &orgID
-	return s.listEvents(ctx, EventFilter{Statuses: []Status{StatusImported}, ClubOrgID: &orgID, From: q.From, To: q.To}, q, true)
+	return s.listEvents(ctx, EventFilter{Statuses: []Status{StatusImported}, ClubOrgID: &orgID, From: q.From, To: q.To}, q, true, false)
 }
 
 // suggestion locks one of the club's imported events (another club's or a
@@ -109,6 +109,9 @@ func (s *service) PromoteSuggestion(ctx context.Context, a authz.Actor, orgID, i
 		if err := s.d.Store.SetEventStatus(ctx, id, StatusPromoted, nil, &draft); err != nil {
 			return err
 		}
+		if err := s.unpublishPoster(ctx, a, e); err != nil { // BE-239: off the public list
+			return err
+		}
 		out = v
 		return s.d.Audit.Log(ctx, audit.Event{
 			Action: string(authz.IngestSuggestionPromote), Outcome: audit.Success, ResourceType: resourceImportedEvent,
@@ -157,10 +160,14 @@ func (s *service) RejectSuggestion(ctx context.Context, a authz.Actor, orgID, id
 		return err
 	}
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		if _, err := s.suggestion(ctx, orgID, id); err != nil {
+		e, err := s.suggestion(ctx, orgID, id)
+		if err != nil {
 			return err
 		}
 		if err := s.d.Store.SetEventStatus(ctx, id, StatusRejected, nil, nil); err != nil {
+			return err
+		}
+		if err := s.unpublishPoster(ctx, a, e); err != nil { // BE-239: off the public list
 			return err
 		}
 		return s.d.Audit.Log(ctx, audit.Event{

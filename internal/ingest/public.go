@@ -101,7 +101,7 @@ func (s *service) ListImportedEvents(ctx context.Context, a authz.Actor, q Event
 		return EventPage{}, err
 	}
 	f.TitleQuery = text
-	return s.listEvents(ctx, f, q, true)
+	return s.listEvents(ctx, f, q, true, false)
 }
 
 // publicEvents is the filter of what the public surface shows
@@ -127,8 +127,9 @@ func cleanTitleQuery(loc, q string) (string, error) {
 	return n, nil
 }
 
-// listEvents reads one page of f (upcoming only when upcoming).
-func (s *service) listEvents(ctx context.Context, f EventFilter, q EventQuery, upcoming bool) (EventPage, error) {
+// listEvents reads one page of f (upcoming only when upcoming; admin: the
+// admin surface's posters, views).
+func (s *service) listEvents(ctx context.Context, f EventFilter, q EventQuery, upcoming, admin bool) (EventPage, error) {
 	if q.From != nil && q.To != nil && !q.To.After(*q.From) {
 		return EventPage{}, problem.Field("query.to", "must be after from")
 	}
@@ -142,7 +143,7 @@ func (s *service) listEvents(ctx context.Context, f EventFilter, q EventQuery, u
 		return EventPage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
-	views, err := s.views(ctx, rows)
+	views, err := s.views(ctx, rows, admin)
 	if err != nil {
 		return EventPage{}, err
 	}
@@ -154,8 +155,10 @@ func (s *service) listEvents(ctx context.Context, f EventFilter, q EventQuery, u
 	return out, nil
 }
 
-// views adds the club names (one read) and the source hosts.
-func (s *service) views(ctx context.Context, rows []ImportedEvent) ([]EventView, error) {
+// views adds the club names (one read) and the source hosts; the admin
+// surface (admin) reads a poster without a public copy through a signed
+// URL (BE-239).
+func (s *service) views(ctx context.Context, rows []ImportedEvent, admin bool) ([]EventView, error) {
 	var ids []uuid.UUID
 	for _, r := range rows {
 		if r.ClubOrgID != nil && !slices.Contains(ids, *r.ClubOrgID) {
@@ -168,7 +171,12 @@ func (s *service) views(ctx context.Context, rows []ImportedEvent) ([]EventView,
 	}
 	out := make([]EventView, len(rows))
 	for i, r := range rows {
-		out[i] = EventView{Event: r, SourceHost: hostOf(r.SourceURL), ImageURL: s.imageURL(ctx, r)}
+		out[i] = EventView{Event: r, SourceHost: hostOf(r.SourceURL)}
+		if admin {
+			out[i].ImageURL = s.adminImage(ctx, r)
+		} else {
+			out[i].ImageURL = s.imageURL(ctx, r)
+		}
 		if r.ClubOrgID != nil {
 			if o, ok := names[*r.ClubOrgID]; ok {
 				out[i].Club = &ClubRef{ID: o.ID, Name: o.Name, Slug: o.Slug}
@@ -230,7 +238,7 @@ func (s *service) GetImportedEvent(ctx context.Context, a authz.Actor, id uuid.U
 	if err != nil {
 		return EventView{}, err
 	}
-	v, err := s.views(ctx, []ImportedEvent{e})
+	v, err := s.views(ctx, []ImportedEvent{e}, false)
 	if err != nil {
 		return EventView{}, err
 	}

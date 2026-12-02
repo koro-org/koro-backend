@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,19 @@ func (m fakeMedia) PublicURL(_ context.Context, id uuid.UUID) (string, error) {
 		return u, nil
 	}
 	return "", files.ErrNotClean
+}
+
+// PresignGet signs a file of the map for ttl (BE-239: the admin's read of
+// a poster without a public copy); any other file is files.ErrNotClean.
+func (m fakeMedia) PresignGet(_ context.Context, id uuid.UUID, ttl time.Duration) (files.Download, error) {
+	if _, ok := m[id]; !ok {
+		return files.Download{}, files.ErrNotClean
+	}
+	return files.Download{URL: signedURL(id, ttl), ExpiresAt: t0.Add(ttl)}, nil
+}
+
+func signedURL(id uuid.UUID, ttl time.Duration) string {
+	return "https://files.example.org/" + id.String() + "?X-Amz-Expires=" + strconv.Itoa(int(ttl.Seconds()))
 }
 
 // TestPublic_ImportedEventFieldsAndFilters (BE-230, 07 §6.2, §8.2): the
@@ -177,5 +191,60 @@ func TestPublic_EventDTO_RegistrationURLOnlyHTTP(t *testing.T) {
 	}
 	if got := ingest.EventDTOForTest(ingest.EventView{Event: importedEvent(uuid.NewV7(), nil, t0)}); got.SourceKind != "web" {
 		t.Errorf("an event without a kind = %q, want web", got.SourceKind)
+	}
+}
+
+// TestAdmin_QueuedEventShowsPosterAndSource (BE-239, WEB-101 side panel):
+// the review queue shows an event waiting for review with its poster — a
+// short-lived signed URL, never the public media URL (a poster is public
+// only while its event is) — and with the source line of the public card:
+// first_seen_at, source_kind, source_handle, source_published_at and
+// registration_url. A public event keeps its public copy on the admin
+// surface too.
+func TestAdmin_QueuedEventShowsPosterAndSource(t *testing.T) {
+	t.Parallel()
+	poster := uuid.NewV7()
+	media := fakeMedia{poster: "https://media.example.org/ingest_poster/q.jpg"}
+	e := newEnv(t, ingest.Config{}, func(d *ingest.Deps) { d.Media = media })
+	ctx := t.Context()
+	uni := e.university(t, "YTU", "Yıldız Teknik Üniversitesi", "ytu.example.org")
+	handle, form, posted := "skylab.ytu", "https://forms.example.org/kayit", t0.Add(-2*time.Hour)
+	ev := importedEvent(uni.ID, nil, t0.Add(72*time.Hour))
+	ev.Status, ev.ReviewReasons = ingest.StatusPendingReview, []string{"low_confidence"}
+	ev.SourceKind, ev.SourceHandle, ev.SourcePublishedAt, ev.RegistrationURL, ev.ImageFileID =
+		ingest.SourceKindInstagram, &handle, &posted, &form, &poster
+	ev.SourceURL = "https://www.instagram.com/p/Qu3ue/"
+	if err := e.store.InsertEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, err := e.svc.ListImportedEvents(ctx, authz.Anonymous(), ingest.EventQuery{}); err != nil || len(p.Items) != 0 {
+		t.Fatalf("public list = %+v %v, want none (waits for review)", p.Items, err)
+	}
+	page, err := e.svc.AdminListImportedEvents(ctx, admin(t), ingest.AdminEventQuery{
+		Filter: ingest.EventFilter{Statuses: []ingest.Status{ingest.StatusPendingReview}}})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("queue = %+v %v", page.Items, err)
+	}
+	d := ingest.AdminEventDTOForTest(page.Items[0])
+	if d.Status != "pending_review" || d.ImageURL != signedURL(poster, 5*time.Minute) || d.SourceKind != "instagram" || d.SourceHandle != handle ||
+		d.SourcePublishedAt == nil || !d.SourcePublishedAt.Equal(posted) || d.RegistrationURL != form || !d.FirstSeenAt.Equal(t0) {
+		t.Fatalf("queued admin event = %+v", d)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"image_url", "source_kind", "source_handle", "source_published_at", "registration_url", "first_seen_at"} {
+		if !strings.Contains(string(raw), `"`+k+`"`) {
+			t.Errorf("admin JSON lacks %q: %s", k, raw)
+		}
+	}
+	v, err := e.svc.AdminApproveImportedEvent(ctx, admin(t), ev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ImageURL != media[poster] {
+		t.Fatalf("approved event's admin image = %q, want the public copy", v.ImageURL)
 	}
 }

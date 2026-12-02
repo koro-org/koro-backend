@@ -83,6 +83,10 @@ type rule struct {
 	// cover, imported poster). The owning module decides which records
 	// show its URL.
 	public bool
+	// gated: the public copy exists only while the owning module's
+	// PublicGate allows it (BE-239: an imported poster is public only
+	// while its event is public).
+	gated bool
 	// render is how the metadata removal rewrites an image of the purpose
 	// (the zero value keeps its size and type family).
 	render rendition
@@ -132,7 +136,7 @@ var (
 		PurposeDSRExport:             {mimes: []string{MIMEZIP}, maxBytes: 100 * MB, personal: true, generated: true},
 		PurposeDeliveryEvidence:      {mimes: evidence, maxBytes: 10 * MB, org: orgRequired},
 		PurposeRefundRequestEvidence: {mimes: evidence, maxBytes: 10 * MB, org: orgRequired},
-		PurposeIngestPoster: {mimes: images, maxBytes: 10 * MB, fetched: true, public: true,
+		PurposeIngestPoster: {mimes: images, maxBytes: 10 * MB, fetched: true, public: true, gated: true,
 			render: rendition{maxSide: posterSide, jpeg: true, quality: posterQuality}},
 	}
 )
@@ -163,6 +167,10 @@ func (p Purpose) Personal() bool { return purposeRule[p].personal }
 // Publishable reports whether a cleared file of p gets a public media copy
 // (BE-120: org_logo, event_cover; BE-238: ingest_poster).
 func (p Purpose) Publishable() bool { return purposeRule[p].public }
+
+// Gated reports whether p's public copy waits for its owning module's
+// PublicGate (BE-239: ingest_poster).
+func (p Purpose) Gated() bool { return purposeRule[p].gated }
 
 // UploadPurposes lists the purposes browsers may upload, in 02 §3.1 order
 // (the OpenAPI enum of createUpload).

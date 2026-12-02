@@ -9,6 +9,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/files"
+	"koro/internal/platform/db"
 )
 
 // Poster copies (BE-238; user decision Q-84, K-7 changed). An event read
@@ -26,8 +27,15 @@ import (
 //     downloaded twice;
 //   - files stores it as untrusted content (PutFetched: quarantine, the
 //     virus scan, rewritten as a JPEG of at most 1080 pixels without
-//     EXIF/GPS, then public media) and the event refers to it
-//     (image_file_id) once attached, in one transaction;
+//     EXIF/GPS) and the event refers to it (image_file_id) once attached,
+//     in one transaction;
+//   - the public media copy exists only while the event is public
+//     (imported; BE-239): files asks MayPublish before every copy, so a
+//     poster of an event waiting for review gets none; hiding, rejecting
+//     or promoting the event removes the copy in its transaction
+//     (unpublishPoster) and restoring or approving it makes the copy again
+//     after the commit (publishPoster). The file itself stays for the
+//     admin, who reads it through a short-lived signed URL (adminImage);
 //   - a failure is logged and leaves the event without a poster (the cards
 //     show the fallback cover): the copy is never worth losing the event;
 //   - the poster is deleted with its reference: at the end of the event's
@@ -37,6 +45,70 @@ import (
 //
 // A poster may show faces or names: it is personal data of the people on
 // it, public only while the event is public, gone with the event.
+
+// posterPreviewTTL is how long the admin's signed URL of a poster without
+// a public copy lives (BE-239): files' longest signed read
+// (storage.MaxGetTTL); the panel reads the list again for a fresh one.
+const posterPreviewTTL = 5 * time.Minute
+
+// MayPublish implements files.PublicGate (BE-239): a poster of ingest may
+// have a public copy only while its event is public. Another module's
+// file, or a gone event, may not.
+func (m Module) MayPublish(ctx context.Context, module string, eventID uuid.UUID) (bool, error) {
+	if module != ownerModule || m.svc == nil {
+		return false, nil
+	}
+	e, err := m.svc.d.Store.GetEvent(ctx, eventID)
+	switch {
+	case errors.Is(err, errNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return e.Status == StatusImported, nil
+}
+
+// unpublishPoster removes e's poster's public copy in the caller's
+// transaction, the one that takes e off the public list (BE-239).
+func (s *service) unpublishPoster(ctx context.Context, a authz.Actor, e ImportedEvent) error {
+	if e.ImageFileID == nil || s.d.Posters == nil {
+		return nil
+	}
+	return s.d.Posters.Unpublish(ctx, a, *e.ImageFileID)
+}
+
+// publishPoster makes e's poster's public copy again after the commit that
+// put e back on the public list (BE-239); a failure is logged, and
+// files.publish_public makes it later.
+func (s *service) publishPoster(ctx context.Context, e ImportedEvent) {
+	if e.ImageFileID == nil || s.d.Posters == nil {
+		return
+	}
+	id := *e.ImageFileID
+	db.AfterCommit(ctx, func(ctx context.Context) {
+		if err := s.d.Posters.Publish(ctx, id); err != nil {
+			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "poster public copy deferred to files.publish_public",
+				slog.String("file_id", id.String()), slog.String("err", err.Error()))
+		}
+	})
+}
+
+// adminImage is the poster as the admin sees it: the public copy of a
+// public event, a short-lived signed URL otherwise (BE-239).
+func (s *service) adminImage(ctx context.Context, r ImportedEvent) string {
+	if r.Status == StatusImported || r.ImageFileID == nil || s.d.Media == nil {
+		return s.imageURL(ctx, r)
+	}
+	d, err := s.d.Media.PresignGet(ctx, *r.ImageFileID, posterPreviewTTL)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			s.d.Log.LogAttrs(ctx, slog.LevelDebug, "imported event poster not signed",
+				slog.String("imported_event_id", r.ID.String()), slog.String("err", err.Error()))
+		}
+		return ""
+	}
+	return d.URL
+}
 
 // posterName is the display name of a copied poster (never the source URL).
 const posterName = "poster"

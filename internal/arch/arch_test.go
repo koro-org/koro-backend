@@ -486,9 +486,11 @@ func TestSyncWritesAreAllowed(t *testing.T) {
 	// (BE-210: a list's club with its import record; a promoted suggestion
 	// with its draft, in one transaction each), + ingest → files.Files.Delete
 	// (BE-238: an imported event's poster copy goes in the transaction that
-	// clears image_file_id or deletes the event, Q-84).
-	if len(allow) != 43 {
-		t.Fatalf("sync_writes.txt has %d lines, want 43", len(allow))
+	// clears image_file_id or deletes the event, Q-84), + ingest →
+	// files.Files.Unpublish (BE-239: a poster's public copy goes in the
+	// transaction that takes its event off the public list).
+	if len(allow) != 44 {
+		t.Fatalf("sync_writes.txt has %d lines, want 44", len(allow))
 	}
 	for _, must := range []string{"kvkk files.Files.Delete", "feed entitlements.Entitlements.Release",
 		"outreach entitlements.Entitlements.Release", "feed outreach.Targeting.DiscardDispatch",

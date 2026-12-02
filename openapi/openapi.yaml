@@ -903,7 +903,7 @@ components:
         id:
           type: string
         image_url:
-          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"
+          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover. On the admin surface an event that is not public (pending_review, hidden, rejected, promoted) gets a signed URL valid for 5 minutes instead (read the list again for a fresh one): a poster is public only while its event is (BE-239)"
           format: uri
           type: string
         kind:
@@ -8230,7 +8230,7 @@ components:
         id:
           type: string
         image_url:
-          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"
+          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover. On the admin surface an event that is not public (pending_review, hidden, rejected, promoted) gets a signed URL valid for 5 minutes instead (read the list again for a fresh one): a poster is public only while its event is (BE-239)"
           format: uri
           type: string
         kind:
@@ -8345,7 +8345,7 @@ components:
         id:
           type: string
         image_url:
-          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"
+          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover. On the admin surface an event that is not public (pending_review, hidden, rejected, promoted) gets a signed URL valid for 5 minutes instead (read the list again for a fresh one): a poster is public only while its event is (BE-239)"
           format: uri
           type: string
         kind:

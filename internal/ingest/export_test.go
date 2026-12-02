@@ -19,3 +19,6 @@ func (m Module) PurgeForTest(ctx context.Context) error { return m.svc.purgeExpi
 
 // EventDTOForTest is the public JSON shape of v (BE-230).
 func EventDTOForTest(v EventView) ImportedEventDTO { return toEventDTO(v) }
+
+// AdminEventDTOForTest is the admin JSON shape of v (BE-239).
+func AdminEventDTOForTest(v EventView) AdminImportedEventDTO { return toAdminEventDTO(v) }

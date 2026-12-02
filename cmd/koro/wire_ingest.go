@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"time"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -290,4 +292,16 @@ func (w *ingestWiring) metrics(m *obs.Metrics) error {
 		}
 	}
 	return nil
+}
+
+// filesPublicGate adapts ingest (L13, built after files) to
+// files.PublicGate (BE-239): an imported poster gets a public copy only
+// while its event is public. Without ingest no gated file is published.
+type filesPublicGate struct{ c *container }
+
+func (g filesPublicGate) MayPublish(ctx context.Context, module string, entityID uuid.UUID) (bool, error) {
+	if g.c.ingest.svc == nil {
+		return false, nil
+	}
+	return g.c.ingest.mod.MayPublish(ctx, module, entityID)
 }

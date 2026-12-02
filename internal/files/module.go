@@ -47,7 +47,8 @@
 //
 // Every write of a file row is audited in its transaction (audit.Logger):
 // files.upload.create, files.upload.complete (also failed verifications),
-// files.file.fetch, files.file.attach, files.file.publish, files.file.retire,
+// files.file.fetch, files.file.attach, files.file.publish, files.file.unpublish,
+// files.file.retire,
 // files.file.delete_own, files.file.delete and files.orphan.purge.
 //
 // What files does not do: decide who may read or attach a file (the owning
@@ -148,6 +149,26 @@ type Files interface {
 	// authorises the reader. Delete ends it. Retiring twice, or a missing
 	// file, is no error. Written to the audit log without an org scope.
 	Retire(ctx context.Context, a authz.Actor, fileID uuid.UUID) error
+	// Unpublish removes the public media copy of a gated file (BE-239)
+	// after the commit; the file stays (PresignGet still serves it) and
+	// gets a copy again only when its owner's PublicGate allows it
+	// (Publish, or files.publish_public). No copy, a missing file or
+	// another purpose is no error. Written to the audit log.
+	Unpublish(ctx context.Context, a authz.Actor, fileID uuid.UUID) error
+	// Publish makes the public copy of a publishable file now when it is
+	// due (cleared, and for a gated purpose allowed by its PublicGate);
+	// otherwise it is a no-op. It runs outside a transaction (object
+	// storage I/O); a failure is retried by files.publish_public.
+	Publish(ctx context.Context, fileID uuid.UUID) error
+}
+
+// PublicGate is the owning modules' say on the public copy of a gated
+// purpose (BE-239): MayPublish reports whether the record entityID of
+// module may show its file publicly now. It is asked before every copy and
+// again in the transaction that records it; nil Deps.PublicGate keeps
+// gated files private.
+type PublicGate interface {
+	MayPublish(ctx context.Context, module string, entityID uuid.UUID) (bool, error)
 }
 
 // Service is the files service: the contract plus the HTTP-only operations.
@@ -208,6 +229,9 @@ type Deps struct {
 	// OrphanRetention returns the files_orphan retention period
 	// (kvkk.retention_policies, 02 §24.2). nil → DefaultOrphanRetention.
 	OrphanRetention func(ctx context.Context) (time.Duration, error)
+	// PublicGate decides the public copy of gated purposes (BE-239). nil
+	// → a gated file never gets one.
+	PublicGate PublicGate
 }
 
 func (d *Deps) validate() error {

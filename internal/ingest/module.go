@@ -117,6 +117,11 @@ type Service interface {
 	AdminGetSource(ctx context.Context, a authz.Actor, id uuid.UUID) (SourceView, error)
 	// AdminCreateSource is adminCreateIngestSource (ingest.source.create).
 	AdminCreateSource(ctx context.Context, a authz.Actor, in SourceInput) (SourceView, error)
+	// AdminBulkAddSocialSources is adminBulkAddSocialSources
+	// (ingest.source.create; BE-222): many clubs' social accounts at once,
+	// each row's club by ID or by name within its university; a row that
+	// cannot be resolved is skipped and reported.
+	AdminBulkAddSocialSources(ctx context.Context, a authz.Actor, items []BulkSocialItem) (BulkSocialResult, error)
 	// AdminAddPilotSources is adminAddPilotIngestSources (ingest.source.create):
 	// the built-in sources of a pilot university.
 	AdminAddPilotSources(ctx context.Context, a authz.Actor, in PilotInput) (PilotResult, error)

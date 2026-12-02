@@ -187,11 +187,8 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 	req := FeedRequest{Platform: p, MaxPosts: maxPostsPerAccount}
 	asked := map[string]bool{}
 	for _, src := range claimed {
-		since := now.Add(-maxPostAge)
-		if src.CursorAt != nil && src.CursorAt.After(since) {
-			since = *src.CursorAt
-		}
-		req.Accounts = append(req.Accounts, SocialAccount{Handle: *src.Handle, Since: since, Hint: deref(src.ProviderHint)})
+		req.Accounts = append(req.Accounts, SocialAccount{Handle: *src.Handle, Since: socialSince(src, now),
+			Hint: deref(src.ProviderHint)})
 		asked[*src.Handle] = true
 	}
 	feed := s.d.Social[p]
@@ -216,9 +213,17 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 		if !ok {
 			ar.Status = AccountError
 		}
+		// The hint is kept only when the chain says the account cannot be
+		// read by its earlier links (BE-222). The provider that answered
+		// sets the trust of what is read now: this copy of the source
+		// carries it to socialEvent (never stored: finishSocial locks the
+		// row anew).
 		hint := ""
+		if providerRe.MatchString(ar.Hint) {
+			hint = ar.Hint
+		}
 		if providerRe.MatchString(ar.Provider) {
-			hint = ar.Provider
+			src.ProviderHint = &ar.Provider
 		}
 		st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now}}
 		if ar.Status != AccountOK {
@@ -252,6 +257,29 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 		}
 	}
 	return "", nil
+}
+
+// socialOverlap is how far before an account's last complete poll its
+// next one reads again (a post published just before that poll may have
+// shown up after it; the post ledger skips what was read).
+const socialOverlap = 3 * time.Hour
+
+// socialSince is the time after which an account's posts are asked for
+// (BE-222: a paid provider bills every post it returns): its cursor (the
+// newest post processed), else the oldest post age read, and never before
+// its last complete poll minus socialOverlap: the posts older than that
+// were read then (a quiet account's cursor lies weeks back).
+func socialSince(src Source, now time.Time) time.Time {
+	since := now.Add(-maxPostAge)
+	if src.CursorAt != nil && src.CursorAt.After(since) {
+		since = *src.CursorAt
+	}
+	if src.LastOKAt != nil {
+		if ok := src.LastOKAt.Add(-socialOverlap); ok.After(since) && ok.Before(now) {
+			since = ok
+		}
+	}
+	return since
 }
 
 // accountOutcome maps an account's answer to its run: a missing, private

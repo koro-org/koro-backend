@@ -2855,6 +2855,100 @@ components:
       required:
         - items
       type: object
+    BulkSocialResultDTO:
+      additionalProperties: false
+      properties:
+        created:
+          format: int64
+          type: integer
+        existing:
+          format: int64
+          type: integer
+        rows:
+          items:
+            $ref: "#/components/schemas/BulkSocialRowDTO"
+          type: array
+        skipped:
+          format: int64
+          type: integer
+      required:
+        - created
+        - existing
+        - skipped
+        - rows
+      type: object
+    BulkSocialRowDTO:
+      additionalProperties: false
+      properties:
+        club_id:
+          type: string
+        club_verified:
+          description: "true: the row named the club by its ID; false: matched by name (what the source finds waits for review)"
+          type: boolean
+        handle:
+          description: The account read; absent when unreadable
+          type: string
+        index:
+          description: The row's position in the request, from 0
+          format: int64
+          type: integer
+        reason:
+          description: Why a row was skipped
+          enum:
+            - bad_handle
+            - university_not_found
+            - club_missing
+            - club_not_found
+            - club_ambiguous
+            - club_university_mismatch
+            - opted_out
+            - invalid
+          type: string
+        source_id:
+          type: string
+        status:
+          enum:
+            - created
+            - existing
+            - skipped
+          type: string
+      required:
+        - index
+        - status
+        - club_verified
+      type: object
+    BulkSocialSourceDTO:
+      additionalProperties: false
+      properties:
+        club_id:
+          description: The club; or club_name
+          format: uuid
+          type: string
+        club_name:
+          description: The club's name, matched within the university (kulübü, topluluğu, the parenthesised abbreviation and case ignored); used without club_id
+          maxLength: 200
+          type: string
+        handle:
+          description: The account name, @name or the profile URL
+          maxLength: 300
+          minLength: 1
+          type: string
+        platform:
+          description: Default instagram
+          enum:
+            - instagram
+            - x
+            - facebook
+            - tiktok
+            - linkedin
+          type: string
+        university_id:
+          format: uuid
+          type: string
+      required:
+        - university_id
+        - handle
+      type: object
     BuyerSnapshotDTO:
       additionalProperties: false
       properties:
@@ -22970,6 +23064,46 @@ paths:
       tags:
         - ingest
       x-koro-action: ingest.source.update
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: admin
+      x-koro-terms-gate: enforced
+  /api/v1/admin/ingest/social-sources/bulk:
+    post:
+      description: "Up to 1000 rows of university, club (club_id, or club_name matched within the university) and account (name, @name or profile URL). A row whose club or account cannot be resolved is skipped and reported (no club is opened, an ambiguous name matches nothing); an account already added is existing. A club matched by name is not verified (club_verified=false): what its source finds waits for review. Sources start enabled or disabled per the environment."
+      operationId: adminBulkAddSocialSources
+      requestBody:
+        content:
+          application/json:
+            schema:
+              items:
+                $ref: "#/components/schemas/BulkSocialSourceDTO"
+              maxItems: 1000
+              minItems: 1
+              type: array
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkSocialResultDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Add many clubs' social accounts as collection sources
+      tags:
+        - ingest
+      x-koro-action: ingest.source.create
       x-koro-idempotency: optional
       x-koro-rate-limit: write_default
       x-koro-surface: admin

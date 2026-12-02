@@ -107,6 +107,8 @@ func (s *service) QuickImport(ctx context.Context, a authz.Actor, orgID uuid.UUI
 	ex, err := s.d.Extractor.Draft(ctx, DraftRequest{Text: masked, Images: images, Today: today, Club: o.Name})
 	s.m.quickInputTokens.Add(int64(ex.InputTokens))
 	s.m.quickOutputTokens.Add(int64(ex.OutputTokens))
+	s.recordUsage(ctx, callUsage{purpose: PurposeQuickImport, model: ex.Model, input: ex.InputTokens,
+		output: ex.OutputTokens, cacheRead: ex.CacheReadTokens, cacheWrite: ex.CacheWriteTokens})
 	out := QuickImportResult{ImagesRead: len(images) == 0 || ex.ImagesRead}
 	outcome, failed := audit.Success, error(nil)
 	switch {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -74,6 +75,23 @@ type Ingest struct {
 	QuickImportOrgDaily    int `env:"INGEST_QUICK_IMPORT_ORG_DAILY" envDefault:"60"`
 	QuickImportDailyBudget int `env:"INGEST_QUICK_IMPORT_DAILY_BUDGET" envDefault:"1000"`
 
+	// LLMPrices is the language model price table of the usage ledger
+	// (INGEST_LLM_PRICES; BE-231): comma separated
+	// "<model>=<input>/<output>/<cache write>/<cache read>" in USD per
+	// million tokens (the provider's published prices; up to six decimals).
+	// The claude extractor's model must have a row. The defaults are the
+	// Claude API prices of 2026-12 (Haiku 5.5 up to a 100K-token prompt;
+	// the extractor's prompts stay far below: INGEST_MAX_TEXT_CHARS).
+	LLMPrices string `env:"INGEST_LLM_PRICES" envDefault:"claude-haiku-5-5=0.10/0.50/0.125/0.01,claude-sonnet-5-5=2/10/2.50/0.10,claude-opus-5-5=4/20/5/0.20"`
+	// MonthlySpendCapUSD is the month's spend cap of the collection in USD
+	// (INGEST_MONTHLY_SPEND_CAP_USD, Q-76: 50), shown against the month's
+	// spend on the admin's summary.
+	MonthlySpendCapUSD string `env:"INGEST_MONTHLY_SPEND_CAP_USD" envDefault:"50"`
+
+	// prices is LLMPrices parsed by validate; capMicros MonthlySpendCapUSD.
+	prices    map[string]LLMPrice
+	capMicros int64
+
 	// defaultOn is SourceDefault resolved for APP_ENV by validate.
 	defaultOn bool
 	// imagesOn is QuickImportImages resolved for APP_ENV by validate.
@@ -100,6 +118,83 @@ func (g Ingest) SourceDefaultEnabled() bool { return g.defaultOn }
 // the post text (auto: prod, until the lawyer's review). The zero value
 // (no configuration) is false.
 func (g Ingest) QuickImportImagesEnabled() bool { return g.imagesOn }
+
+// LLMPrice is a model's prices in micro-USD per million tokens.
+type LLMPrice struct {
+	Input, Output, CacheWrite, CacheRead int64
+}
+
+// LLMPriceTable is INGEST_LLM_PRICES parsed by model (a copy). The zero
+// value (no configuration) is empty.
+func (g Ingest) LLMPriceTable() map[string]LLMPrice {
+	out := make(map[string]LLMPrice, len(g.prices))
+	for k, v := range g.prices {
+		out[k] = v
+	}
+	return out
+}
+
+// MonthlySpendCapMicros is INGEST_MONTHLY_SPEND_CAP_USD in micro-USD.
+func (g Ingest) MonthlySpendCapMicros() int64 { return g.capMicros }
+
+// usdMicros parses a non-negative USD amount with up to six decimals
+// ("50", "0.125") into micro-USD, without a float.
+func usdMicros(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	whole, frac, dot := strings.Cut(s, ".")
+	if whole == "" || len(whole) > 9 || !digits(whole) || dot && (frac == "" || len(frac) > 6 || !digits(frac)) {
+		return 0, fmt.Errorf("%q is not a USD amount (digits, up to six decimals)", s)
+	}
+	frac += strings.Repeat("0", 6-len(frac))
+	w, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	f, err := strconv.ParseInt(frac, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	return w*1_000_000 + f, nil
+}
+
+func digits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseLLMPrices parses INGEST_LLM_PRICES.
+func parseLLMPrices(s string) (map[string]LLMPrice, error) {
+	out := map[string]LLMPrice{}
+	for _, entry := range strings.Split(s, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		model, rates, ok := strings.Cut(entry, "=")
+		model = strings.TrimSpace(model)
+		parts := strings.Split(rates, "/")
+		if !ok || model == "" || len(parts) != 4 {
+			return nil, fmt.Errorf("%q is not <model>=<input>/<output>/<cache write>/<cache read>", entry)
+		}
+		var v [4]int64
+		for i, p := range parts {
+			n, err := usdMicros(p)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", model, err)
+			}
+			v[i] = n
+		}
+		if _, dup := out[model]; dup {
+			return nil, fmt.Errorf("%s twice", model)
+		}
+		out[model] = LLMPrice{Input: v[0], Output: v[1], CacheWrite: v[2], CacheRead: v[3]}
+	}
+	return out, nil
+}
 
 // UserAgent is the crawler's User-Agent.
 func (g Ingest) UserAgent() string {
@@ -165,6 +260,15 @@ func (g *Ingest) validate(c Common) error {
 		errs = append(errs, errors.New("INGEST_QUICK_IMPORT_ORG_DAILY must be between INGEST_QUICK_IMPORT_ORG_HOURLY and 10000"))
 	case g.QuickImportDailyBudget < 1 || g.QuickImportDailyBudget > 1000000:
 		errs = append(errs, errors.New("INGEST_QUICK_IMPORT_DAILY_BUDGET must be between 1 and 1000000"))
+	}
+	if g.prices, err = parseLLMPrices(g.LLMPrices); err != nil {
+		errs = append(errs, fmt.Errorf("INGEST_LLM_PRICES: %w", err))
+	} else if _, ok := g.prices[strings.TrimSpace(g.ExtractorModel)]; !ok && g.ExtractorProvider == ExtractorClaude {
+		// The usage ledger must price every call of the language model.
+		errs = append(errs, fmt.Errorf("INGEST_LLM_PRICES has no price for INGEST_EXTRACTOR_MODEL %q", g.ExtractorModel))
+	}
+	if g.capMicros, err = usdMicros(g.MonthlySpendCapUSD); err != nil || g.capMicros == 0 {
+		errs = append(errs, errors.New("INGEST_MONTHLY_SPEND_CAP_USD must be a USD amount above 0"))
 	}
 	return errors.Join(errs...)
 }

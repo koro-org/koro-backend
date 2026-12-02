@@ -31,16 +31,19 @@ type SourceQuery struct {
 	After  *uuid.UUID
 }
 
-// SourcePage is a page of sources.
+// SourcePage is a page of sources with their stats (BE-231).
 type SourcePage struct {
 	Items []Source
+	Stats map[uuid.UUID]SourceStats
 	Next  *uuid.UUID
 }
 
-// SourceView is a source with its latest runs (newest first).
+// SourceView is a source with its latest runs (newest first) and its
+// stats (BE-231).
 type SourceView struct {
 	Source Source
 	Runs   []Run
+	Stats  SourceStats
 }
 
 // SourceInput is the body of adminCreateIngestSource.
@@ -75,13 +78,21 @@ func (s *service) AdminListSources(ctx context.Context, a authz.Actor, q SourceQ
 	if q.Filter.Kind != "" && !q.Filter.Kind.Valid() {
 		return SourcePage{}, problem.Field("query.kind", "unknown kind")
 	}
+	if q.Filter.Health != "" && !q.Filter.Health.Valid() {
+		return SourcePage{}, problem.Field("query.health", "unknown health")
+	}
+	q.Filter.SilentAfter = s.d.Config.ZeroYieldAlarm
 	limit := page.ClampLimit(q.Limit)
 	rows, err := s.d.Store.ListSources(ctx, q.Filter, q.After, limit+1)
 	if err != nil {
 		return SourcePage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
-	out := SourcePage{Items: rows}
+	stats, err := s.sourceStats(ctx, rows)
+	if err != nil {
+		return SourcePage{}, err
+	}
+	out := SourcePage{Items: rows, Stats: stats}
 	if more {
 		id := rows[len(rows)-1].ID
 		out.Next = &id
@@ -109,7 +120,11 @@ func (s *service) sourceView(ctx context.Context, id uuid.UUID) (SourceView, err
 	if err != nil {
 		return SourceView{}, err
 	}
-	return SourceView{Source: src, Runs: runs}, nil
+	stats, err := s.sourceStats(ctx, []Source{src})
+	if err != nil {
+		return SourceView{}, err
+	}
+	return SourceView{Source: src, Runs: runs, Stats: stats[src.ID]}, nil
 }
 
 // AdminCreateSource implements Service: the URL must be one the guard

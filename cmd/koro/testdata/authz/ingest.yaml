@@ -1,4 +1,4 @@
-# Authz matrix of the ingest module (03 §5.25, 04 §2.25 doc patches; BE-210, BE-211). 18 operations × 18 personas.
+# Authz matrix of the ingest module (03 §5.25, 04 §2.25 doc patches; BE-210, BE-211, BE-231). 20 operations × 18 personas.
 # The collected events are public (P): every persona — anonymous included — lists and reads them and may ask
 # that one be removed (202; it is hidden at once). The suggestions are the club's management surface (03 §3.6):
 # the club's club_admin lists, promotes (an ordinary draft, events.event.create) and rejects; a club member
@@ -113,6 +113,24 @@ operations:
     method: GET
     path: /api/v1/admin/ingest/sources
     action: ingest.source.list
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+
+  adminListIngestRuns:
+    method: GET
+    path: /api/v1/admin/ingest/runs
+    action: ingest.source.read
+    note: BE-231, the runs of every source with their source's label and host
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+    variants:
+      - name: failed_of_a_university
+        query: { outcome: "fetch_error,http_error", university_id: "{{fixture:uni_a_university}}" }
+        expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+
+  adminGetIngestSummary:
+    method: GET
+    path: /api/v1/admin/ingest/summary
+    action: ingest.source.list
+    note: BE-231, the sources by health, the review count, the last run, the month's spend, cap and calls
     expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
 
   adminCreateIngestSource:

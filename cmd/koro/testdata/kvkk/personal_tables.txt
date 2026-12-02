@@ -172,3 +172,5 @@ ingest_sources              none      ingest        -
 ingest_runs                 none      ingest        -
 imported_clubs              none      ingest        -
 imported_events             personal  ingest        exempt:public event facts of official pages; persons masked before extraction, no subject to export; deleted after the event (imported_event)
+# BE-231: the usage ledger (provider, tokens, cost per call; no user, no org, no text)
+ingest_usage                none      ingest        -

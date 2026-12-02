@@ -68,6 +68,15 @@ func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] 
 	}
 }
 
+// ingestPrices is INGEST_LLM_PRICES as ingest's price table (BE-231).
+func ingestPrices(cfg config.Ingest) map[string]ingest.Price {
+	out := map[string]ingest.Price{}
+	for model, p := range cfg.LLMPriceTable() {
+		out[model] = ingest.Price{Input: p.Input, Output: p.Output, CacheWrite: p.CacheWrite, CacheRead: p.CacheRead}
+	}
+	return out
+}
+
 func (w *ingestWiring) build(c *container) error {
 	store, tx := w.store, w.tx
 	if store == nil && w.newStore != nil {
@@ -117,6 +126,7 @@ func (w *ingestWiring) build(c *container) error {
 			MinConfidence: cfg.MinConfidence, EventRetention: cfg.EventRetention,
 			QuickImportImages: cfg.QuickImportImagesEnabled(), QuickImportOrgHourly: cfg.QuickImportOrgHourly,
 			QuickImportOrgDaily: cfg.QuickImportOrgDaily, QuickImportDailyBudget: cfg.QuickImportDailyBudget,
+			Prices: ingestPrices(cfg), MonthlySpendCap: cfg.MonthlySpendCapMicros(),
 		},
 		EventRetention: c.retention("imported_event", cfg.EventRetention, 7*24*time.Hour),
 	}

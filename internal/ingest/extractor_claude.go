@@ -152,12 +152,19 @@ func (c *ClaudeExtractor) Extract(ctx context.Context, req ExtractRequest) (Extr
 	var answer struct {
 		Events []Candidate `json:"events"`
 	}
-	in, out, err := c.call(ctx, extractSystem, extractSchema, &answer, anthropic.NewTextBlock(prompt(req)))
+	u, err := c.call(ctx, extractSystem, extractSchema, &answer, anthropic.NewTextBlock(prompt(req)))
+	x := Extraction{InputTokens: u.input, OutputTokens: u.output, CacheReadTokens: u.cacheRead,
+		CacheWriteTokens: u.cacheWrite, Model: c.cfg.Model}
 	if err != nil {
-		return Extraction{InputTokens: in, OutputTokens: out}, err
+		return x, err
 	}
-	return Extraction{Candidates: answer.Events, InputTokens: in, OutputTokens: out}, nil
+	x.Candidates = answer.Events
+	return x, nil
 }
+
+// tokens are the counts of one Messages API answer: input is every input
+// token (the cache's included), cacheRead and cacheWrite its cached parts.
+type tokens struct{ input, output, cacheRead, cacheWrite int }
 
 // call sends one Messages API request: the system prompt (cached), the
 // user content, structured output with schema at low effort, no tool. It
@@ -165,7 +172,7 @@ func (c *ClaudeExtractor) Extract(ctx context.Context, req ExtractRequest) (Extr
 // a truncated or an undecodable answer is ErrExtractRefused (the tokens
 // are counted all the same).
 func (c *ClaudeExtractor) call(ctx context.Context, system string, schema map[string]any, answer any,
-	content ...anthropic.ContentBlockParamUnion) (int, int, error) {
+	content ...anthropic.ContentBlockParamUnion) (tokens, error) {
 	resp, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     anthropic.Model(c.cfg.Model),
 		MaxTokens: int64(c.cfg.MaxTokens),
@@ -179,14 +186,17 @@ func (c *ClaudeExtractor) call(ctx context.Context, system string, schema map[st
 	if err != nil {
 		var apiErr *anthropic.Error
 		if errors.As(err, &apiErr) {
-			return 0, 0, fmt.Errorf("ingest: extractor API status %d", apiErr.StatusCode)
+			return tokens{}, fmt.Errorf("ingest: extractor API status %d", apiErr.StatusCode)
 		}
-		return 0, 0, fmt.Errorf("ingest: extractor: %w", err)
+		return tokens{}, fmt.Errorf("ingest: extractor: %w", err)
 	}
-	in := int(resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens)
-	out := int(resp.Usage.OutputTokens)
+	t := tokens{
+		input:     int(resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens),
+		output:    int(resp.Usage.OutputTokens),
+		cacheRead: int(resp.Usage.CacheReadInputTokens), cacheWrite: int(resp.Usage.CacheCreationInputTokens),
+	}
 	if resp.StopReason == anthropic.StopReasonRefusal || resp.StopReason == anthropic.StopReasonMaxTokens {
-		return in, out, fmt.Errorf("%w (%s)", ErrExtractRefused, resp.StopReason)
+		return t, fmt.Errorf("%w (%s)", ErrExtractRefused, resp.StopReason)
 	}
 	var text strings.Builder
 	for _, block := range resp.Content {
@@ -195,7 +205,7 @@ func (c *ClaudeExtractor) call(ctx context.Context, system string, schema map[st
 		}
 	}
 	if err := json.Unmarshal([]byte(text.String()), answer); err != nil {
-		return in, out, fmt.Errorf("%w: %w", ErrExtractRefused, err)
+		return t, fmt.Errorf("%w: %w", ErrExtractRefused, err)
 	}
-	return in, out, nil
+	return t, nil
 }

@@ -54,9 +54,17 @@ type Candidate struct {
 
 // Extraction is the extractor's answer.
 type Extraction struct {
-	Candidates   []Candidate
-	InputTokens  int
-	OutputTokens int
+	Candidates []Candidate
+	// InputTokens counts every input token, the prompt cache's reads and
+	// writes included; CacheReadTokens and CacheWriteTokens are those parts
+	// (priced apart in the usage ledger, BE-231).
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	// Model is the provider's model that answered ("" for the fake
+	// extractor: nothing to price).
+	Model string
 }
 
 // extractCategories are the categories the extractor may give.

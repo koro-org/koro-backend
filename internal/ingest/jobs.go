@@ -76,7 +76,13 @@ func (s *service) purgeExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	usage, err := db.Batches(ctx, s.d.Tx, purgeBatch, func(ctx context.Context) (int, error) {
+		return s.d.Store.DeleteUsageBefore(ctx, now.Add(-s.d.Config.UsageRetention), purgeBatch)
+	})
+	if err != nil {
+		return err
+	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest purge", slog.Int("imported_events", events), slog.Int("runs", runs),
-		slog.Int("sitemap_pages", children))
+		slog.Int("sitemap_pages", children), slog.Int("usage_rows", usage))
 	return nil
 }

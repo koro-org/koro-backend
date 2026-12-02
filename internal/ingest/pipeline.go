@@ -364,6 +364,8 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 	s.m.outputTokens.Add(int64(x.OutputTokens))
 	st.run.InputTokens += x.InputTokens
 	st.run.OutputTokens += x.OutputTokens
+	s.recordUsage(ctx, callUsage{purpose: PurposeExtract, model: x.Model, sourceID: &src.ID, runID: &st.run.ID,
+		input: x.InputTokens, output: x.OutputTokens, cacheRead: x.CacheReadTokens, cacheWrite: x.CacheWriteTokens})
 	if err != nil {
 		return err
 	}

@@ -113,6 +113,9 @@ func (s gormStore) ListSources(ctx context.Context, f SourceFilter, after *uuid.
 	if f.Enabled != nil {
 		q = q.Where("enabled = ?", *f.Enabled)
 	}
+	if f.Health != "" {
+		q = whereHealth(q, f.Health, f.SilentAfter)
+	}
 	if after != nil {
 		q = q.Where("id > ?", *after)
 	}
@@ -423,7 +426,19 @@ func (s gormStore) DeleteEvent(ctx context.Context, id uuid.UUID) error {
 //
 // cross-org: public imported events (and the admin's list).
 func (s gormStore) ListEvents(ctx context.Context, f EventFilter, after *EventAfter, limit int) ([]ImportedEvent, error) {
-	q := db.Conn(ctx, s.orm).Model(&ImportedEvent{}).Select(eventCols)
+	q := eventWhere(db.Conn(ctx, s.orm).Model(&ImportedEvent{}).Select(eventCols), f)
+	if after != nil {
+		q = q.Where("( starts_at, id) > ( ?, ?)", after.StartsAt, after.ID)
+	}
+	var out []ImportedEvent
+	if err := q.Order("starts_at, id").Limit(limit).Find(&out).Error; err != nil {
+		return nil, wrap("list imported events", err)
+	}
+	return out, nil
+}
+
+// eventWhere applies f to a query of imported_events.
+func eventWhere(q *gorm.DB, f EventFilter) *gorm.DB {
 	if len(f.Statuses) > 0 {
 		sts := make([]string, len(f.Statuses))
 		for i, st := range f.Statuses {
@@ -449,14 +464,10 @@ func (s gormStore) ListEvents(ctx context.Context, f EventFilter, after *EventAf
 	if f.EndsAfter != nil {
 		q = q.Where("COALESCE(ends_at, starts_at) > ?", *f.EndsAfter)
 	}
-	if after != nil {
-		q = q.Where("( starts_at, id) > ( ?, ?)", after.StartsAt, after.ID)
+	if f.ConfidenceBelow != nil {
+		q = q.Where("confidence < ?", *f.ConfidenceBelow)
 	}
-	var out []ImportedEvent
-	if err := q.Order("starts_at, id").Limit(limit).Find(&out).Error; err != nil {
-		return nil, wrap("list imported events", err)
-	}
-	return out, nil
+	return q
 }
 
 // CountClubEvents implements Store.

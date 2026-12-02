@@ -103,9 +103,12 @@ func (c *ClaudeExtractor) Draft(ctx context.Context, req DraftRequest) (DraftExt
 	var answer struct {
 		Drafts []DraftCandidate `json:"drafts"`
 	}
-	in, out, err := c.call(ctx, draftSystem, draftSchema, &answer, content...)
+	u, err := c.call(ctx, draftSystem, draftSchema, &answer, content...)
+	x := DraftExtraction{ImagesRead: true, InputTokens: u.input, OutputTokens: u.output, CacheReadTokens: u.cacheRead,
+		CacheWriteTokens: u.cacheWrite, Model: c.cfg.Model}
 	if err != nil {
-		return DraftExtraction{ImagesRead: true, InputTokens: in, OutputTokens: out}, err
+		return x, err
 	}
-	return DraftExtraction{Drafts: answer.Drafts, ImagesRead: true, InputTokens: in, OutputTokens: out}, nil
+	x.Drafts = answer.Drafts
+	return x, nil
 }

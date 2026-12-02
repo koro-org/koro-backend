@@ -114,3 +114,47 @@ func TestIngest_QuickImportImagesAndLimits(t *testing.T) {
 		}
 	}
 }
+
+// TestIngest_LLMPricesAndSpendCap (BE-231): the usage ledger's price table
+// (USD per million tokens, up to six decimals, parsed to micro-USD without
+// a float) holds the default model's price; the claude extractor's model
+// must have a row; the monthly cap is $50 by default (Q-76) and above 0.
+func TestIngest_LLMPricesAndSpendCap(t *testing.T) {
+	t.Parallel()
+	cfg, err := config.Load[ingestOnly](ingestEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.Ingest
+	if p := g.LLMPriceTable()["claude-haiku-5-5"]; p != (config.LLMPrice{Input: 100_000, Output: 500_000, CacheWrite: 125_000,
+		CacheRead: 10_000}) || g.MonthlySpendCapMicros() != 50_000_000 {
+		t.Fatalf("defaults = %+v cap %d", g.LLMPriceTable(), g.MonthlySpendCapMicros())
+	}
+	c, err := config.Load[ingestOnly](ingestEnv("INGEST_LLM_PRICES", " m-1=1.000001/2/0/0.5 , m-2=0/0/0/0", "INGEST_MONTHLY_SPEND_CAP_USD", "12.40"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Ingest.LLMPriceTable(); len(p) != 2 || p["m-1"] != (config.LLMPrice{Input: 1_000_001, Output: 2_000_000, CacheRead: 500_000}) ||
+		c.Ingest.MonthlySpendCapMicros() != 12_400_000 {
+		t.Fatalf("parsed = %+v cap %d", p, c.Ingest.MonthlySpendCapMicros())
+	}
+	for _, tc := range []struct {
+		name string
+		kv   []string
+		want string
+	}{
+		{"three rates", []string{"INGEST_LLM_PRICES", "m=1/2/3"}, "INGEST_LLM_PRICES"},
+		{"a negative rate", []string{"INGEST_LLM_PRICES", "m=-1/2/3/4"}, "INGEST_LLM_PRICES"},
+		{"seven decimals", []string{"INGEST_LLM_PRICES", "m=0.0000001/2/3/4"}, "INGEST_LLM_PRICES"},
+		{"a model twice", []string{"INGEST_LLM_PRICES", "m=1/1/1/1,m=2/2/2/2"}, "INGEST_LLM_PRICES"},
+		{"claude without its price", []string{"INGEST_EXTRACTOR_PROVIDER", "claude", "INGEST_EXTRACTOR_MODEL", "claude-unpriced"},
+			"INGEST_EXTRACTOR_MODEL"},
+		{"a zero cap", []string{"INGEST_MONTHLY_SPEND_CAP_USD", "0"}, "INGEST_MONTHLY_SPEND_CAP_USD"},
+		{"a comma cap", []string{"INGEST_MONTHLY_SPEND_CAP_USD", "12,40"}, "INGEST_MONTHLY_SPEND_CAP_USD"},
+	} {
+		_, err := config.Load[ingestOnly](ingestEnv(tc.kv...))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to name %s", tc.name, err, tc.want)
+		}
+	}
+}

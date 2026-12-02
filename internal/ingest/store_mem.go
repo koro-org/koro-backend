@@ -31,6 +31,7 @@ type MemStore struct {
 	runs    map[uuid.UUID]Run
 	clubs   map[uuid.UUID]ImportedClub
 	events  map[uuid.UUID]ImportedEvent
+	usage   map[uuid.UUID]Usage
 }
 
 var _ Store = (*MemStore)(nil)
@@ -38,7 +39,7 @@ var _ Store = (*MemStore)(nil)
 // NewMemStore returns an empty in-memory Store; now stamps the rows.
 func NewMemStore(now func() time.Time) *MemStore {
 	return &MemStore{now: now, sources: map[uuid.UUID]Source{}, runs: map[uuid.UUID]Run{},
-		clubs: map[uuid.UUID]ImportedClub{}, events: map[uuid.UUID]ImportedEvent{}}
+		clubs: map[uuid.UUID]ImportedClub{}, events: map[uuid.UUID]ImportedEvent{}, usage: map[uuid.UUID]Usage{}}
 }
 
 func (s *MemStore) stamp() time.Time { return s.now().UTC().Truncate(time.Microsecond) }
@@ -105,6 +106,7 @@ func (s *MemStore) ListSources(_ context.Context, f SourceFilter, after *uuid.UU
 		case f.UniversityID != nil && r.UniversityID != *f.UniversityID,
 			f.ClubOrgID != nil && (r.ClubOrgID == nil || *r.ClubOrgID != *f.ClubOrgID),
 			f.Kind != "" && r.Kind != f.Kind, f.Enabled != nil && r.Enabled != *f.Enabled,
+			f.Health != "" && r.Health(f.SilentAfter) != f.Health,
 			after != nil && r.ID.Compare(*after) <= 0:
 			continue
 		}
@@ -486,7 +488,8 @@ func matchEvent(e ImportedEvent, f EventFilter) bool {
 		f.ClubOrgID != nil && (e.ClubOrgID == nil || *e.ClubOrgID != *f.ClubOrgID),
 		f.SourceID != nil && (e.SourceID == nil || *e.SourceID != *f.SourceID),
 		f.From != nil && e.StartsAt.Before(*f.From), f.To != nil && !e.StartsAt.Before(*f.To),
-		f.EndsAfter != nil && !e.End().After(*f.EndsAfter):
+		f.EndsAfter != nil && !e.End().After(*f.EndsAfter),
+		f.ConfidenceBelow != nil && e.Confidence >= *f.ConfidenceBelow:
 		return false
 	}
 	return true

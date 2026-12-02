@@ -343,6 +343,7 @@ func storeContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
 			t.Fatalf("deleted = %v", err)
 		}
 	})
+	statsContract(t, mk) // BE-231
 }
 
 func containsSource(l []ingest.Source, id uuid.UUID) bool {

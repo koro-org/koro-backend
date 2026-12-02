@@ -124,6 +124,10 @@ type IngestSourceDTO struct {
 	LastOKAt      *time.Time `json:"last_ok_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+	// BE-231: the chip, the last run and the month's paid calls.
+	Health     string     `json:"health" enum:"healthy,silent,failing,paused" doc:"healthy: enabled, no failure, yields; silent: enabled, no failure, but empty runs in a row (INGEST_ZERO_YIELD_ALARM); failing: its last run failed; paused: disabled"`
+	LastRunAt  *time.Time `json:"last_run_at,omitempty" doc:"The start of its latest run (runs are kept 90 days)"`
+	MonthCalls int        `json:"month_calls" doc:"Its paid provider calls this month (Europe/Istanbul)"`
 }
 
 // IngestSourceDetailDTO is a source with its latest runs (newest first).
@@ -219,7 +223,7 @@ func toRunDTO(r Run) IngestRunDTO {
 }
 
 func toSourceDetail(v SourceView) IngestSourceDetailDTO {
-	d := IngestSourceDetailDTO{IngestSourceDTO: toSourceDTO(v.Source), Runs: make([]IngestRunDTO, len(v.Runs))}
+	d := IngestSourceDetailDTO{IngestSourceDTO: withStats(toSourceDTO(v.Source), v.Stats), Runs: make([]IngestRunDTO, len(v.Runs))}
 	for i, r := range v.Runs {
 		d.Runs[i] = toRunDTO(r)
 	}

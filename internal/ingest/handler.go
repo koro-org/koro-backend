@@ -153,6 +153,8 @@ func Register(api huma.API, svc Service) {
 		Summary:       "Mark an imported club's category as reviewed",
 	}, op.Meta{Action: string(authz.IngestImportedClubReview), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminMarkReviewed)
+
+	registerStats(api, h)
 }
 
 type handler struct{ svc Service }
@@ -422,6 +424,7 @@ type adminListSourcesInput struct {
 	ClubID       string `query:"club_id" format:"uuid"`
 	Kind         string `query:"kind" enum:"club_list,events"`
 	Enabled      string `query:"enabled" enum:"true,false"`
+	Health       string `query:"health" enum:"healthy,silent,failing,paused"`
 }
 
 type sourceListOutput struct{ Body IngestSourceList }
@@ -439,20 +442,24 @@ func (h handler) adminListSources(ctx context.Context, in *adminListSourcesInput
 	if err != nil {
 		return nil, err
 	}
-	fp := page.Fingerprint("adminListIngestSources", in.UniversityID, in.ClubID, in.Kind, in.Enabled)
+	health, err := healthQuery(in.Health)
+	if err != nil {
+		return nil, err
+	}
+	fp := page.Fingerprint("adminListIngestSources", in.UniversityID, in.ClubID, in.Kind, in.Enabled, in.Health)
 	after, err := idCursor(in.Cursor, fp)
 	if err != nil {
 		return nil, err
 	}
 	p, err := h.svc.AdminListSources(ctx, a, SourceQuery{Filter: SourceFilter{
-		UniversityID: uni, ClubOrgID: club, Kind: Kind(in.Kind), Enabled: optBool(in.Enabled),
+		UniversityID: uni, ClubOrgID: club, Kind: Kind(in.Kind), Enabled: optBool(in.Enabled), Health: health,
 	}, Limit: in.Limit, After: after})
 	if err != nil {
 		return nil, err
 	}
 	out := &sourceListOutput{Body: IngestSourceList{Items: make([]IngestSourceDTO, len(p.Items))}}
 	for i, s := range p.Items {
-		out.Body.Items[i] = toSourceDTO(s)
+		out.Body.Items[i] = withStats(toSourceDTO(s), p.Stats[s.ID])
 	}
 	out.Body.NextCursor = nextIDCursor(p.Next, fp)
 	return out, nil

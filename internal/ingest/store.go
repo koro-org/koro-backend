@@ -21,6 +21,7 @@ type Store interface {
 	RunStore
 	ClubStore
 	EventStore
+	UsageStore
 }
 
 // SourceFilter narrows ListSources (adminListIngestSources).
@@ -29,6 +30,10 @@ type SourceFilter struct {
 	ClubOrgID    *uuid.UUID
 	Kind         Kind
 	Enabled      *bool
+	// Health keeps the sources of one health (BE-231); SilentAfter is the
+	// zero-yield run count from which a source is silent (Source.Health).
+	Health      SourceHealth
+	SilentAfter int
 }
 
 // SourceStore persists ingest_sources.
@@ -57,6 +62,28 @@ type SourceStore interface {
 	// DeleteFetchedChildren deletes up to limit one-off sources a sitemap
 	// named (parent_id set, interval 0) last fetched before before.
 	DeleteFetchedChildren(ctx context.Context, before time.Time, limit int) (int, error)
+	// SourcesByID returns the sources of ids that exist (BE-231: the
+	// sources of a page of runs).
+	SourcesByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Source, error)
+	// CountSourcesByHealth counts every source by its health
+	// (Source.Health with silentAfter).
+	CountSourcesByHealth(ctx context.Context, silentAfter int) (HealthCounts, error)
+}
+
+// RunAfter is the keyset position of the run list, newest first
+// (started_at DESC, id DESC).
+type RunAfter struct {
+	StartedAt time.Time
+	ID        uuid.UUID
+}
+
+// RunFilter narrows ListAllRuns (adminListIngestRuns). Outcomes empty: any.
+type RunFilter struct {
+	Outcomes     []Outcome
+	SourceID     *uuid.UUID
+	UniversityID *uuid.UUID // the source's university
+	From         *time.Time // started_at ≥ From
+	To           *time.Time // started_at < To
 }
 
 // RunStore persists ingest_runs.
@@ -67,6 +94,14 @@ type RunStore interface {
 	ListRuns(ctx context.Context, sourceID uuid.UUID, limit int) ([]Run, error)
 	// DeleteRunsBefore deletes up to limit runs started before before.
 	DeleteRunsBefore(ctx context.Context, before time.Time, limit int) (int, error)
+	// ListAllRuns returns the runs of every source matching f after after,
+	// newest first (BE-231).
+	ListAllRuns(ctx context.Context, f RunFilter, after *RunAfter, limit int) ([]Run, error)
+	// LastRunStarts returns the latest started_at of the runs of each
+	// source of ids (a source without a run has no key).
+	LastRunStarts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]time.Time, error)
+	// LastRunAt returns the latest started_at of every run (nil: none).
+	LastRunAt(ctx context.Context) (*time.Time, error)
 }
 
 // ImportedClubFilter narrows ListImportedClubs.
@@ -113,6 +148,9 @@ type EventFilter struct {
 	To           *time.Time // starts_at < To
 	// EndsAfter keeps events whose end (ends_at, else starts_at) is after it.
 	EndsAfter *time.Time
+	// ConfidenceBelow keeps events the extractor was less sure of (BE-231:
+	// the review count until pending_review exists, BE-233).
+	ConfidenceBelow *float64
 }
 
 // EventStore persists imported_events.
@@ -139,4 +177,19 @@ type EventStore interface {
 	// DeleteExpiredEvents deletes up to limit events whose expires_at is at
 	// or before now.
 	DeleteExpiredEvents(ctx context.Context, now time.Time, limit int) (int, error)
+	// CountEvents counts the events matching f (BE-231).
+	CountEvents(ctx context.Context, f EventFilter) (int, error)
+}
+
+// UsageStore persists ingest_usage, the usage ledger (BE-231; usage.go).
+type UsageStore interface {
+	// InsertUsage writes one ledger row.
+	InsertUsage(ctx context.Context, u Usage) error
+	// UsageSince sums the cost and the calls of the rows since since.
+	UsageSince(ctx context.Context, since time.Time) (UsageTotals, error)
+	// SourceCallsSince sums the calls of each source of ids since since (a
+	// source without a call has no key).
+	SourceCallsSince(ctx context.Context, ids []uuid.UUID, since time.Time) (map[uuid.UUID]int, error)
+	// DeleteUsageBefore deletes up to limit rows that occurred before before.
+	DeleteUsageBefore(ctx context.Context, before time.Time, limit int) (int, error)
 }

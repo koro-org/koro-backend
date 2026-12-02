@@ -65,9 +65,13 @@ type DraftExtraction struct {
 	Drafts []DraftCandidate
 	// ImagesRead is false when the adapter could not read the images it
 	// was given (the fake extractor).
-	ImagesRead   bool
-	InputTokens  int
-	OutputTokens int
+	ImagesRead bool
+	// The tokens and the model as in Extraction (the usage ledger).
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	Model            string
 }
 
 // Quick import limits.

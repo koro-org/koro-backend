@@ -127,6 +127,13 @@ type Service interface {
 	// AdminMarkClubReviewed is adminMarkImportedClubReviewed
 	// (ingest.imported_club.review): the category was checked.
 	AdminMarkClubReviewed(ctx context.Context, a authz.Actor, clubOrgID uuid.UUID) error
+	// AdminListRuns is adminListIngestRuns (ingest.source.read; BE-231): the
+	// runs of every source, newest first.
+	AdminListRuns(ctx context.Context, a authz.Actor, q RunQuery) (RunPage, error)
+	// AdminSummary is adminGetIngestSummary (ingest.source.list; BE-231):
+	// the sources by health, the review count, the last run, the month's
+	// spend against the cap and the month's calls.
+	AdminSummary(ctx context.Context, a authz.Actor) (Summary, error)
 
 	// RunDue runs the due sources within the tick budget (ingest.fetch_due).
 	RunDue(ctx context.Context) (TickResult, error)
@@ -162,6 +169,16 @@ type Config struct {
 	QuickImportOrgHourly   int
 	QuickImportOrgDaily    int
 	QuickImportDailyBudget int
+
+	// Prices is the language model price table by model (INGEST_LLM_PRICES;
+	// BE-231): the usage ledger freezes each call's cost with it.
+	Prices map[string]Price
+	// MonthlySpendCap is the month's spend cap in micro-USD
+	// (INGEST_MONTHLY_SPEND_CAP_USD, Q-76: $50), shown with the month's
+	// spend on the admin's summary.
+	MonthlySpendCap int64
+	// UsageRetention is how long the usage ledger is kept (400 days).
+	UsageRetention time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -177,6 +194,7 @@ func (c Config) withDefaults() Config {
 	def(&c.EventRetention, 7*24*time.Hour)
 	def(&c.RunRetention, 90*24*time.Hour)
 	def(&c.ChildRetention, 30*24*time.Hour)
+	def(&c.UsageRetention, 400*24*time.Hour)
 	if c.HostGap < 10*time.Second {
 		c.HostGap = 10 * time.Second
 	}

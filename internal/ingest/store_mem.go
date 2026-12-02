@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
 
 	"koro/internal/platform/problem"
+	"koro/internal/platform/textx"
 )
 
 // errCheck mirrors a CHECK violation (the GORM store gets 422 from
@@ -380,6 +382,7 @@ func (s *MemStore) MarkClubReviewed(_ context.Context, clubOrgID uuid.UUID) erro
 
 func checkEvent(e ImportedEvent) error {
 	n := len([]rune(e.Title))
+	kind := cmp.Or(e.SourceKind, SourceKindWeb) // InsertEvent's default
 	switch {
 	case n < 3 || n > 200, !e.Status.Valid(), !e.Category.Valid(), len(e.Fingerprint) != 32,
 		e.EndsAt != nil && e.EndsAt.Before(e.StartsAt), !e.ExpiresAt.After(e.StartsAt),
@@ -388,7 +391,11 @@ func checkEvent(e ImportedEvent) error {
 		(e.Status == StatusHidden) != (e.HiddenReason != nil), e.Status != StatusPromoted && e.PromotedEventID != nil,
 		len(e.SourceURL) > 2048 || e.SourceURL == "",
 		e.Status == StatusPendingReview && len(e.ReviewReasons) == 0, len(e.ReviewReasons) > len(ReviewReasons()),
-		e.RejectReason != nil && (e.Status != StatusRejected || !e.RejectReason.Valid()):
+		e.RejectReason != nil && (e.Status != StatusRejected || !e.RejectReason.Valid()),
+		kind != SourceKindWeb && kind != SourceKindInstagram,
+		e.SourceHandle != nil && !instagramAccountRe.MatchString(*e.SourceHandle),
+		kind == SourceKindWeb && e.SourceHandle != nil, kind == SourceKindInstagram && e.SourceHandle == nil,
+		e.RegistrationURL != nil && !publicHTTPURL(*e.RegistrationURL):
 		return errCheck
 	}
 	for _, r := range e.ReviewReasons {
@@ -413,6 +420,7 @@ func (s *MemStore) EventByFingerprint(_ context.Context, fp []byte) (ImportedEve
 
 // InsertEvent implements Store.
 func (s *MemStore) InsertEvent(_ context.Context, e ImportedEvent) error {
+	e.SourceKind = cmp.Or(e.SourceKind, SourceKindWeb)
 	if err := checkEvent(e); err != nil {
 		return err
 	}
@@ -496,10 +504,20 @@ func matchEvent(e ImportedEvent, f EventFilter) bool {
 		f.ClubOrgID != nil && (e.ClubOrgID == nil || *e.ClubOrgID != *f.ClubOrgID),
 		f.SourceID != nil && (e.SourceID == nil || *e.SourceID != *f.SourceID),
 		f.From != nil && e.StartsAt.Before(*f.From), f.To != nil && !e.StartsAt.Before(*f.To),
-		f.EndsAfter != nil && !e.End().After(*f.EndsAfter):
+		f.EndsAfter != nil && !e.End().After(*f.EndsAfter),
+		f.Category != nil && e.Category != *f.Category,
+		f.TitleQuery != "" && !memTitleMatch(e.Title, f.TitleQuery):
 		return false
 	}
 	return true
+}
+
+// memTitleMatch approximates the GORM store's koro_norm substring match:
+// Turkish lower case and ASCII transliteration (textx.Slug), so "İSTANBUL",
+// "Istanbul" and "istanbul" are one word.
+func memTitleMatch(title, q string) bool {
+	n := textx.Slug(q, 0)
+	return n != "" && strings.Contains(textx.Slug(title, 0), n)
 }
 
 // ListEvents implements Store.

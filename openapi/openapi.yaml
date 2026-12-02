@@ -884,12 +884,20 @@ components:
         expires_at:
           format: date-time
           type: string
+        first_seen_at:
+          description: When Koro first found it (the "3 sa önce eklendi" line and the newest strip)
+          format: date-time
+          type: string
         hidden_reason:
           enum:
             - admin
             - removal_request
           type: string
         id:
+          type: string
+        image_url:
+          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"
+          format: uri
           type: string
         kind:
           description: "Always imported: not a Koro event (no registration, no talent, no recommendation)"
@@ -906,6 +914,10 @@ components:
           description: The place as the source writes it
           type: string
         promoted_event_id:
+          type: string
+        registration_url:
+          description: "The event's own sign-up form when the source names one (http or https only, never a social or messaging profile): the primary button opens it in a new tab; absent: link source_url"
+          format: uri
           type: string
         reject_reason:
           description: A platform admin rejected it from the review queue (adminRejectImportedEvent)
@@ -931,9 +943,22 @@ components:
               - person_in_title
             type: string
           type: array
+        source_handle:
+          description: "instagram: the account without @ (show @<handle>); web: source_host"
+          type: string
         source_host:
           type: string
         source_id:
+          type: string
+        source_kind:
+          description: "web: a university's or a club's own page; instagram: a club's post (no Instagram icon, no embed)"
+          enum:
+            - web
+            - instagram
+          type: string
+        source_published_at:
+          description: When the source published it (the post's time); absent when unknown (most web pages)
+          format: date-time
           type: string
         source_url:
           type: string
@@ -971,6 +996,9 @@ components:
         - source_url
         - source_host
         - university_id
+        - first_seen_at
+        - source_kind
+        - source_handle
       type: object
     AdminImportedEventList:
       additionalProperties: false
@@ -8072,7 +8100,15 @@ components:
         ends_at:
           format: date-time
           type: string
+        first_seen_at:
+          description: When Koro first found it (the "3 sa önce eklendi" line and the newest strip)
+          format: date-time
+          type: string
         id:
+          type: string
+        image_url:
+          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"
+          format: uri
           type: string
         kind:
           description: "Always imported: not a Koro event (no registration, no talent, no recommendation)"
@@ -8085,7 +8121,24 @@ components:
         location_text:
           description: The place as the source writes it
           type: string
+        registration_url:
+          description: "The event's own sign-up form when the source names one (http or https only, never a social or messaging profile): the primary button opens it in a new tab; absent: link source_url"
+          format: uri
+          type: string
+        source_handle:
+          description: "instagram: the account without @ (show @<handle>); web: source_host"
+          type: string
         source_host:
+          type: string
+        source_kind:
+          description: "web: a university's or a club's own page; instagram: a club's post (no Instagram icon, no embed)"
+          enum:
+            - web
+            - instagram
+          type: string
+        source_published_at:
+          description: When the source published it (the post's time); absent when unknown (most web pages)
+          format: date-time
           type: string
         source_url:
           type: string
@@ -8107,6 +8160,9 @@ components:
         - source_url
         - source_host
         - university_id
+        - first_seen_at
+        - source_kind
+        - source_handle
       type: object
     ImportedEventList:
       additionalProperties: false
@@ -8159,7 +8215,15 @@ components:
         evidence:
           description: The quote of the source page the event was read from
           type: string
+        first_seen_at:
+          description: When Koro first found it (the "3 sa önce eklendi" line and the newest strip)
+          format: date-time
+          type: string
         id:
+          type: string
+        image_url:
+          description: "The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"
+          format: uri
           type: string
         kind:
           description: "Always imported: not a Koro event (no registration, no talent, no recommendation)"
@@ -8172,7 +8236,24 @@ components:
         location_text:
           description: The place as the source writes it
           type: string
+        registration_url:
+          description: "The event's own sign-up form when the source names one (http or https only, never a social or messaging profile): the primary button opens it in a new tab; absent: link source_url"
+          format: uri
+          type: string
+        source_handle:
+          description: "instagram: the account without @ (show @<handle>); web: source_host"
+          type: string
         source_host:
+          type: string
+        source_kind:
+          description: "web: a university's or a club's own page; instagram: a club's post (no Instagram icon, no embed)"
+          enum:
+            - web
+            - instagram
+          type: string
+        source_published_at:
+          description: When the source published it (the post's time); absent when unknown (most web pages)
+          format: date-time
           type: string
         source_url:
           type: string
@@ -8195,6 +8276,9 @@ components:
         - source_url
         - source_host
         - university_id
+        - first_seen_at
+        - source_kind
+        - source_handle
       type: object
     ImportedEventSuggestionList:
       additionalProperties: false
@@ -31909,7 +31993,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/imported-events:
     get:
-      description: "Events read automatically from the universities' and the clubs' own public pages (kind imported): show each with label \"Otomatik toplandı\", source_host and a link to source_url. Not Koro events: no registration, no talent point, no recommendation. Upcoming only (not ended), by start."
+      description: "Events read automatically from the universities' and the clubs' own public pages (kind imported): show each with label \"Otomatik toplandı\", source_host and a link to source_url. Not Koro events: no registration, no talent point, no recommendation. Upcoming only (not ended), by start. category and q (words of the title) narrow it."
       operationId: listImportedEvents
       parameters:
         - description: Page size
@@ -31960,6 +32044,30 @@ paths:
           schema:
             description: Starts before
             format: date-time
+            type: string
+        - explode: false
+          in: query
+          name: category
+          schema:
+            enum:
+              - workshop
+              - talk
+              - competition
+              - career
+              - social
+              - trip
+              - sports
+              - culture
+              - volunteering
+              - other
+            type: string
+        - description: Words of the title, 2-100 characters (Turkish case and accents folded)
+          explode: false
+          in: query
+          name: q
+          schema:
+            description: Words of the title, 2-100 characters (Turkish case and accents folded)
+            maxLength: 100
             type: string
       responses:
         "200":

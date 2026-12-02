@@ -26,7 +26,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "List the upcoming events collected from official pages",
 		Description: "Events read automatically from the universities' and the clubs' own public pages (kind imported): " +
 			"show each with label \"Otomatik toplandı\", source_host and a link to source_url. Not Koro events: no " +
-			"registration, no talent point, no recommendation. Upcoming only (not ended), by start.",
+			"registration, no talent point, no recommendation. Upcoming only (not ended), by start. category and q " +
+			"(words of the title) narrow it.",
 	}, op.Meta{Action: string(authz.IngestImportedEventList), Surface: op.SurfacePublic}, h.listEvents)
 
 	op.Register(api, "ingest", huma.Operation{
@@ -262,6 +263,8 @@ type listEventsInput struct {
 	ClubID       string `query:"club_id" format:"uuid" doc:"The club's org ID"`
 	From         string `query:"from" format:"date-time" doc:"Starts at or after"`
 	To           string `query:"to" format:"date-time" doc:"Starts before"`
+	Category     string `query:"category" enum:"workshop,talk,competition,career,social,trip,sports,culture,volunteering,other"`
+	Q            string `query:"q" maxLength:"100" doc:"Words of the title, 2-100 characters (Turkish case and accents folded)"`
 }
 
 type listEventsOutput struct{ Body ImportedEventList }
@@ -287,11 +290,12 @@ func (in *listEventsInput) query(fp string) (EventQuery, error) {
 	if err != nil {
 		return EventQuery{}, err
 	}
-	return EventQuery{UniversityID: uni, ClubOrgID: club, From: from, To: to, Limit: in.Limit, After: after}, nil
+	return EventQuery{UniversityID: uni, ClubOrgID: club, From: from, To: to, Limit: in.Limit, After: after,
+		Category: Category(in.Category), Q: in.Q}, nil
 }
 
 func (h handler) listEvents(ctx context.Context, in *listEventsInput) (*listEventsOutput, error) {
-	fp := page.Fingerprint("listImportedEvents", in.UniversityID, in.ClubID, in.From, in.To)
+	fp := page.Fingerprint("listImportedEvents", in.UniversityID, in.ClubID, in.From, in.To, in.Category, in.Q)
 	q, err := in.query(fp)
 	if err != nil {
 		return nil, err

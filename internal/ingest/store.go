@@ -148,6 +148,11 @@ type EventFilter struct {
 	To           *time.Time // starts_at < To
 	// EndsAfter keeps events whose end (ends_at, else starts_at) is after it.
 	EndsAfter *time.Time
+	// Category keeps one category; TitleQuery keeps the titles that hold it
+	// (normalised: Turkish case and accents folded; BE-230, 2–100
+	// characters, checked by the service).
+	Category   *Category
+	TitleQuery string
 }
 
 // EventStore persists imported_events.

@@ -174,3 +174,9 @@ imported_clubs              none      ingest        -
 imported_events             personal  ingest        exempt:public event facts of official pages; persons masked before extraction, no subject to export; deleted after the event (imported_event)
 # BE-231: the usage ledger (provider, tokens, cost per call; no user, no org, no text)
 ingest_usage                none      ingest        -
+# BE-221: the social collection. Processed posts keep a key, a time, a caption hash and an outcome (no text, no image,
+# no person; 30 days); an event's other sources are a source and a link; an opt-out keeps a platform and an account name
+# (a club's, or a person's who objected: kept while the objection holds, nothing else of them)
+ingest_social_posts         none      ingest        -
+imported_event_sources      none      ingest        -
+ingest_social_optouts       personal  ingest        exempt:an objection record (m.11) holding only the account name it stops; no user, nothing to export

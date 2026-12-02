@@ -34,6 +34,7 @@ type MemStore struct {
 	clubs   map[uuid.UUID]ImportedClub
 	events  map[uuid.UUID]ImportedEvent
 	usage   map[uuid.UUID]Usage
+	social  memSocial // store_social_mem.go
 }
 
 var _ Store = (*MemStore)(nil)
@@ -41,7 +42,8 @@ var _ Store = (*MemStore)(nil)
 // NewMemStore returns an empty in-memory Store; now stamps the rows.
 func NewMemStore(now func() time.Time) *MemStore {
 	return &MemStore{now: now, sources: map[uuid.UUID]Source{}, runs: map[uuid.UUID]Run{},
-		clubs: map[uuid.UUID]ImportedClub{}, events: map[uuid.UUID]ImportedEvent{}, usage: map[uuid.UUID]Usage{}}
+		clubs: map[uuid.UUID]ImportedClub{}, events: map[uuid.UUID]ImportedEvent{}, usage: map[uuid.UUID]Usage{},
+		social: newMemSocial()}
 }
 
 func (s *MemStore) stamp() time.Time { return s.now().UTC().Truncate(time.Microsecond) }
@@ -54,7 +56,10 @@ func checkSource(r Source) error {
 		len([]rune(r.Label)) < 1, len([]rune(r.Label)) > 120,
 		r.IntervalSeconds != 0 && (r.IntervalSeconds < 3600 || r.IntervalSeconds > 2592000),
 		r.Enabled && r.PausedReason != nil, r.ParentID != nil && r.Kind != KindEvents,
-		r.ContentHash != nil && len(r.ContentHash) != 32, r.FailCount < 0, r.ZeroYieldRuns < 0:
+		r.ContentHash != nil && len(r.ContentHash) != 32, r.FailCount < 0, r.ZeroYieldRuns < 0,
+		r.Kind == KindSocial && (r.Handle == nil || !handleRe.MatchString(*r.Handle)),
+		r.Kind != KindSocial && (r.Handle != nil || r.ProviderHint != nil || r.CursorAt != nil),
+		r.ProviderHint != nil && !providerRe.MatchString(*r.ProviderHint):
 		return errCheck
 	}
 	return nil
@@ -70,6 +75,9 @@ func (s *MemStore) InsertSource(_ context.Context, r Source) (Source, bool, erro
 	for _, x := range s.sources {
 		if x.URL == r.URL {
 			return x, false, nil
+		}
+		if r.Handle != nil && x.Handle != nil && x.Adapter == r.Adapter && *x.Handle == *r.Handle {
+			return Source{}, false, ErrSourceExists
 		}
 	}
 	if r.ParentID != nil {
@@ -109,6 +117,7 @@ func (s *MemStore) ListSources(_ context.Context, f SourceFilter, after *uuid.UU
 			f.ClubOrgID != nil && (r.ClubOrgID == nil || *r.ClubOrgID != *f.ClubOrgID),
 			f.Kind != "" && r.Kind != f.Kind, f.Enabled != nil && r.Enabled != *f.Enabled,
 			f.Health != "" && r.Health(f.SilentAfter) != f.Health,
+			f.Handle != "" && (r.Handle == nil || *r.Handle != f.Handle),
 			after != nil && r.ID.Compare(*after) <= 0:
 			continue
 		}
@@ -124,7 +133,7 @@ func (s *MemStore) DueSources(_ context.Context, now time.Time, limit int) ([]So
 	defer s.mu.Unlock()
 	var out []Source
 	for _, r := range s.sources {
-		if r.Enabled && r.NextRunAt != nil && !r.NextRunAt.After(now) {
+		if r.Enabled && r.Kind != KindSocial && r.NextRunAt != nil && !r.NextRunAt.After(now) {
 			out = append(out, r)
 		}
 	}
@@ -166,6 +175,7 @@ func (s *MemStore) UpdateSource(_ context.Context, r Source) error {
 	old.ETag, old.LastModified, old.ContentHash, old.FailCount = r.ETag, r.LastModified, r.ContentHash, r.FailCount
 	old.ZeroYieldRuns, old.LastError, old.LastStatus, old.LastYield = r.ZeroYieldRuns, r.LastError, r.LastStatus, r.LastYield
 	old.LastFetchedAt, old.LastOKAt, old.UpdatedAt = r.LastFetchedAt, r.LastOKAt, s.stamp()
+	old.ProviderHint, old.CursorAt = r.ProviderHint, r.CursorAt
 	s.sources[r.ID] = old
 	return nil
 }
@@ -206,6 +216,7 @@ func (s *MemStore) DeleteFetchedChildren(_ context.Context, before time.Time, li
 // source keep NULL, children cascade.
 func (s *MemStore) deleteSourceLocked(id uuid.UUID) {
 	delete(s.sources, id)
+	s.social.dropSource(id)
 	for rid, r := range s.runs {
 		if r.SourceID == id {
 			delete(s.runs, rid)
@@ -485,6 +496,7 @@ func (s *MemStore) DeleteEvent(_ context.Context, id uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.events, id)
+	s.social.dropEvent(id)
 	return nil
 }
 
@@ -552,6 +564,7 @@ func (s *MemStore) DeleteExpiredEvents(_ context.Context, now time.Time, limit i
 	for id, e := range s.events {
 		if n < limit && !e.ExpiresAt.After(now) {
 			delete(s.events, id)
+			s.social.dropEvent(id)
 			n++
 		}
 	}

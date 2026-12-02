@@ -27,7 +27,7 @@ type gormStore struct{ orm *gorm.DB }
 const (
 	sourceCols = `id, kind, adapter, url, host, label, university_id, club_org_id, parent_id, interval_seconds, enabled,
 		paused_reason, next_run_at, etag, last_modified, content_hash, fail_count, zero_yield_runs, last_error,
-		last_status, last_yield, last_fetched_at, last_ok_at, created_at, updated_at`
+		last_status, last_yield, last_fetched_at, last_ok_at, handle, provider_hint, cursor_at, created_at, updated_at`
 	runCols = `id, source_id, started_at, finished_at, outcome, http_status, bytes, found, created, updated, rejected,
 		input_tokens, output_tokens, error_code`
 	clubCols = `club_org_id, university_id, source_id, name_key, source_category, needs_review, contact_email,
@@ -47,6 +47,11 @@ var constraints = db.Constraints{
 	"imported_events_fingerprint_uq":         problem.ErrConflict,
 	"imported_clubs_name_uq":                 problem.ErrConflict,
 	"imported_events_promoted_event_id_fkey": problem.ErrNotFound,
+	// 000196 (BE-221)
+	"ingest_sources_handle_uq":                      ErrSourceExists,
+	"ingest_social_posts_source_id_fkey":            problem.ErrNotFound,
+	"imported_event_sources_imported_event_id_fkey": problem.ErrNotFound,
+	"imported_event_sources_source_id_fkey":         problem.ErrNotFound,
 }
 
 func wrap(op string, err error) error {
@@ -119,6 +124,9 @@ func (s gormStore) ListSources(ctx context.Context, f SourceFilter, after *uuid.
 	if f.Health != "" {
 		q = whereHealth(q, f.Health, f.SilentAfter)
 	}
+	if f.Handle != "" {
+		q = q.Where("handle = ?", f.Handle)
+	}
 	if after != nil {
 		q = q.Where("id > ?", *after)
 	}
@@ -135,7 +143,7 @@ func (s gormStore) ListSources(ctx context.Context, f SourceFilter, after *uuid.
 func (s gormStore) DueSources(ctx context.Context, now time.Time, limit int) ([]Source, error) {
 	var out []Source
 	err := db.Conn(ctx, s.orm).Model(&Source{}).Select(sourceCols).
-		Where("enabled AND next_run_at <= ?", now).Order("next_run_at, id").Limit(limit).Find(&out).Error
+		Where("enabled AND kind <> 'social' AND next_run_at <= ?", now).Order("next_run_at, id").Limit(limit).Find(&out).Error
 	if err != nil {
 		return nil, wrap("due sources", err)
 	}
@@ -172,12 +180,14 @@ func (s gormStore) UpdateSource(ctx context.Context, r Source) error {
 	res := db.Conn(ctx, s.orm).Exec(`UPDATE ingest_sources SET interval_seconds = @interval, enabled = @enabled,
 		paused_reason = @paused, next_run_at = @next, etag = @etag, last_modified = @last_modified,
 		content_hash = @hash, fail_count = @fails, zero_yield_runs = @zero, last_error = @last_error,
-		last_status = @last_status, last_yield = @last_yield, last_fetched_at = @fetched, last_ok_at = @ok
+		last_status = @last_status, last_yield = @last_yield, last_fetched_at = @fetched, last_ok_at = @ok,
+		provider_hint = @hint, cursor_at = @cursor
 		WHERE id = @id`, map[string]any{
 		"id": r.ID, "interval": r.IntervalSeconds, "enabled": r.Enabled, "paused": pausedArg(r.PausedReason),
 		"next": r.NextRunAt, "etag": r.ETag, "last_modified": r.LastModified, "hash": r.ContentHash,
 		"fails": r.FailCount, "zero": r.ZeroYieldRuns, "last_error": r.LastError, "last_status": r.LastStatus,
-		"last_yield": r.LastYield, "fetched": r.LastFetchedAt, "ok": r.LastOKAt,
+		"last_yield": r.LastYield, "fetched": r.LastFetchedAt, "ok": r.LastOKAt, "hint": r.ProviderHint,
+		"cursor": r.CursorAt,
 	})
 	if res.Error != nil {
 		return wrap("update source", res.Error)

@@ -247,6 +247,9 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 				if errors.Is(err, errExtractorOff) {
 					st.run.ErrorCode, st.noFault = ptr(codeExtractorOff), true
 				}
+				if errors.Is(err, errSpendCap) {
+					st.run.ErrorCode, st.noFault = ptr(codeSpendCap), true
+				}
 				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest extraction failed", slog.String("source_id", src.ID.String()),
 					slog.String("extractor", s.extractorName()), slog.String("err", err.Error()))
 				return s.finish(ctx, src, st)
@@ -275,7 +278,7 @@ func fetchErrorCode(err error) string {
 func (s *service) finishUnfetched(ctx context.Context, src Source, o Outcome, code string, pause *PausedReason) error {
 	now := s.now()
 	st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: o}, pause: pause,
-		noFault: code == codeExtractorOff}
+		noFault: code == codeExtractorOff || code == codeSpendCap}
 	if code != "" {
 		st.run.ErrorCode = &code
 	}
@@ -335,7 +338,11 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 				cur.ContentHash = st.hash
 			}
 		}
-		if o == OutcomeOK {
+		switch {
+		case o == OutcomeOK && cur.Kind == KindSocial:
+			// A quiet account yields nothing for weeks: no alarm (BE-221).
+			cur.LastYield, cur.ZeroYieldRuns = &st.yield, 0
+		case o == OutcomeOK:
 			s.yieldWatch(ctx, &cur, st.yield)
 		}
 		if cur.IntervalSeconds == 0 && o != OutcomeUnsupported {
@@ -430,6 +437,18 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 	}
 	docs = s.prepareDocs(src, docs)
 	today := s.d.Clock.Now().In(s.loc)
+	if s.d.Extractor.Publishable() {
+		// Q-76: at the month's spend cap the language model is not called
+		// (BE-221, fail closed); the page is read again later.
+		over, err := s.overSpendCap(ctx)
+		if err != nil {
+			return err
+		}
+		if over {
+			s.spendCapAlarm(ctx, FetchDueJobName)
+			return errSpendCap
+		}
+	}
 	x, err := s.d.Extractor.Extract(ctx, ExtractRequest{Docs: docs, Today: today, University: uni.Name})
 	s.m.inputTokens.Add(int64(x.InputTokens))
 	s.m.outputTokens.Add(int64(x.OutputTokens))
@@ -808,9 +827,13 @@ func (s *service) newSource(in SourceInput, host string) Source {
 	now := s.now()
 	interval := in.Interval
 	if interval == 0 {
-		interval = s.d.Config.EventsInterval
-		if in.Kind == KindClubList {
+		switch in.Kind {
+		case KindClubList:
 			interval = s.d.Config.ListInterval
+		case KindSocial:
+			interval = s.d.Config.SocialInterval
+		default:
+			interval = s.d.Config.EventsInterval
 		}
 	}
 	src := Source{

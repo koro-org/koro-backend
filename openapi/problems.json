@@ -924,6 +924,12 @@
     "type": "urn:koro:problem:identity.weak_password"
   },
   {
+    "code": "ingest.account_opted_out",
+    "status": 422,
+    "title": "This account's owner asked that it not be read",
+    "type": "urn:koro:problem:ingest.account_opted_out"
+  },
+  {
     "code": "ingest.adapter_mismatch",
     "status": 422,
     "title": "Adapter, kind and scope do not fit together",

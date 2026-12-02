@@ -84,6 +84,9 @@ func defaultAdapters() map[AdapterName]SourceAdapter {
 	} {
 		out[a.Name()] = a
 	}
+	for _, a := range socialAdapters {
+		out[a.Name()] = a
+	}
 	return out
 }
 

@@ -158,8 +158,15 @@ func (s *service) AdminCreateSource(ctx context.Context, a authz.Actor, in Sourc
 
 // checkSource validates an input and builds its row.
 func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, error) {
-	u, host, err := ParseSourceURL(in.URL)
-	if err != nil {
+	var u, host, handle string
+	var err error
+	if in.Kind == KindSocial && platformOf(in.Adapter) != "" {
+		// A social account: its canonical profile URL and handle (BE-221);
+		// never fetched, so the guard's refusal of social hosts is moot.
+		if u, host, handle, err = s.checkSocialSource(ctx, in); err != nil {
+			return Source{}, err
+		}
+	} else if u, host, err = ParseSourceURL(in.URL); err != nil {
 		return Source{}, ErrURLNotAllowed.WithFields(ErrURLNotAllowed.At("body.url"))
 	}
 	label := clip(trimLine(in.Label), 120)
@@ -177,7 +184,7 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 	if adapter == nil || adapter.Kind() != in.Kind || in.Kind == KindClubList && in.ClubOrgID != nil {
 		return Source{}, ErrAdapterMismatch
 	}
-	if adapter.Accept() == nil && in.Enabled != nil && *in.Enabled {
+	if !runnable(adapter) && in.Enabled != nil && *in.Enabled {
 		return Source{}, ErrNotFetchable
 	}
 	if _, err := s.d.Directory.GetUniversity(ctx, in.UniversityID); err != nil {
@@ -199,7 +206,10 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 	}
 	in.URL, in.Label = u, label
 	src := s.newSource(in, host)
-	if adapter.Accept() == nil {
+	if handle != "" {
+		src.Handle = &handle
+	}
+	if !runnable(adapter) {
 		src.Enabled, src.NextRunAt = false, nil
 	}
 	return src, nil
@@ -231,8 +241,11 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 		}
 		if p.Enabled != nil && *p.Enabled != src.Enabled {
 			if *p.Enabled {
-				if a := s.d.Adapters[src.Adapter]; a == nil || a.Accept() == nil {
+				if !runnable(s.d.Adapters[src.Adapter]) {
 					return ErrNotFetchable
+				}
+				if src.PausedReason != nil && *src.PausedReason == PausedOptOut {
+					return ErrAccountOptedOut
 				}
 				now := s.now()
 				src.Enabled, src.PausedReason, src.FailCount, src.NextRunAt = true, nil, 0, &now

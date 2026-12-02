@@ -146,6 +146,14 @@ type Service interface {
 
 	// RunDue runs the due sources within the tick budget (ingest.fetch_due).
 	RunDue(ctx context.Context) (TickResult, error)
+	// RunSocialPoll reads the due social sources (ingest.social_poll;
+	// BE-221): off without a feed or a publishing extractor, stopped at the
+	// month's spend cap.
+	RunSocialPoll(ctx context.Context) (SocialResult, error)
+	// AdminOptOutSocialAccount is adminOptOutSocialAccount
+	// (ingest.source.update; BE-221): an account's owner asked that it not
+	// be read.
+	AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, in OptOutInput) (OptOutResult, error)
 }
 
 // Config is the module's settings (config.Ingest, read by cmd/koro).
@@ -189,6 +197,27 @@ type Config struct {
 	MonthlySpendCap int64
 	// UsageRetention is how long the usage ledger is kept (400 days).
 	UsageRetention time.Duration
+
+	// SocialEnabled: ingest.social_poll reads the social sources
+	// (INGEST_SOCIAL_PROVIDER=on; BE-221). It still runs only with a
+	// platform's feed (Deps.Social) and a publishing extractor (the
+	// language model), and never over MonthlySpendCap (fail closed: no
+	// cap, no poll).
+	SocialEnabled bool
+	// SocialImages: a social post's images may go to the extractor when
+	// its caption gives no date (INGEST_SOCIAL_IMAGES: dev/staging on, prod
+	// off until the lawyer's review; R-006 K-5).
+	SocialImages bool
+	// SocialPoll is the cron of ingest.social_poll (Europe/Istanbul;
+	// default "0 8,17 * * *", K-10).
+	SocialPoll string
+	// SocialInterval is a social source's period (default 6h: due at each
+	// poll); an account quiet for quietAfter waits quietFactor times longer
+	// (R-006 §4.6).
+	SocialInterval time.Duration
+	// SocialPostRetention is how long the processed posts are kept (30
+	// days; R-006 §4.5).
+	SocialPostRetention time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -205,6 +234,14 @@ func (c Config) withDefaults() Config {
 	def(&c.RunRetention, 90*24*time.Hour)
 	def(&c.ChildRetention, 30*24*time.Hour)
 	def(&c.UsageRetention, 400*24*time.Hour)
+	def(&c.SocialInterval, 6*time.Hour)
+	if c.MonthlySpendCap <= 0 {
+		c.MonthlySpendCap = defaultSpendCap // Q-76; configuration always sets one
+	}
+	def(&c.SocialPostRetention, 30*24*time.Hour)
+	if c.SocialPoll == "" {
+		c.SocialPoll = "0 8,17 * * *"
+	}
 	if c.HostGap < 10*time.Second {
 		c.HostGap = 10 * time.Second
 	}
@@ -279,6 +316,9 @@ type Deps struct {
 	// Media gives the public URL of the copied posters (BE-230). nil → no
 	// image_url (the cards show the fallback cover).
 	Media Media
+	// Social are the feeds of the social sources by platform (BE-221;
+	// INGEST_SOCIAL_<PLATFORM>_CHAIN). A platform without one is not read.
+	Social map[Platform]SocialFeed
 }
 
 func (d Deps) validate() error {
@@ -346,6 +386,9 @@ type counters struct {
 	structured                             atomic.Int64 // events read from fields (no extractor)
 	quickImports                           [len(allQuickOutcomes)]atomic.Int64
 	quickInputTokens, quickOutputTokens    atomic.Int64
+	socialPosts                            [len(allPostCounts)]atomic.Int64
+	socialInputTokens, socialOutputTokens  atomic.Int64
+	socialSpendCap, socialOff              atomic.Int64
 }
 
 // quickOutcome is the outcome of a quick import (koro_ingest_quick_imports_total).
@@ -399,10 +442,15 @@ func (m Module) Counters() []Counter {
 	for i, o := range allQuickOutcomes {
 		out = append(out, Counter{"quick_imports", string(o), c.quickImports[i].Load()})
 	}
+	for i, o := range allPostCounts {
+		out = append(out, Counter{"social_posts", o, c.socialPosts[i].Load()})
+	}
 	return append(out,
 		Counter{"tokens", "input", c.inputTokens.Load()}, Counter{"tokens", "output", c.outputTokens.Load()},
 		Counter{"tokens", "quick_import_input", c.quickInputTokens.Load()},
 		Counter{"tokens", "quick_import_output", c.quickOutputTokens.Load()},
+		Counter{"tokens", "social_input", c.socialInputTokens.Load()},
+		Counter{"tokens", "social_output", c.socialOutputTokens.Load()},
 		Counter{"items", "event_created", c.created.Load()}, Counter{"items", "event_rejected", c.rejected.Load()},
 		Counter{"items", "event_queued", c.queued.Load()}, Counter{"items", "event_withheld", c.withheld.Load()},
 		Counter{"items", "club_created", c.clubsCreated.Load()}, Counter{"items", "club_matched", c.clubsMatched.Load()},
@@ -412,6 +460,8 @@ func (m Module) Counters() []Counter {
 		Counter{"items", "event_structured", c.structured.Load()},
 		Counter{"alarms", "zero_yield", c.zeroYieldAlarms.Load()}, Counter{"alarms", "paused_failures", c.pausedByFailures.Load()},
 		Counter{"alarms", "rejected_entries", c.rejectedEntryAlarms.Load()},
+		Counter{"alarms", "spend_cap", c.socialSpendCap.Load()},
+		Counter{"alarms", "social_off", c.socialOff.Load()},
 	)
 }
 

@@ -634,6 +634,11 @@ components:
             - clublist_sabanci
             - clublist_metu
             - clublist_itu
+            - instagram_public
+            - x_public
+            - facebook_public
+            - tiktok_public
+            - linkedin_public
           type: string
         club_id:
           description: The club whose own page this is
@@ -643,7 +648,7 @@ components:
           description: "Default: the environment's (INGEST_SOURCE_DEFAULT)"
           type: boolean
         interval_hours:
-          description: "0: the kind's default (lists 24, events 6)"
+          description: "0: the kind's default (lists 24, events 6, social 6)"
           format: int64
           maximum: 720
           minimum: 0
@@ -652,6 +657,7 @@ components:
           enum:
             - club_list
             - events
+            - social
           type: string
         label:
           maxLength: 120
@@ -661,6 +667,7 @@ components:
           format: uuid
           type: string
         url:
+          description: "A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it"
           maxLength: 2048
           type: string
       required:
@@ -1052,6 +1059,26 @@ components:
           type: string
       required:
         - items
+      type: object
+    AdminOptOutInputBody:
+      additionalProperties: false
+      properties:
+        handle:
+          description: The account name, with or without @
+          maxLength: 65
+          minLength: 1
+          type: string
+        platform:
+          enum:
+            - instagram
+            - x
+            - facebook
+            - tiktok
+            - linkedin
+          type: string
+      required:
+        - platform
+        - handle
       type: object
     AdminOrgDTO:
       additionalProperties: false
@@ -8583,6 +8610,9 @@ components:
         fail_count:
           format: int64
           type: integer
+        handle:
+          description: A social source's account (kind social)
+          type: string
         health:
           description: "healthy: enabled, no failure, yields; silent: enabled, no failure, but empty runs in a row (INGEST_ZERO_YIELD_ALARM); failing: its last run failed; paused: disabled"
           enum:
@@ -8603,6 +8633,7 @@ components:
           enum:
             - club_list
             - events
+            - social
           type: string
         label:
           type: string
@@ -8641,6 +8672,7 @@ components:
             - claimed
             - robots
             - content_mismatch
+            - optout
           type: string
         university_id:
           type: string
@@ -8685,6 +8717,9 @@ components:
         fail_count:
           format: int64
           type: integer
+        handle:
+          description: A social source's account (kind social)
+          type: string
         health:
           description: "healthy: enabled, no failure, yields; silent: enabled, no failure, but empty runs in a row (INGEST_ZERO_YIELD_ALARM); failing: its last run failed; paused: disabled"
           enum:
@@ -8705,6 +8740,7 @@ components:
           enum:
             - club_list
             - events
+            - social
           type: string
         label:
           type: string
@@ -8743,6 +8779,7 @@ components:
             - claimed
             - robots
             - content_mismatch
+            - optout
           type: string
         runs:
           items:
@@ -16503,6 +16540,35 @@ components:
       required:
         - code
       type: object
+    SocialOptOutDTO:
+      additionalProperties: false
+      properties:
+        created:
+          description: "false: the account had opted out already"
+          type: boolean
+        events_hidden:
+          format: int64
+          type: integer
+        handle:
+          type: string
+        platform:
+          enum:
+            - instagram
+            - x
+            - facebook
+            - tiktok
+            - linkedin
+          type: string
+        sources_paused:
+          format: int64
+          type: integer
+      required:
+        - platform
+        - handle
+        - created
+        - sources_paused
+        - events_hidden
+      type: object
     SourceOrgDTO:
       additionalProperties: false
       properties:
@@ -22707,6 +22773,42 @@ paths:
       x-koro-action: ingest.source.read
       x-koro-rate-limit: read_default
       x-koro-surface: admin
+  /api/v1/admin/ingest/social-optouts:
+    post:
+      description: "The account's owner asked that it not be read (R-006 §4.8): the opt-out is permanent, the account's sources pause (optout) and their public or waiting events are hidden (removal_request). The request's contact details are not stored here."
+      operationId: adminOptOutSocialAccount
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminOptOutInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialOptOutDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Stop reading a social account for good
+      tags:
+        - ingest
+      x-koro-action: ingest.source.update
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: admin
+      x-koro-terms-gate: enforced
   /api/v1/admin/ingest/sources:
     get:
       operationId: adminListIngestSources
@@ -22749,6 +22851,7 @@ paths:
             enum:
               - club_list
               - events
+              - social
             type: string
         - explode: false
           in: query

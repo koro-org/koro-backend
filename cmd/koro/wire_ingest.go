@@ -27,6 +27,8 @@ import (
 //	           KoroBot User-Agent); tests preset an in-memory fetcher (no network)
 //	extractor  nil → the INGEST_EXTRACTOR_PROVIDER adapter (extractors); claude
 //	           without a key leaves it nil: no language model, fail closed (BE-216)
+//	social     nil → INGEST_SOCIAL_PROVIDER=on builds each platform's chain from
+//	           INGEST_SOCIAL_<PLATFORM>_CHAIN (socialFeeds; BE-221); tests preset fakes
 //
 // Consumed: c.directory.svc (universities, clubs, the club import of
 // directory.ClubImports, in ingest's transaction), c.orgs.svc (the club of
@@ -37,14 +39,16 @@ import (
 // daily budget), c.audit.svc and hooks.retention (imported_event, read at
 // run time through c.retention).
 //
-// Provided: nothing to other modules. Tasks: ingest.fetch_due, ingest.purge_expired
-// and the club_claim.decided subscription ingest.pause_claimed_sources.
+// Provided: nothing to other modules. Tasks: ingest.fetch_due, ingest.purge_expired,
+// ingest.social_poll (BE-221) and the club_claim.decided subscription
+// ingest.pause_claimed_sources.
 type ingestWiring struct {
 	store     ingest.Store
 	newStore  func(c *container) ingest.Store // tests: the in-memory store over the container's clock
 	tx        db.TxManager
 	fetcher   ingest.Fetcher
 	extractor ingest.Extractor
+	social    map[ingest.Platform]ingest.SocialFeed
 
 	mod ingest.Module
 	svc ingest.Service // set by build
@@ -74,6 +78,51 @@ func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] 
 			})
 		},
 	}
+}
+
+// socialFeeds is the INGEST_SOCIAL_<PLATFORM>_CHAIN selection map (BE-221;
+// BE-222 adds graph_discovery and apify): each name builds one link of a
+// platform's ingest.ChainFeed. fake is the development provider (no
+// account known: every account answers not_found).
+func socialFeeds() adapters[ingest.SocialFeed] {
+	return adapters[ingest.SocialFeed]{
+		config.SocialProviderFake: func() (ingest.SocialFeed, error) { return ingest.NewFakeFeed(config.SocialProviderFake), nil },
+	}
+}
+
+// socialChains builds the platforms' feeds when the social collection is
+// on: a chain per configured platform (Instagram for now). It is forced off
+// without a publishing extractor (the language model with its key; saha
+// testi B-03), said at start; ingest checks it again at every poll.
+func socialChains(cfg config.Ingest, extractor ingest.Extractor, log *slog.Logger) (map[ingest.Platform]ingest.SocialFeed, error) {
+	if !cfg.SocialEnabled() {
+		return nil, nil
+	}
+	if extractor == nil || !extractor.Publishable() {
+		log.Warn("INGEST_SOCIAL_PROVIDER=on without a publishing extractor (claude with INGEST_ANTHROPIC_API_KEY): " +
+			"the social collection stays off")
+		return nil, nil
+	}
+	out := map[ingest.Platform]ingest.SocialFeed{}
+	if names := cfg.SocialChain(); len(names) > 0 {
+		links := make([]ingest.SocialFeed, 0, len(names))
+		for _, n := range names {
+			f, err := socialFeeds().pick("INGEST_SOCIAL_INSTAGRAM_CHAIN", n)
+			if err != nil {
+				return nil, err
+			}
+			links = append(links, f)
+		}
+		chain, err := ingest.NewChainFeed(links...)
+		if err != nil {
+			return nil, err
+		}
+		out[ingest.PlatformInstagram] = chain
+	}
+	if len(out) == 0 {
+		log.Warn("INGEST_SOCIAL_PROVIDER=on without a platform chain (INGEST_SOCIAL_INSTAGRAM_CHAIN): nothing is read")
+	}
+	return out, nil
 }
 
 // ingestPrices is INGEST_LLM_PRICES as ingest's price table (BE-231).
@@ -124,6 +173,13 @@ func (w *ingestWiring) build(c *container) error {
 			return err
 		}
 	}
+	social := w.social
+	if social == nil {
+		var err error
+		if social, err = socialChains(cfg, extractor, log); err != nil {
+			return err
+		}
+	}
 	d := ingest.Deps{
 		Store: store, Tx: tx, Directory: c.directory.svc, Orgs: c.orgs.svc, Fetcher: fetcher, Extractor: extractor,
 		Audit: c.audit.svc, Clock: c.infra.clock, Log: log, Idempotency: c.infra.idempotency,
@@ -135,7 +191,10 @@ func (w *ingestWiring) build(c *container) error {
 			QuickImportImages: cfg.QuickImportImagesEnabled(), QuickImportOrgHourly: cfg.QuickImportOrgHourly,
 			QuickImportOrgDaily: cfg.QuickImportOrgDaily, QuickImportDailyBudget: cfg.QuickImportDailyBudget,
 			Prices: ingestPrices(cfg), MonthlySpendCap: cfg.MonthlySpendCapMicros(),
+			SocialEnabled: cfg.SocialEnabled() || w.social != nil, SocialImages: cfg.SocialImagesEnabled(),
+			SocialPoll: cfg.SocialPoll,
 		},
+		Social:         social,
 		EventRetention: c.retention("imported_event", cfg.EventRetention, 7*24*time.Hour),
 	}
 	if c.events.svc != nil {
@@ -159,8 +218,9 @@ func (w *ingestWiring) build(c *container) error {
 }
 
 // tasks: ingest.fetch_due (every minute, low), ingest.purge_expired (03:40,
-// low; the imported_event retention, operational) and
-// ingest.pause_claimed_sources (club_claim.decided).
+// low; the imported_event retention, operational), ingest.social_poll
+// (INGEST_SOCIAL_POLL, low; BE-221) and ingest.pause_claimed_sources
+// (club_claim.decided).
 func (w *ingestWiring) tasks(c *container) {
 	w.mod.Subscribe(c.infra.subs)
 	for _, j := range w.mod.Jobs() {
@@ -181,12 +241,13 @@ func (w *ingestWiring) routes(c *container, api huma.API) { ingest.Register(api,
 func (w *ingestWiring) metrics(m *obs.Metrics) error {
 	for _, metric := range []struct{ name, label, help string }{
 		{"runs", "outcome", "Ingest source runs by outcome."},
-		{"tokens", "kind", "Extractor tokens by kind (input, output; quick_import_input, quick_import_output): the language model's cost."},
+		{"tokens", "kind", "Extractor tokens by kind (input, output; quick_import_input, quick_import_output; social_input, social_output): the language model's cost."},
 		{"items", "kind", "Ingest items by kind (event_created, event_rejected, event_queued: created pending review, " +
 			"event_withheld: found by an extractor that never publishes, club_created, club_matched, club_rejected, " +
 			"club_field_dropped, removal_request)."},
-		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures; rejected_entries: more than a tenth of a list refused)."},
+		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures; rejected_entries: more than a tenth of a list refused; spend_cap: the month's spend cap stopped the collection; social_off: a social poll without a publishing extractor)."},
 		{"quick_imports", "outcome", "Quick imports by outcome (ok, empty, unreadable, failed, rate_limited)."},
+		{"social_posts", "outcome", "Social posts by outcome (unchanged, filtered: no event signal, no_event, imported, queued: pending review, merged: a known event, rejected, failed: the extractor did not answer)."},
 	} {
 		name := metric.name
 		if err := m.CounterFunc("koro_ingest_"+name+"_total", metric.help, []string{metric.label}, func() []obs.Sample {

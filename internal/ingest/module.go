@@ -300,6 +300,8 @@ type counters struct {
 	created, rejected                      atomic.Int64
 	zeroYieldAlarms, pausedByFailures      atomic.Int64
 	clubsCreated, clubsMatched, removalReq atomic.Int64
+	clubsRejected, clubFieldsDropped       atomic.Int64
+	rejectedEntryAlarms                    atomic.Int64
 	quickImports                           [len(allQuickOutcomes)]atomic.Int64
 	quickInputTokens, quickOutputTokens    atomic.Int64
 }
@@ -362,7 +364,10 @@ func (m Module) Counters() []Counter {
 		Counter{"items", "event_created", c.created.Load()}, Counter{"items", "event_rejected", c.rejected.Load()},
 		Counter{"items", "club_created", c.clubsCreated.Load()}, Counter{"items", "club_matched", c.clubsMatched.Load()},
 		Counter{"items", "removal_request", c.removalReq.Load()},
+		Counter{"items", "club_rejected", c.clubsRejected.Load()},
+		Counter{"items", "club_field_dropped", c.clubFieldsDropped.Load()},
 		Counter{"alarms", "zero_yield", c.zeroYieldAlarms.Load()}, Counter{"alarms", "paused_failures", c.pausedByFailures.Load()},
+		Counter{"alarms", "rejected_entries", c.rejectedEntryAlarms.Load()},
 	)
 }
 

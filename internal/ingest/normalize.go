@@ -136,7 +136,8 @@ func emailDomain(addr string) (string, bool) {
 // social profile), or "".
 func httpsSite(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || isSocial(raw) || len(raw) > 500 {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || !strings.HasPrefix(raw, "https://") ||
+		isSocial(raw) || len(raw) > 500 {
 		return ""
 	}
 	return raw

@@ -117,16 +117,30 @@ func cleanSocialLinks(loc string, in map[string]string) (SocialLinks, error) {
 	}
 	out := SocialLinks{}
 	for k, v := range in {
-		if !socialKeyRe.MatchString(k) {
-			return nil, problem.Field(loc+"."+k, "network name must match ^[a-z][a-z0-9_]{1,29}$")
+		link, err := CleanSocialLink(loc, k, v)
+		if err != nil {
+			return nil, err
 		}
-		v = strings.TrimSpace(v)
-		if !httpsURL(v) {
-			return nil, problem.Field(loc+"."+k, "must be an https:// URL")
-		}
-		out[k] = v
+		out[k] = link
 	}
 	return out, nil
+}
+
+// MaxSocialLinks is the most networks clubs.social_links holds (02 §8.5).
+const MaxSocialLinks = maxSocial
+
+// CleanSocialLink checks one clubs.social_links entry (02 §8.5) under loc
+// and returns its trimmed URL. An importer checks each link with it and
+// drops the one that fails instead of the whole club (BE-215).
+func CleanSocialLink(loc, network, link string) (string, error) {
+	if !socialKeyRe.MatchString(network) {
+		return "", problem.Field(loc+"."+network, "network name must match ^[a-z][a-z0-9_]{1,29}$")
+	}
+	link = strings.TrimSpace(link)
+	if !httpsURL(link) {
+		return "", problem.Field(loc+"."+network, "must be an https:// URL")
+	}
+	return link, nil
 }
 
 // cleanYokCode checks a YÖK code (letters, digits, . _ -; ≤ 40).

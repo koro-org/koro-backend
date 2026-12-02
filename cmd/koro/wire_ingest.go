@@ -164,8 +164,8 @@ func (w *ingestWiring) metrics(m *obs.Metrics) error {
 	for _, metric := range []struct{ name, label, help string }{
 		{"runs", "outcome", "Ingest source runs by outcome."},
 		{"tokens", "kind", "Extractor tokens by kind (input, output; quick_import_input, quick_import_output): the language model's cost."},
-		{"items", "kind", "Ingest items by kind (event_created, event_rejected, club_created, club_matched, removal_request)."},
-		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures)."},
+		{"items", "kind", "Ingest items by kind (event_created, event_rejected, club_created, club_matched, club_rejected, club_field_dropped, removal_request)."},
+		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures; rejected_entries: more than a tenth of a list refused)."},
 		{"quick_imports", "outcome", "Quick imports by outcome (ok, empty, unreadable, failed, rate_limited)."},
 	} {
 		name := metric.name

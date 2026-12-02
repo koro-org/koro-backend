@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -495,17 +497,30 @@ func refreshed(old, seen ImportedEvent) ImportedEvent {
 
 // sinkClubs imports the entries of an official list, one transaction per
 // club (a refused entry never stops the list), then marks the clubs the
-// list no longer names.
+// list no longer names. A field that fails (a social link) is dropped and
+// the club still opens; a refused entry is logged with the field that
+// refused it, the run's error_code names the field that refused the most
+// ("rejected:<field>", the outcome stays ok) and more than a tenth refused
+// raises an alarm (BE-215, saha testi B-01/B-02).
 func (s *service) sinkClubs(ctx context.Context, src Source, clubs []ClubCandidate, st *runState) {
 	seenSince := st.run.StartedAt
-	for _, c := range clubs {
+	refused := map[string]int{}
+	for i, c := range clubs {
 		st.run.Found++
-		created, err := s.importClub(ctx, src, c)
+		created, dropped, err := s.importClub(ctx, src, c)
+		for _, f := range dropped {
+			s.m.clubFieldsDropped.Add(1)
+			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest club field dropped", slog.String("source_id", src.ID.String()),
+				slog.Int("entry", i), slog.String("field", f))
+		}
 		switch {
 		case err != nil:
 			st.run.Rejected++
+			s.m.clubsRejected.Add(1)
+			field, reason := refusal(err)
+			refused[field]++
 			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest club entry refused", slog.String("source_id", src.ID.String()),
-				slog.String("err", err.Error()))
+				slog.Int("entry", i), slog.String("field", field), slog.String("reason", reason), slog.String("err", err.Error()))
 		case created:
 			st.run.Created++
 			s.m.clubsCreated.Add(1)
@@ -515,6 +530,15 @@ func (s *service) sinkClubs(ctx context.Context, src Source, clubs []ClubCandida
 		}
 	}
 	st.yield += st.run.Created + st.run.Updated
+	if len(refused) > 0 {
+		st.run.ErrorCode = ptr(clip("rejected:"+mostRefused(refused), 64))
+	}
+	if st.run.Rejected*10 > st.run.Found {
+		s.m.rejectedEntryAlarms.Add(1)
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest list entries refused", slog.Bool("alarm", true),
+			slog.String("source_id", src.ID.String()), slog.String("host", src.Host), slog.Int("found", st.run.Found),
+			slog.Int("rejected", st.run.Rejected), slog.String("field", mostRefused(refused)))
+	}
 	if n, err := s.d.Store.MarkMissingClubs(ctx, src.ID, seenSince, s.now()); err != nil {
 		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest missing clubs not marked", slog.String("source_id", src.ID.String()),
 			slog.String("err", err.Error()))
@@ -524,25 +548,64 @@ func (s *service) sinkClubs(ctx context.Context, src Source, clubs []ClubCandida
 	}
 }
 
+// refusal names why an entry was refused: the input location of a
+// validation problem ("name", "social_links.twitter") and its message
+// (never the input value, problem.Field), the code of another problem, or
+// "internal" for a store error.
+func refusal(err error) (field, reason string) {
+	var pe *problem.Error
+	if !errors.As(err, &pe) {
+		return "internal", ""
+	}
+	if f := pe.Fields(); len(f) > 0 && f[0].Location != "" {
+		return f[0].Location, f[0].Message
+	}
+	return pe.Code(), pe.Title()
+}
+
+// mostRefused is the field that refused the most entries (ties: the first
+// by name).
+func mostRefused(refused map[string]int) string {
+	best := ""
+	for f, n := range refused {
+		if best == "" || n > refused[best] || (n == refused[best] && f < best) {
+			best = f
+		}
+	}
+	return best
+}
+
+// clubSocial checks a club's profile links one by one against directory's
+// rule (02 §8.5): a link that fails is dropped (its field is returned)
+// instead of sinking the club; at most MaxSocialLinks, by network name.
+func clubSocial(in map[string]string) (map[string]string, []string) {
+	out := map[string]string{}
+	var dropped []string
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		link, err := directory.CleanSocialLink("social_links", k, in[k])
+		if err != nil || len(out) >= directory.MaxSocialLinks {
+			dropped = append(dropped, "social_links."+k)
+			continue
+		}
+		out[k] = link
+	}
+	return out, dropped
+}
+
 // importClub opens or matches one club and keeps its imported_clubs row
 // and its own site as an events source, in one transaction. A club the
 // lists named before is found by its key in imported_clubs (even after its
 // admin renamed it); a new name goes to directory (ClubImports: it matches
 // the university's clubs by name or opens an unclaimed one). Nothing of an
 // existing club's profile changes.
-func (s *service) importClub(ctx context.Context, src Source, c ClubCandidate) (bool, error) {
+func (s *service) importClub(ctx context.Context, src Source, c ClubCandidate) (bool, []string, error) {
 	name := clubDisplayName(c)
 	key := directory.ClubNameKey(name)
 	cat, review := clubCategory(c.SourceCategory, c.Name)
-	social := map[string]string{}
-	for k, v := range c.Social {
-		if len(social) < 10 {
-			social[k] = v
-		}
-	}
+	social, dropped := clubSocial(c.Social)
 	email, err := s.clubEmail(ctx, src.UniversityID, c.Email)
 	if err != nil {
-		return false, err
+		return false, dropped, err
 	}
 	created := false
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
@@ -574,7 +637,7 @@ func (s *service) importClub(ctx context.Context, src Source, c ClubCandidate) (
 		}
 		return s.clubSiteSource(ctx, src, orgID, name, c.Website)
 	})
-	return created, err
+	return created, dropped, err
 }
 
 // clubSiteSource adds a club's own site as an events source (a social

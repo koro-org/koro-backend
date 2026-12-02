@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -99,38 +98,4 @@ func pageURL(p Page) *url.URL {
 		return nil
 	}
 	return u
-}
-
-// socialHosts maps the profile hosts to the social_links key. A link to
-// one of them is a profile link only: never a source, never fetched.
-var socialHosts = map[string]string{
-	"instagram.com": "instagram", "twitter.com": "x", "x.com": "x", "facebook.com": "facebook",
-	"fb.com": "facebook", "youtube.com": "youtube", "youtu.be": "youtube", "linkedin.com": "linkedin",
-	"tiktok.com": "tiktok", "t.me": "telegram", "discord.gg": "discord", "discord.com": "discord",
-	"linktr.ee": "linktree", "wa.me": "whatsapp", "whatsapp.com": "whatsapp", "chat.whatsapp.com": "whatsapp",
-	"github.com": "github", "medium.com": "medium", "spotify.com": "spotify", "open.spotify.com": "spotify",
-}
-
-// socialKey returns the network of a profile URL and the URL forced to
-// https, or ok=false for another host, a login wall or a malformed URL.
-func socialKey(raw string) (key, link string, ok bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-		return "", "", false
-	}
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	host = strings.TrimPrefix(host, "m.")
-	key, ok = socialHosts[host]
-	if !ok || strings.Contains(strings.ToLower(u.Path), "login") || len(raw) > 300 {
-		return "", "", false
-	}
-	u.Scheme, u.Fragment = "https", ""
-	return key, u.String(), true
-}
-
-// isSocial reports whether a URL points at a social network or a link
-// aggregator (such a "website" is a profile link, not a source).
-func isSocial(raw string) bool {
-	_, _, ok := socialKey(raw)
-	return ok
 }

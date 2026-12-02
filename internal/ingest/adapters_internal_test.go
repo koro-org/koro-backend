@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,14 +85,29 @@ func TestAdapters_ClubListFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := clubNames(su.Clubs); !slices.Equal(got, []string{"Astronomi Kulübü (ASTROSU)", "Bilgisayar Kulübü (SU CSS)",
-		"Robotik Kulübü"}) {
+		"Robotik Kulübü", "Enerji Kulübü", "Aile Şirketleri Kulübü", "Dans Kulübü"}) {
 		t.Fatalf("sabanci names = %q", got)
 	}
-	if c := su.Clubs[0]; c.SourceCategory != "Fen ve Teknoloji" || c.Social["instagram"] == "" || c.Social["x"] == "" {
+	if c := su.Clubs[0]; c.SourceCategory != "Fen ve Teknoloji" {
 		t.Fatalf("sabanci astronomi = %+v", c)
 	}
-	if c := su.Clubs[1]; c.Social["instagram"] != "" || c.Social["youtube"] == "" {
-		t.Fatalf("a login-wall Instagram link must be dropped: %+v", c)
+	// BE-215 (B-01, B-17): X under "twitter" (directory's names are 2-30
+	// characters), the account behind a login wall kept, tracking queries
+	// dropped, an Instagram account as https://www.instagram.com/<account>/.
+	wantSocial := []map[string]string{
+		{"instagram": "https://www.instagram.com/astro.example/", "twitter": "https://twitter.com/AstroExample",
+			"youtube": "https://youtube.com/@astroexample", "facebook": "https://www.facebook.com/astroexample/"},
+		{"instagram": "https://www.instagram.com/cssexample/", "twitter": "https://twitter.com/CssExample",
+			"youtube": "https://www.youtube.com/@CSSExample"},
+		{},
+		{"instagram": "https://www.instagram.com/energy_club.example/", "twitter": "https://x.com/EnergyExample"},
+		{"instagram": "https://www.instagram.com/familyexample/"},
+		{"twitter": "https://twitter.com/DansExample", "facebook": "https://www.facebook.com/groups/dansexample/"},
+	}
+	for i, c := range su.Clubs {
+		if !maps.Equal(c.Social, wantSocial[i]) {
+			t.Errorf("sabanci %s social = %v, want %v", c.Name, c.Social, wantSocial[i])
+		}
 	}
 
 	metu, err := ad[AdapterClubListMETU].Parse(ctx, Source{}, fixture(t, "metu_clubs.html",

@@ -251,7 +251,8 @@ func (ituClubList) Parse(_ context.Context, _ Source, p Page) (Parsed, error) {
 }
 
 // siteOrSocial sorts a club link: a social profile goes to social (a copy
-// of the map), any other absolute http(s) URL is the club's site.
+// of the map), another link on a social network is dropped, any other
+// absolute http(s) URL is the club's site.
 func siteOrSocial(base *url.URL, href string, social map[string]string) (string, map[string]string) {
 	out := map[string]string{}
 	for k, v := range social {
@@ -264,6 +265,9 @@ func siteOrSocial(base *url.URL, href string, social map[string]string) (string,
 	if k, link, ok := socialKey(u); ok {
 		out[k] = link
 		return "", out
+	}
+	if isSocial(u) {
+		return "", out // a login wall or a post: not an account, not a site either
 	}
 	if base != nil && strings.EqualFold(pageHost(u), base.Hostname()) {
 		return "", out // a link back to the list's own site is not the club's

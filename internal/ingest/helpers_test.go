@@ -1,7 +1,9 @@
 package ingest_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -45,6 +47,25 @@ type env struct {
 	limiter *ratelimit.Mem
 	svc     ingest.Service
 	mod     ingest.Module
+	logs    *logBuffer // the ingest module's log (JSON lines)
+}
+
+// logBuffer is a log sink safe for concurrent writes.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // mailDomains is directory with extra e-mail domains: the fixtures' club
@@ -145,7 +166,7 @@ func newEnv(t *testing.T, cfg ingest.Config) *env {
 	log := obs.Discard()
 	e := &env{clk: clk, store: ingest.NewMemStore(clk.Now), fetch: ingest.NewMemFetcher(), ext: &scriptedExtractor{},
 		audit: &audittest.Recorder{}, orgsMem: orgs.NewMemStore(clk.Now), drafts: &fakeDrafts{}, sender: &fakeSender{},
-		files: newFakeFiles(), limiter: ratelimit.NewMem(clk)}
+		files: newFakeFiles(), limiter: ratelimit.NewMem(clk), logs: &logBuffer{}}
 	tx := db.NopTx{}
 	out := outbox.NewMem(clk)
 	idem := idempotency.New(idempotency.Deps{Tx: tx, Store: idempotency.NewMemStore(), Clock: clk, Log: log})
@@ -174,7 +195,7 @@ func newEnv(t *testing.T, cfg ingest.Config) *env {
 	cfg.FetchEnabled = true
 	mod, err := ingest.New(ingest.Deps{
 		Store: e.store, Tx: tx, Directory: e.domains, Orgs: e.orgs, Fetcher: e.fetch, Extractor: e.ext, Audit: e.audit,
-		Clock: clk, Log: log, Config: cfg, Idempotency: idem, Drafts: e.drafts, Sender: e.sender,
+		Clock: clk, Log: slog.New(slog.NewJSONHandler(e.logs, nil)), Config: cfg, Idempotency: idem, Drafts: e.drafts, Sender: e.sender,
 		Files: e.files, Limiter: e.limiter,
 	})
 	if err != nil {

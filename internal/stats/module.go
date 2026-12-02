@@ -60,6 +60,12 @@
 //     among figures published under the rules above, never a new number
 //     about fewer than 10 people; one that is malformed or not the org's
 //     own is 422 after the authorisation, like the range.
+//   - The public summary (getPublicSummary, BE-232; public.go): anyone,
+//     anonymous included, reads the counts of the public lists (upcoming
+//     Koro and collected events, clubs, universities), optionally of one
+//     university. Each count is what the owning module's public list
+//     shows an anonymous caller; the answer does not depend on the caller,
+//     so it is served with a shared Cache-Control.
 //   - Personal data: none in an answer, a log line or an audit record;
 //     the panels are counts. Nothing is audited (aggregate reads, 03 §6.5
 //     lists none of them).
@@ -92,6 +98,8 @@ type Service interface {
 	University(ctx context.Context, a authz.Actor, orgID uuid.UUID, q RangeQuery) (UniversityStats, error)
 	// Home is getOrgHomeSummary (stats.home.read; BE-234).
 	Home(ctx context.Context, a authz.Actor, orgID uuid.UUID) (HomeSummary, error)
+	// Public is getPublicSummary (stats.public_summary.read, P; BE-232).
+	Public(ctx context.Context, a authz.Actor, universityID *uuid.UUID) (PublicSummary, error)
 }
 
 // Deps are the dependencies of the stats module; all are required.
@@ -116,8 +124,12 @@ type Deps struct {
 	Suggestions  Suggestions
 	Payees       Payees
 	OrgOfferings OrgOfferings
-	Clock        clock.Clock
-	Log          *slog.Logger
+	// The public summary (BE-232).
+	PublicCatalog  PublicCatalog
+	KoroEvents     KoroEvents
+	ImportedEvents ImportedEvents
+	Clock          clock.Clock
+	Log            *slog.Logger
 }
 
 func (d Deps) validate() error {
@@ -133,6 +145,8 @@ func (d Deps) validate() error {
 		{"Students", d.Students != nil}, {"Universities", d.Universities != nil}, {"Offerings", d.Offerings != nil},
 		{"DataRequests", d.DataRequests != nil}, {"StudentDocs", d.StudentDocs != nil},
 		{"Suggestions", d.Suggestions != nil}, {"Payees", d.Payees != nil}, {"OrgOfferings", d.OrgOfferings != nil},
+		{"PublicCatalog", d.PublicCatalog != nil}, {"KoroEvents", d.KoroEvents != nil},
+		{"ImportedEvents", d.ImportedEvents != nil},
 		{"Clock", d.Clock != nil}, {"Log", d.Log != nil},
 	} {
 		if !c.ok {

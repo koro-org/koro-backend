@@ -149,4 +149,50 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (directory.Store, w
 			t.Fatalf("unknown university = %+v, %v", none, err)
 		}
 	})
+	t.Run("public catalog counts", func(t *testing.T) {
+		// BE-232: CountClubs and CountUniversities count what ListClubs and
+		// ListUniversities list for the same filter, over every page
+		// (sensitive clubs included, inactive universities left out).
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		uni := func(name string, active bool) directory.University {
+			t.Helper()
+			u, err := s.InsertUniversity(ctx, directory.University{ID: uuid.NewV7(), OrgID: w.org(t, orgs.KindUniversity, name),
+				YokCode: "Y-" + next(), Name: name, City: "Bursa", Type: directory.UniversityState, IsActive: active})
+			if err != nil {
+				t.Fatalf("InsertUniversity: %v", err)
+			}
+			return u
+		}
+		u, other, closed := uni("Sayım Üniversitesi", true), uni("Sayım Öteki", true), uni("Sayım Kapalı", false)
+		for i, uid := range []uuid.UUID{u.ID, u.ID, u.ID, other.ID} {
+			c := directory.Club{OrgID: w.org(t, orgs.KindClub, "Sayım Kulübü "+next()), UniversityID: uid,
+				Category: directory.CategoryCulture, JoinPolicy: directory.JoinApproval, ClaimStatus: directory.ClaimUnclaimed}
+			if i == 2 {
+				reason, by, now := directory.SensitiveReason("religion"), w.user(t), t0
+				c.IsSensitive, c.SensitiveReason, c.SensitivitySetBy, c.SensitivitySetAt = true, &reason, &by, &now
+			}
+			if _, err := s.InsertClub(ctx, c); err != nil {
+				t.Fatalf("InsertClub: %v", err)
+			}
+		}
+		f := directory.ClubFilter{UniversityID: &u.ID}
+		n, err := s.CountClubs(ctx, f)
+		rows, lerr := s.ListClubs(ctx, f, nil, 2) // a page shorter than the count
+		if err != nil || lerr != nil || n != 3 || len(rows) != 2 {
+			t.Fatalf("CountClubs = %d, %v; ListClubs = %d, %v", n, err, len(rows), lerr)
+		}
+		if n, err := s.CountClubs(ctx, directory.ClubFilter{UniversityID: &closed.ID}); err != nil || n != 0 {
+			t.Fatalf("CountClubs(no clubs) = %d, %v", n, err)
+		}
+		for _, tc := range []struct {
+			u    directory.University
+			want int
+		}{{u, 1}, {other, 1}, {closed, 0}} {
+			if n, err := s.CountUniversities(ctx, directory.UniversityFilter{OrgID: &tc.u.OrgID}); err != nil || n != tc.want {
+				t.Fatalf("CountUniversities(%s) = %d, %v, want %d", tc.u.Name, n, err, tc.want)
+			}
+		}
+	})
 }

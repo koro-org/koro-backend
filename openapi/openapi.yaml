@@ -13510,6 +13510,36 @@ components:
         - as_of
         - current
       type: object
+    PublicSummary:
+      additionalProperties: false
+      properties:
+        clubs:
+          description: Clubs of the catalog (what listClubs shows)
+          format: int64
+          type: integer
+        imported_events:
+          description: Events collected from official pages that have not ended (what listImportedEvents shows)
+          format: int64
+          type: integer
+        koro_events:
+          description: Public Koro events that have not ended (what listEvents shows without a date range)
+          format: int64
+          type: integer
+        universities:
+          description: Active universities (what listUniversities shows); 1 with university_id
+          format: int64
+          type: integer
+        upcoming_events:
+          description: koro_events + imported_events
+          format: int64
+          type: integer
+      required:
+        - upcoming_events
+        - koro_events
+        - imported_events
+        - clubs
+        - universities
+      type: object
     PublishFormInputBody:
       additionalProperties: false
       properties:
@@ -42559,6 +42589,44 @@ paths:
       x-koro-action: feed.post.stats
       x-koro-rate-limit: read_default
       x-koro-surface: resource
+  /api/v1/public/summary:
+    get:
+      description: "Upcoming events (Koro events and events collected from official pages that have not ended), clubs and active universities: the sizes of listEvents, listImportedEvents, listClubs and listUniversities as an anonymous caller sees them. university_id narrows every count to that university (its own org and its clubs for the Koro events); an unknown or inactive university is 404. No account needed; the answer is the same for everyone and may be cached for 300 seconds."
+      operationId: getPublicSummary
+      parameters:
+        - description: Only this university (its clubs and its collected events)
+          explode: false
+          in: query
+          name: university_id
+          schema:
+            description: Only this university (its clubs and its collected events)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicSummary"
+          description: OK
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Get the public counts of the home page
+      tags:
+        - stats
+      x-koro-action: stats.public_summary.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: public
   /api/v1/refund-requests/{refund_request_id}:
     get:
       description: "The buying company's members, the seller's staff (the seller's view: no IBAN, no buyer user) and support, finance and platform admins; anyone else 404. refund_status is the status of the refund an accepted request opened."

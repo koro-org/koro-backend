@@ -252,20 +252,9 @@ func (s *MemStore) ListEvents(_ context.Context, f ListFilter, after *After, lim
 	defer s.mu.Unlock()
 	var out []Event
 	for _, e := range s.events {
-		switch {
-		case e.Status != StatusPublished && e.Status != StatusCompleted, !s.visibleTo(f.Viewer, e):
-			continue
-		case f.OrgIDs != nil && !slices.Contains(f.OrgIDs, e.OrgID),
-			f.Category != "" && e.Category != f.Category,
-			f.Format != "" && e.Format != f.Format,
-			f.City != "" && (e.City == nil || memNorm(*e.City) != memNorm(f.City)),
-			f.StartsFrom != nil && e.StartsAt.Before(*f.StartsFrom),
-			f.StartsTo != nil && !e.StartsAt.Before(*f.StartsTo),
-			f.EndsAfter != nil && !e.EndsAt.After(*f.EndsAfter),
-			f.Q != "" && !memMatch(e, f.Q):
-			continue
+		if s.listMatch(f, e) {
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
 	if f.Sort == SortPublishedNew {
 		key := func(e Event) time.Time { return *e.PublishedAt }
@@ -282,6 +271,37 @@ func (s *MemStore) ListEvents(_ context.Context, f ListFilter, after *After, lim
 		out = afterStart(out, after)
 	}
 	return limitOf(out, limit), nil
+}
+
+// CountEvents implements Store (BE-232).
+func (s *MemStore) CountEvents(_ context.Context, f ListFilter) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, e := range s.events {
+		if s.listMatch(f, e) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// listMatch is the filter of ListEvents and CountEvents (f.Sort aside);
+// s.mu is held.
+func (s *MemStore) listMatch(f ListFilter, e Event) bool {
+	switch {
+	case e.Status != StatusPublished && e.Status != StatusCompleted, !s.visibleTo(f.Viewer, e),
+		f.OrgIDs != nil && !slices.Contains(f.OrgIDs, e.OrgID),
+		f.Category != "" && e.Category != f.Category,
+		f.Format != "" && e.Format != f.Format,
+		f.City != "" && (e.City == nil || memNorm(*e.City) != memNorm(f.City)),
+		f.StartsFrom != nil && e.StartsAt.Before(*f.StartsFrom),
+		f.StartsTo != nil && !e.StartsAt.Before(*f.StartsTo),
+		f.EndsAfter != nil && !e.EndsAt.After(*f.EndsAfter),
+		f.Q != "" && !memMatch(e, f.Q):
+		return false
+	}
+	return true
 }
 
 // ListOrgEvents implements Store.

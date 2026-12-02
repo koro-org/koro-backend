@@ -200,13 +200,50 @@ func (s gormStore) DeleteDraft(ctx context.Context, orgID, id uuid.UUID) error {
 // cross-org: the public event list spans every organiser; the viewer's
 // visibility (03 §3.6) is applied in the query.
 func (s gormStore) ListEvents(ctx context.Context, f ListFilter, after *After, limit int) ([]Event, error) {
+	if f.OrgIDs != nil && len(f.OrgIDs) == 0 {
+		return []Event{}, nil
+	}
+	q := listWhere(db.Conn(ctx, s.orm).Model(&Event{}).Select(eventCols), f)
+	if f.Sort == SortPublishedNew {
+		if after != nil {
+			q = q.Where("(published_at, id) < ( ?, ?)", after.At, after.ID)
+		}
+		q = q.Order("published_at DESC, id DESC")
+	} else {
+		if after != nil {
+			q = q.Where("(starts_at, id) > ( ?, ?)", after.At, after.ID)
+		}
+		q = q.Order("starts_at, id")
+	}
+	var out []Event
+	if err := q.Limit(limit).Find(&out).Error; err != nil {
+		return nil, wrap("list events", err)
+	}
+	return out, nil
+}
+
+// CountEvents implements Store (BE-232).
+//
+// cross-org: the public event list's count spans every organiser; the
+// viewer's visibility (03 §3.6) is applied in the query.
+func (s gormStore) CountEvents(ctx context.Context, f ListFilter) (int, error) {
+	if f.OrgIDs != nil && len(f.OrgIDs) == 0 {
+		return 0, nil
+	}
+	var n int64
+	if err := listWhere(db.Conn(ctx, s.orm).Model(&Event{}), f).Count(&n).Error; err != nil {
+		return 0, wrap("count events", err)
+	}
+	return int(n), nil
+}
+
+// listWhere is the filter of ListEvents and CountEvents (f.Sort aside);
+// the caller handles an empty, non-nil f.OrgIDs (nothing matches).
+func listWhere(q *gorm.DB, f ListFilter) *gorm.DB {
 	// A completed event is a published one that has ended (T-264).
-	q := db.Conn(ctx, s.orm).Model(&Event{}).Select(eventCols).Where("status IN ?", []string{string(StatusPublished), string(StatusCompleted)})
+	q = q.Where("status IN ?", []string{string(StatusPublished), string(StatusCompleted)})
 	q = visibleTo(q, f.Viewer)
 	if f.OrgIDs != nil {
-		if len(f.OrgIDs) == 0 {
-			return []Event{}, nil
-		}
 		q = q.Where("org_id IN ?", f.OrgIDs)
 	}
 	if f.Category != "" {
@@ -235,22 +272,7 @@ func (s gormStore) ListEvents(ctx context.Context, f ListFilter, after *After, l
 			OR public.koro_norm(title) OPERATOR(public.%>) public.koro_norm( ?))`,
 			f.Q, textx.EscapeLike(f.Q), f.Q)
 	}
-	if f.Sort == SortPublishedNew {
-		if after != nil {
-			q = q.Where("(published_at, id) < ( ?, ?)", after.At, after.ID)
-		}
-		q = q.Order("published_at DESC, id DESC")
-	} else {
-		if after != nil {
-			q = q.Where("(starts_at, id) > ( ?, ?)", after.At, after.ID)
-		}
-		q = q.Order("starts_at, id")
-	}
-	var out []Event
-	if err := q.Limit(limit).Find(&out).Error; err != nil {
-		return nil, wrap("list events", err)
-	}
-	return out, nil
+	return q
 }
 
 // visibleTo narrows q (over events) to what v may see (03 §3.6): public

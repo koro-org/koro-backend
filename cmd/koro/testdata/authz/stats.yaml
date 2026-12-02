@@ -1,4 +1,4 @@
-# Authz matrix of the stats module (03 §5.23, 04 §2.23; BE-163, BE-196, BE-234). 6 read operations × 18 personas + variants.
+# Authz matrix of the stats module (03 §5.23, 04 §2.23; BE-163, BE-196, BE-234, BE-232). 7 read operations × 18 personas + variants.
 # getAdminStats is the admin surface: platform_admin 200, everyone else 403 (03 §7.2-3), anonymous 401.
 # getAdminQueues is the admin surface for every platform role (k37): 200 for each (a counter the role may not work
 # is null, not an error: wire_stats_test / stats unit tests), 403 without a platform role, anonymous 401.
@@ -9,7 +9,8 @@
 # whoever may read the panels there (platform_admin), 403 for its members. An unknown org is 404 for everyone
 # (the org is read first). getOrgHomeSummary (BE-234, k38) is any panel role's on its org whatever the kind, with the
 # club panel's sensitivity rule; each of its parts is gated again by the owning module's list action and left out when
-# refused (stats unit tests, wire_stats_test), never an error. No fixture: the panels read the orgs, directory and module rows the other modules seed.
+# refused (stats unit tests, wire_stats_test), never an error. getPublicSummary (BE-232) is public: every persona
+# 200, an unknown university 404. No fixture: the panels read the orgs, directory and module rows the other modules seed.
 version: 1
 groups:
   # signed-in users who are neither members of company_a nor platform staff (company_a's surface: 404).
@@ -142,3 +143,18 @@ operations:
       - name: unknown_org
         path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000e4" }
         expect: { anonymous: 401, "@signed_in": 404 }
+
+  getPublicSummary:
+    method: GET
+    path: /api/v1/public/summary
+    action: stats.public_summary.read
+    public: true
+    note: BE-232; the home page's counts, the same for everyone (cacheable)
+    expect: { "@all": 200 }
+    variants:
+      - name: of_a_university
+        query: { university_id: "{{fixture:uni_a_university}}" }
+        expect: { "@all": 200 }
+      - name: unknown_university
+        query: { university_id: "00000000-0000-7000-8000-0000000000e5" }
+        expect: { "@all": 404 }

@@ -222,7 +222,17 @@ func (s gormStore) UpdateUniversity(ctx context.Context, u University) (Universi
 //
 // cross-org: the public university catalog.
 func (s gormStore) ListUniversities(ctx context.Context, f UniversityFilter, after *After, limit int) ([]University, error) {
-	q := activeState(db.Conn(ctx, s.orm).Model(&University{}).Select(uniCols), f.State)
+	q := universitiesWhere(db.Conn(ctx, s.orm).Model(&University{}).Select(uniCols), f)
+	var out []University
+	if err := keyset(q, f.Sort, "name", "id", after).Limit(limit).Find(&out).Error; err != nil {
+		return nil, wrap("list universities", err)
+	}
+	return out, nil
+}
+
+// universitiesWhere is the filter of ListUniversities and CountUniversities.
+func universitiesWhere(q *gorm.DB, f UniversityFilter) *gorm.DB {
+	q = activeState(q, f.State)
 	if f.City != "" {
 		q = q.Where("public.koro_norm(city) = public.koro_norm( ?)", f.City)
 	}
@@ -237,11 +247,7 @@ func (s gormStore) ListUniversities(ctx context.Context, f UniversityFilter, aft
 			OR public.koro_norm(coalesce(short_name, '')) LIKE '%' || public.koro_norm( ?) || '%')`,
 			f.Q, textx.EscapeLike(f.Q), f.Q, textx.EscapeLike(f.Q))
 	}
-	var out []University
-	if err := keyset(q, f.Sort, "name", "id", after).Limit(limit).Find(&out).Error; err != nil {
-		return nil, wrap("list universities", err)
-	}
-	return out, nil
+	return q
 }
 
 // ---- e-mail domains
@@ -536,9 +542,21 @@ type clubRow struct {
 //
 // cross-org: the public club catalog spans every club org.
 func (s gormStore) ListClubs(ctx context.Context, f ClubFilter, after *After, limit int) ([]ClubRow, error) {
-	q := db.Conn(ctx, s.orm).Table("clubs c").Select(clubColsC+", o.name, o.slug, o.status AS org_status").
-		Joins("JOIN organizations o ON o.id = c.org_id").
-		Where("o.status IN ?", []string{"active", "suspended"})
+	q := clubsWhere(db.Conn(ctx, s.orm).Table("clubs c").Select(clubColsC+", o.name, o.slug, o.status AS org_status"), f)
+	var rows []clubRow
+	if err := keyset(q, f.Sort, "o.name", "c.org_id", after).Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, wrap("list clubs", err)
+	}
+	out := make([]ClubRow, len(rows))
+	for i, r := range rows {
+		out[i] = ClubRow(r)
+	}
+	return out, nil
+}
+
+// clubsWhere is the filter of ListClubs and CountClubs over "clubs c".
+func clubsWhere(q *gorm.DB, f ClubFilter) *gorm.DB {
+	q = q.Joins("JOIN organizations o ON o.id = c.org_id").Where("o.status IN ?", []string{"active", "suspended"})
 	if f.UniversityID != nil {
 		q = q.Where("c.university_id = ?", *f.UniversityID)
 	}
@@ -559,15 +577,7 @@ func (s gormStore) ListClubs(ctx context.Context, f ClubFilter, after *After, li
 		q = q.Where(`(o.search_vector @@ plainto_tsquery('public.koro_tr', ?) OR `+nameMatch("o.name")+`)`,
 			f.Q, textx.EscapeLike(f.Q), f.Q)
 	}
-	var rows []clubRow
-	if err := keyset(q, f.Sort, "o.name", "c.org_id", after).Limit(limit).Scan(&rows).Error; err != nil {
-		return nil, wrap("list clubs", err)
-	}
-	out := make([]ClubRow, len(rows))
-	for i, r := range rows {
-		out[i] = ClubRow(r)
-	}
-	return out, nil
+	return q
 }
 
 // SensitiveAmong implements Store.

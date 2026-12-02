@@ -25,6 +25,10 @@ type Statistics interface {
 	// of a sensitive category (their participation is special category
 	// data, KVKK md. 6), and the places kept by those that started by now.
 	OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) (map[uuid.UUID]EventTotals, error)
+	// PublicUpcoming counts what an anonymous listEvents shows without a
+	// date range: published public events that have not ended, of orgIDs
+	// when it is non-nil (an empty, non-nil slice counts nothing; BE-232).
+	PublicUpcoming(ctx context.Context, orgIDs []uuid.UUID) (int, error)
 }
 
 // EventTotals are one org's events of a range (OrgEventTotals).
@@ -112,4 +116,15 @@ func (s *service) OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, 
 		return nil, fmt.Errorf("events: org event totals: %w", err)
 	}
 	return out, nil
+}
+
+// PublicUpcoming implements Statistics: ListEvents' filter for an
+// anonymous viewer (Viewer{}) and its default range (not ended by now).
+func (s *service) PublicUpcoming(ctx context.Context, orgIDs []uuid.UUID) (int, error) {
+	now := s.now()
+	n, err := s.d.Store.CountEvents(ctx, ListFilter{OrgIDs: orgIDs, EndsAfter: &now})
+	if err != nil {
+		return 0, fmt.Errorf("events: public upcoming: %w", err)
+	}
+	return n, nil
 }

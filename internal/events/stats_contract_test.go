@@ -164,4 +164,49 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 			t.Fatalf("totals = %+v", totals)
 		}
 	})
+
+	t.Run("count events", func(t *testing.T) {
+		// BE-232: CountEvents counts what ListEvents lists for the same
+		// filter over every page: the viewer's visibility, the organisers,
+		// the end bound; an empty, non-nil OrgIDs counts nothing.
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		org, other, by := w.org(t), w.org(t), w.user(t)
+		insert := func(e events.Event) {
+			t.Helper()
+			if _, ok, err := s.InsertEvent(ctx, e); err != nil || !ok {
+				t.Fatalf("InsertEvent: %v %v", ok, err)
+			}
+		}
+		soon := time.Date(2026, 10, 25, 15, 0, 0, 0, time.UTC)
+		insert(row(org, by, "Yakında", soon))
+		insert(row(org, by, "Yakında 2", soon.Add(24*time.Hour)))
+		insert(row(org, by, "Geçti", time.Date(2026, 10, 5, 15, 0, 0, 0, time.UTC)))
+		members := row(org, by, "Üyelere", soon)
+		members.Visibility = events.VisibilityMembers
+		insert(members)
+		draft := row(org, by, "Taslak", soon)
+		draft.Status, draft.PublishedAt = events.StatusDraft, nil
+		insert(draft)
+		insert(row(other, by, "Öteki", soon))
+
+		for _, tc := range []struct {
+			name string
+			f    events.ListFilter
+			want int
+		}{
+			{"anonymous upcoming", events.ListFilter{OrgIDs: []uuid.UUID{org}, EndsAfter: &now}, 2},
+			{"anonymous any time", events.ListFilter{OrgIDs: []uuid.UUID{org}}, 3},
+			{"member", events.ListFilter{Viewer: events.Viewer{MemberOrgs: []uuid.UUID{org}}, OrgIDs: []uuid.UUID{org}, EndsAfter: &now}, 3},
+			{"two orgs", events.ListFilter{OrgIDs: []uuid.UUID{org, other}, EndsAfter: &now}, 3},
+			{"no org", events.ListFilter{OrgIDs: []uuid.UUID{}}, 0},
+		} {
+			n, err := s.CountEvents(ctx, tc.f)
+			rows, lerr := s.ListEvents(ctx, tc.f, nil, 100)
+			if err != nil || lerr != nil || n != tc.want || len(rows) != n {
+				t.Fatalf("%s: CountEvents = %d, %v; ListEvents = %d, %v; want %d", tc.name, n, err, len(rows), lerr, tc.want)
+			}
+		}
+	})
 }

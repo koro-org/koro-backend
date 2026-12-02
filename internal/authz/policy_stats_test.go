@@ -48,6 +48,8 @@ func TestStatsPolicy_Matrix(t *testing.T) {
 	}{
 		{"platform", authz.StatsPlatformRead, authz.Resource{Type: authz.TypeAdminSurface}, forbidden,
 			map[string]error{"platform_admin": nil}},
+		// BE-232: the public summary to everyone, anonymous included.
+		{"public_summary", authz.StatsPublicSummaryRead, authz.Resource{Type: authz.TypeStatsPublic}, nil, nil},
 		// k37 (BE-196): the queue sizes to every platform role, 403 for everyone else.
 		{"queues", authz.StatsQueuesRead, authz.Resource{Type: authz.TypeAdminSurface}, forbidden,
 			map[string]error{"moderator": nil, "support": nil, "dpo": nil, "platform_admin": nil,

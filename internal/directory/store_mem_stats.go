@@ -3,6 +3,7 @@ package directory
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"uuid"
 )
@@ -45,4 +46,16 @@ func (s *MemStore) DepartmentsOf(_ context.Context, universityID uuid.UUID) ([]D
 	}
 	slices.SortFunc(out, func(a, b Department) int { return a.ID.Compare(b.ID) })
 	return out, nil
+}
+
+// CountUniversities implements StatsStore: ListUniversities over every page.
+func (s *MemStore) CountUniversities(ctx context.Context, f UniversityFilter) (int, error) {
+	rows, err := s.ListUniversities(ctx, f, nil, math.MaxInt)
+	return len(rows), err
+}
+
+// CountClubs implements StatsStore: ListClubs over every page.
+func (s *MemStore) CountClubs(ctx context.Context, f ClubFilter) (int, error) {
+	rows, err := s.ListClubs(ctx, f, nil, math.MaxInt)
+	return len(rows), err
 }

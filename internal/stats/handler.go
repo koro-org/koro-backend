@@ -82,6 +82,40 @@ func Register(api huma.API, svc Service) {
 			"reads it (club_admin; recruiter, company_admin; university_rep, career_staff) and platform_admin; " +
 			"another kind of org is not found.",
 	}, op.Meta{Action: string(authz.StatsHomeRead), Surface: op.SurfaceOrg}, h.home)
+
+	op.Register(api, "stats", huma.Operation{
+		OperationID: "getPublicSummary", Method: http.MethodGet, Path: "/public/summary",
+		Summary: "Get the public counts of the home page",
+		Description: "Upcoming events (Koro events and events collected from official pages that have not ended), " +
+			"clubs and active universities: the sizes of listEvents, listImportedEvents, listClubs and " +
+			"listUniversities as an anonymous caller sees them. university_id narrows every count to that university " +
+			"(its own org and its clubs for the Koro events); an unknown or inactive university is 404. No account " +
+			"needed; the answer is the same for everyone and may be cached for " + publicMaxAge + " seconds.",
+	}, op.Meta{Action: string(authz.StatsPublicSummaryRead), Surface: op.SurfacePublic}, h.public)
+}
+
+// publicMaxAge is the shared cache lifetime of getPublicSummary in seconds.
+const publicMaxAge = "300"
+
+type publicInput struct {
+	UniversityID string `query:"university_id" format:"uuid" doc:"Only this university (its clubs and its collected events)"`
+}
+
+type publicOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         PublicSummary
+}
+
+func (h handler) public(ctx context.Context, in *publicInput) (*publicOutput, error) {
+	uni, err := httpx.OptID("query.university_id", in.UniversityID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := h.svc.Public(ctx, authz.ActorOrAnonymous(ctx), uni)
+	if err != nil {
+		return nil, err
+	}
+	return &publicOutput{CacheControl: "public, max-age=" + publicMaxAge, Body: st}, nil
 }
 
 type handler struct {

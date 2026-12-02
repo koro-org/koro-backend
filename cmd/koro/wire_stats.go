@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"uuid"
 
@@ -30,7 +31,9 @@ import (
 // BE-234) also reads the modules' own gated reads: parties' payees,
 // catalog's org offerings and ingest's club suggestions; ingest is built
 // after stats in the same layer, so its read is adapted to plain types and
-// resolved at call time (statsSuggestions).
+// resolved at call time (statsSuggestions). The public summary (BE-232)
+// reads directory's and events' public counts and ingest's, resolved at
+// call time the same way (statsImportedEvents).
 // A module that does not offer its read stops the build.
 type statsWiring struct {
 	svc stats.Service // set by build
@@ -64,6 +67,9 @@ func (w *statsWiring) build(c *container) error {
 	port("parties payees", c.parties.svc, func(v any) (ok bool) { d.Payees, ok = v.(stats.Payees); return })
 	port("catalog org offerings", c.catalog.svc, func(v any) (ok bool) { d.OrgOfferings, ok = v.(stats.OrgOfferings); return })
 	d.Suggestions = statsSuggestions{c: c}
+	port("directory public catalog", c.directory.svc, func(v any) (ok bool) { d.PublicCatalog, ok = v.(stats.PublicCatalog); return })
+	port("events public upcoming", c.events.svc, func(v any) (ok bool) { d.KoroEvents, ok = v.(stats.KoroEvents); return })
+	d.ImportedEvents = statsImportedEvents{c: c}
 	if len(missing) > 0 {
 		return fmt.Errorf("stats: %v not built or without the read stats needs", missing)
 	}
@@ -75,12 +81,29 @@ func (w *statsWiring) build(c *container) error {
 	return nil
 }
 
+// statsImportedEvents is stats' ImportedEvents port over ingest's service,
+// read at call time like statsSuggestions (BE-232). Unlike a home page
+// item, a public count is never left out: without ingest it fails.
+type statsImportedEvents struct{ c *container }
+
+// errStatsNoIngestCount: ingest is not built or does not offer
+// CountUpcomingEvents (the public summary fails instead of reading 0).
+var errStatsNoIngestCount = errors.New("stats: ingest not built or without CountUpcomingEvents")
+
+func (s statsImportedEvents) CountUpcomingEvents(ctx context.Context, universityID *uuid.UUID) (int, error) {
+	r, ok := s.c.ingest.svc.(stats.ImportedEvents)
+	if !ok {
+		return 0, errStatsNoIngestCount
+	}
+	return r.CountUpcomingEvents(ctx, universityID)
+}
+
 // tasks: none (stats owns no table, event or job).
 func (w *statsWiring) tasks(c *container) {}
 
 // routes: getAdminStats, getAdminQueues (BE-196), getClubStats,
 // getCompanyStats, getUniversityStats (04 §2.23), getOrgHomeSummary
-// (BE-234); w.svc is nil under
+// (BE-234), getPublicSummary (BE-232); w.svc is nil under
 // `koro openapi`, which Register tolerates.
 func (w *statsWiring) routes(c *container, api huma.API) { stats.Register(api, w.svc) }
 

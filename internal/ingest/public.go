@@ -76,9 +76,16 @@ func (s *service) ListImportedEvents(ctx context.Context, a authz.Actor, q Event
 	if err := authz.Can(ctx, a, authz.IngestImportedEventList, catalog); err != nil {
 		return EventPage{}, err
 	}
-	return s.listEvents(ctx, EventFilter{
-		Statuses: []Status{StatusImported}, UniversityID: q.UniversityID, ClubOrgID: q.ClubOrgID, From: q.From, To: q.To,
-	}, q, true)
+	f := publicEvents(q.UniversityID)
+	f.ClubOrgID, f.From, f.To = q.ClubOrgID, q.From, q.To
+	return s.listEvents(ctx, f, q, true)
+}
+
+// publicEvents is the filter of what the public surface shows
+// (listImportedEvents and CountUpcomingEvents, BE-232): the statuses
+// anyone may see, of universityID when it is non-nil.
+func publicEvents(universityID *uuid.UUID) EventFilter {
+	return EventFilter{Statuses: []Status{StatusImported}, UniversityID: universityID}
 }
 
 // listEvents reads one page of f (upcoming only when upcoming).

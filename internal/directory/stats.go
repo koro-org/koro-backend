@@ -25,6 +25,18 @@ type Statistics interface {
 	// faculty breakdown and the faculty and department filters of the
 	// university panel). An unknown university has none.
 	UniversityStructure(ctx context.Context, universityID uuid.UUID) (UniversityStructure, error)
+	// PublicCatalogCounts counts what anonymous listUniversities and
+	// listClubs show (BE-232: the public summary): the active universities
+	// and the clubs whose org is active or suspended; with universityID,
+	// that university (1) and its clubs, ErrNotFound when it is unknown or
+	// inactive (getUniversity's 404).
+	PublicCatalogCounts(ctx context.Context, universityID *uuid.UUID) (PublicCatalog, error)
+}
+
+// PublicCatalog are the public catalog's sizes (PublicCatalogCounts).
+type PublicCatalog struct {
+	Universities int
+	Clubs        int
 }
 
 // DepartmentBrief is one department of a university and its faculty (nil:
@@ -71,6 +83,12 @@ type StatsStore interface {
 	// DepartmentsOf returns every department of a university, active or
 	// not, by ID.
 	DepartmentsOf(ctx context.Context, universityID uuid.UUID) ([]Department, error)
+	// CountUniversities counts what ListUniversities would return for f
+	// over every page (BE-232).
+	CountUniversities(ctx context.Context, f UniversityFilter) (int, error)
+	// CountClubs counts what ListClubs would return for f over every page
+	// (BE-232).
+	CountClubs(ctx context.Context, f ClubFilter) (int, error)
 }
 
 var _ Statistics = (*service)(nil)
@@ -129,5 +147,32 @@ func (s *service) UniversityStructure(ctx context.Context, universityID uuid.UUI
 	}
 	slices.SortFunc(out.Faculties, uuid.UUID.Compare)
 	out.Faculties = slices.Compact(out.Faculties)
+	return out, nil
+}
+
+// PublicCatalogCounts implements Statistics.
+func (s *service) PublicCatalogCounts(ctx context.Context, universityID *uuid.UUID) (PublicCatalog, error) {
+	var out PublicCatalog
+	if universityID != nil {
+		u, err := s.d.Store.GetUniversity(ctx, *universityID)
+		if err != nil {
+			return PublicCatalog{}, err
+		}
+		if !u.IsActive {
+			return PublicCatalog{}, ErrNotFound
+		}
+		out.Universities = 1
+	} else {
+		n, err := s.d.Store.CountUniversities(ctx, UniversityFilter{})
+		if err != nil {
+			return PublicCatalog{}, fmt.Errorf("directory: count universities: %w", err)
+		}
+		out.Universities = n
+	}
+	n, err := s.d.Store.CountClubs(ctx, ClubFilter{UniversityID: universityID})
+	if err != nil {
+		return PublicCatalog{}, fmt.Errorf("directory: count clubs: %w", err)
+	}
+	out.Clubs = n
 	return out, nil
 }

@@ -33,6 +33,7 @@ var now = time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
 
 // fake answers every port from its fields and records what it was asked.
 type fake struct {
+	pub        publicData // the public summary's ports (public_test.go; BE-232)
 	orgs       map[uuid.UUID]orgs.OrgSummary
 	clubs      map[uuid.UUID]directory.Club
 	users      identity.UserStats
@@ -240,7 +241,8 @@ func world(t *testing.T) (*fake, stats.Service) {
 	}
 	mod, err := stats.New(stats.Deps{Orgs: f, Clubs: f, Users: f, OrgCounts: f, Content: f, Events: f, Sales: f, Purchases: f,
 		EventInfo: eventDir{f}, Outreach: f, Contacts: f, Packages: f, Students: f, Universities: f, Offerings: f,
-		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f, Clock: clock.NewFake(now), Log: obs.Discard()})
+		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f,
+		PublicCatalog: f, KoroEvents: f, ImportedEvents: f, Clock: clock.NewFake(now), Log: obs.Discard()})
 	if err != nil {
 		t.Fatal(err)
 	}

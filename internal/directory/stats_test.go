@@ -57,3 +57,41 @@ func TestUniversityStructure_FacultiesAndDepartments(t *testing.T) {
 		t.Fatalf("unknown university = %+v, %v", none, err)
 	}
 }
+
+// TestPublicCatalogCounts_WhatTheListsShow (BE-232): the public summary
+// counts the active universities and the clubs listClubs shows (a
+// sensitive club included); with a university, that university and its
+// clubs; an unknown or inactive university is 404 (getUniversity's).
+func TestPublicCatalogCounts_WhatTheListsShow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	u, other := e.university(t, "ORNEK-931", "Sayı Üniversitesi", "Bursa"), e.university(t, "ORNEK-932", "Öteki Sayı", "İzmir")
+	e.club(t, u, "Kitap Kulübü", directory.CategoryCulture)
+	e.club(t, u, "İnanç Kulübü", directory.CategoryReligious)
+	e.club(t, other, "Satranç Kulübü", directory.CategoryHobby)
+	stats := e.svc.(directory.Statistics)
+
+	all, err := stats.PublicCatalogCounts(ctx, nil)
+	if err != nil || all != (directory.PublicCatalog{Universities: 2, Clubs: 3}) {
+		t.Fatalf("all = %+v, %v", all, err)
+	}
+	one, err := stats.PublicCatalogCounts(ctx, &u.ID)
+	if err != nil || one != (directory.PublicCatalog{Universities: 1, Clubs: 2}) {
+		t.Fatalf("of a university = %+v, %v", one, err)
+	}
+	unknown := uuid.NewV7()
+	if _, err := stats.PublicCatalogCounts(ctx, &unknown); !isStatus(err, 404) {
+		t.Fatalf("unknown university: %v", err)
+	}
+	other.IsActive = false
+	if _, err := e.mem.UpdateUniversity(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stats.PublicCatalogCounts(ctx, &other.ID); !isStatus(err, 404) {
+		t.Fatalf("inactive university: %v", err)
+	}
+	if all, err := stats.PublicCatalogCounts(ctx, nil); err != nil || all.Universities != 1 {
+		t.Fatalf("after closing one = %+v, %v", all, err)
+	}
+}

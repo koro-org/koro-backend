@@ -1,5 +1,10 @@
 package authz
 
+// TypeStatsPublic is the public summary (BE-232:
+// stats.public_summary.read): no org, no Attrs. Declared by the stats
+// policy.
+const TypeStatsPublic = "stats_public"
+
 // statsPolicy is the policy of the stats module (03 §5.23; BE-163): the
 // read-only panel summaries of SR §8. Only tickets of the stats module
 // edit this file (BE-001 R5).
@@ -11,6 +16,7 @@ package authz
 //	stats.queues.read      every platform role (admin surface; BE-196)
 //	stats.home.read        S: the panel roles of the three panels above on the org; platform_admin
 //	                       (not on a sensitive club) (BE-234, k38)
+//	stats.public_summary.read  P (everyone, anonymous included; BE-232)
 //
 // Resources (03 §3.5): the org panels pass the TypeOrg resource of the
 // path's org (org_kind, org_status) and, for the club panel, Attrs
@@ -34,8 +40,11 @@ package authz
 // career_staff).
 func statsPolicy() Policy {
 	return Policy{
+		Types: map[string][]string{TypeStatsPublic: nil},
 		Visible: func(a Actor, act Action, r Resource) bool {
 			switch act {
+			case StatsPublicSummaryRead:
+				return r.Type == TypeStatsPublic
 			case StatsPlatformRead, StatsQueuesRead:
 				return r.Type == TypeAdminSurface && AdminSurfaceVisible(a)
 			case StatsClubRead, StatsHomeRead:
@@ -56,6 +65,8 @@ func statsPolicy() Policy {
 			switch act {
 			case StatsPlatformRead:
 				return []Grant{pad}
+			case StatsPublicSummaryRead:
+				return []Grant{{Role: RolePublic}}
 			case StatsQueuesRead: // k37: every platform role; the counters are gated again
 				return []Grant{{Role: RoleModerator}, {Role: RoleSupport}, {Role: RoleDPO}, pad,
 					{Role: RoleFinanceAdmin}, {Role: RoleTalentAuditor}}

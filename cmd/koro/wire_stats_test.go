@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -165,5 +168,61 @@ func TestWire_StatsHomeReadsTheModulesGatedReads(t *testing.T) {
 	c.ingest.svc = nil
 	if got, want := keys(), "membership_requests orders_to_deliver payout_account_missing"; got != want {
 		t.Fatalf("without ingest: todos %q, want %q", got, want)
+	}
+}
+
+// TestWire_StatsPublicSummary (BE-232): getPublicSummary is on the public
+// surface, answers an anonymous caller over the real modules (ingest's
+// count bound late: ingest is built after stats) with a shared
+// Cache-Control, 422 for a malformed university_id and 404 for an unknown
+// one; without ingest's service the count fails instead of reading 0.
+func TestWire_StatsPublicSummary(t *testing.T) {
+	t.Parallel()
+	c := newTestContainer(t)
+	if err := c.build(); err != nil {
+		t.Fatal(err)
+	}
+	app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: c.actors})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.registerRoutes(app.V1)
+	p := app.API.OpenAPI().Paths["/api/v1/public/summary"]
+	if p == nil || p.Get == nil || p.Get.OperationID != "getPublicSummary" ||
+		fmt.Sprint(p.Get.Extensions["x-koro-surface"]) != "public" {
+		t.Fatal("getPublicSummary is not registered on the public surface")
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		return rec
+	}
+	rec := get("/api/v1/public/summary")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /public/summary = %d %s", rec.Code, rec.Body)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=300" {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+	var body map[string]int
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"upcoming_events", "koro_events", "imported_events", "clubs", "universities"} {
+		if _, ok := body[k]; !ok {
+			t.Fatalf("body %s has no %s", rec.Body, k)
+		}
+	}
+	if rec := get("/api/v1/public/summary?university_id=x"); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("malformed university_id = %d %s", rec.Code, rec.Body)
+	}
+	if rec := get("/api/v1/public/summary?university_id=00000000-0000-7000-8000-0000000000e1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown university = %d %s", rec.Code, rec.Body)
+	}
+
+	c.ingest.svc = nil
+	if _, err := c.stats.svc.Public(t.Context(), authz.Anonymous(), nil); err == nil {
+		t.Fatal("the public summary answered without ingest's count")
 	}
 }

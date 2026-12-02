@@ -53,6 +53,9 @@ type Store interface {
 	// position after (nil: the first page), in f.Sort order. Only events the
 	// viewer f.Viewer may see are returned (03 §3.6).
 	ListEvents(ctx context.Context, f ListFilter, after *After, limit int) ([]Event, error)
+	// CountEvents counts what ListEvents would return for f over every
+	// page (f.Sort is ignored; BE-232: the public summary).
+	CountEvents(ctx context.Context, f ListFilter) (int, error)
 	// ListOrgEvents returns up to limit events of orgID (drafts included)
 	// matching f after the position after, by starts_at then id.
 	ListOrgEvents(ctx context.Context, orgID uuid.UUID, f OrgListFilter, after *After, limit int) ([]Event, error)

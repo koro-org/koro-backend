@@ -37,3 +37,25 @@ func (s gormStore) DepartmentsOf(ctx context.Context, universityID uuid.UUID) ([
 	}
 	return out, nil
 }
+
+// CountUniversities implements StatsStore.
+//
+// cross-org: public reference data.
+func (s gormStore) CountUniversities(ctx context.Context, f UniversityFilter) (int, error) {
+	var n int64
+	if err := universitiesWhere(db.Conn(ctx, s.orm).Model(&University{}), f).Count(&n).Error; err != nil {
+		return 0, wrap("count universities", err)
+	}
+	return int(n), nil
+}
+
+// CountClubs implements StatsStore.
+//
+// cross-org: the public club catalog.
+func (s gormStore) CountClubs(ctx context.Context, f ClubFilter) (int, error) {
+	var n int64
+	if err := clubsWhere(db.Conn(ctx, s.orm).Table("clubs c"), f).Count(&n).Error; err != nil {
+		return 0, wrap("count clubs", err)
+	}
+	return int(n), nil
+}

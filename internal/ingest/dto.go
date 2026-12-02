@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"time"
 	"uuid"
 
@@ -21,7 +22,9 @@ type ImportedEventClubDTO struct {
 }
 
 // ImportedEventDTO is an imported event on the public surfaces: a card
-// with its source, never a registration, a cover or a person.
+// with its source, never a Koro registration or a person. Its sign-up
+// form (registration_url) and its poster (image_url, the public media
+// copy) are the source's own (BE-230).
 type ImportedEventDTO struct {
 	ID           uuid.UUID             `json:"id"`
 	Kind         string                `json:"kind" enum:"imported" doc:"Always imported: not a Koro event (no registration, no talent, no recommendation)"`
@@ -36,6 +39,14 @@ type ImportedEventDTO struct {
 	SourceHost   string                `json:"source_host"`
 	UniversityID uuid.UUID             `json:"university_id"`
 	Club         *ImportedEventClubDTO `json:"club,omitempty"`
+	// BE-230 (07 §6.2): the source line, the "new" strip, the sign-up
+	// button and the poster.
+	FirstSeenAt       time.Time  `json:"first_seen_at" doc:"When Koro first found it (the \"3 sa önce eklendi\" line and the newest strip)"`
+	SourceKind        string     `json:"source_kind" enum:"web,instagram" doc:"web: a university's or a club's own page; instagram: a club's post (no Instagram icon, no embed)"`
+	SourceHandle      string     `json:"source_handle" doc:"instagram: the account without @ (show @<handle>); web: source_host"`
+	SourcePublishedAt *time.Time `json:"source_published_at,omitempty" doc:"When the source published it (the post's time); absent when unknown (most web pages)"`
+	RegistrationURL   string     `json:"registration_url,omitempty" format:"uri" doc:"The event's own sign-up form when the source names one (http or https only, never a social or messaging profile): the primary button opens it in a new tab; absent: link source_url"`
+	ImageURL          string     `json:"image_url,omitempty" format:"uri" doc:"The copied poster on the public media origin (never the source's CDN); absent: show the fallback cover"`
 }
 
 // ImportedEventSuggestionDTO is an imported event as its club's admin sees it: with the
@@ -175,7 +186,12 @@ func toEventDTO(v EventView) ImportedEventDTO {
 	d := ImportedEventDTO{
 		ID: e.ID, Kind: "imported", Label: SourceLabel, Title: e.Title, StartsAt: e.StartsAt, EndsAt: e.EndsAt,
 		AllDay: e.AllDay, LocationText: deref(e.LocationText), Category: string(e.Category), SourceURL: e.SourceURL,
-		SourceHost: v.SourceHost, UniversityID: e.UniversityID,
+		SourceHost: v.SourceHost, UniversityID: e.UniversityID, FirstSeenAt: e.CreatedAt,
+		SourceKind: string(cmp.Or(e.SourceKind, SourceKindWeb)), SourceHandle: cmp.Or(deref(e.SourceHandle), v.SourceHost),
+		SourcePublishedAt: e.SourcePublishedAt, ImageURL: v.ImageURL,
+	}
+	if e.RegistrationURL != nil && registrationLink(*e.RegistrationURL) {
+		d.RegistrationURL = *e.RegistrationURL
 	}
 	if v.Club != nil {
 		d.Club = &ImportedEventClubDTO{ID: v.Club.ID, Name: v.Club.Name, Slug: v.Club.Slug}

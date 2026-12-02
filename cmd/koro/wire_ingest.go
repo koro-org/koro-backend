@@ -145,7 +145,7 @@ func (w *ingestWiring) build(c *container) error {
 		d.Sender = c.notify.svc
 	}
 	if c.files.svc != nil {
-		d.Files = c.files.svc
+		d.Files, d.Media = c.files.svc, c.files.svc
 	}
 	if c.infra.limiter != nil {
 		d.Limiter = c.infra.limiter

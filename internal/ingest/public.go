@@ -7,12 +7,14 @@ import (
 	"net/url"
 	"slices"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
+	"koro/internal/platform/textx"
 )
 
 // catalog is the resource of the public operations.
@@ -31,6 +33,11 @@ type EventQuery struct {
 	From, To     *time.Time
 	Limit        int
 	After        *EventAfter
+	// Category and Q narrow the public list (BE-230, Q-83): one category;
+	// words of the title (2–100 characters; a title search, never a
+	// person's name: the titles carry none).
+	Category Category
+	Q        string
 }
 
 // ClubRef names the club of an imported event.
@@ -45,6 +52,8 @@ type EventView struct {
 	Event      ImportedEvent
 	Club       *ClubRef
 	SourceHost string
+	// ImageURL is the copied poster's public media URL ("" none yet).
+	ImageURL string
 }
 
 // EventPage is a page of imported events.
@@ -76,9 +85,37 @@ func (s *service) ListImportedEvents(ctx context.Context, a authz.Actor, q Event
 	if err := authz.Can(ctx, a, authz.IngestImportedEventList, catalog); err != nil {
 		return EventPage{}, err
 	}
-	return s.listEvents(ctx, EventFilter{
+	f := EventFilter{
 		Statuses: []Status{StatusImported}, UniversityID: q.UniversityID, ClubOrgID: q.ClubOrgID, From: q.From, To: q.To,
-	}, q, true)
+	}
+	if q.Category != "" {
+		if !q.Category.Valid() {
+			return EventPage{}, problem.Field("query.category", "unknown category")
+		}
+		f.Category = &q.Category
+	}
+	text, err := cleanTitleQuery("query.q", q.Q)
+	if err != nil {
+		return EventPage{}, err
+	}
+	f.TitleQuery = text
+	return s.listEvents(ctx, f, q, true)
+}
+
+// cleanTitleQuery normalises a title search (04 §1.7: 2–100 characters,
+// no control or bidi character); "" is no search.
+func cleanTitleQuery(loc, q string) (string, error) {
+	if q == "" {
+		return "", nil
+	}
+	n, err := textx.NormalizeText(q)
+	if err != nil {
+		return "", problem.Field(loc, "contains control or bidi characters")
+	}
+	if c := utf8.RuneCountInString(n); c < 2 || c > 100 {
+		return "", problem.Field(loc, "must be 2-100 characters")
+	}
+	return n, nil
 }
 
 // listEvents reads one page of f (upcoming only when upcoming).
@@ -122,7 +159,7 @@ func (s *service) views(ctx context.Context, rows []ImportedEvent) ([]EventView,
 	}
 	out := make([]EventView, len(rows))
 	for i, r := range rows {
-		out[i] = EventView{Event: r, SourceHost: hostOf(r.SourceURL)}
+		out[i] = EventView{Event: r, SourceHost: hostOf(r.SourceURL), ImageURL: s.imageURL(ctx, r)}
 		if r.ClubOrgID != nil {
 			if o, ok := names[*r.ClubOrgID]; ok {
 				out[i].Club = &ClubRef{ID: o.ID, Name: o.Name, Slug: o.Slug}
@@ -130,6 +167,25 @@ func (s *service) views(ctx context.Context, rows []ImportedEvent) ([]EventView,
 		}
 	}
 	return out, nil
+}
+
+// imageURL is the public media URL of r's copied poster: "" without one,
+// before its public copy exists, without Media, and for a file files may
+// not show (unscanned, rejected, gone): the card then shows its fallback
+// cover. One files read per poster (a page holds at most page.MaxLimit).
+func (s *service) imageURL(ctx context.Context, r ImportedEvent) string {
+	if r.ImageFileID == nil || s.d.Media == nil {
+		return ""
+	}
+	u, err := s.d.Media.PublicURL(ctx, *r.ImageFileID)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			s.d.Log.LogAttrs(ctx, slog.LevelDebug, "imported event poster not shown",
+				slog.String("imported_event_id", r.ID.String()), slog.String("err", err.Error()))
+		}
+		return ""
+	}
+	return u
 }
 
 func hostOf(raw string) string {

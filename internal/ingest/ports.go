@@ -99,6 +99,15 @@ type Files interface {
 	Read(ctx context.Context, fileID uuid.UUID, maxBytes int64) ([]byte, files.FileMeta, error)
 }
 
+// Media is files' public media (L2; 01 §4.2, BE-120): the permanent URL of
+// an imported event's copied poster (BE-230, Q-84). "" while there is no
+// public copy yet (or public media is off); an error for a file that may
+// not be shown (unscanned, rejected, another purpose, gone). ingest shows
+// it on the records it shows (01 §4.2: the owning module decides).
+type Media interface {
+	PublicURL(ctx context.Context, fileID uuid.UUID) (string, error)
+}
+
 // Limiter is the platform's rate limiter (Redis in production): the quick
 // import's per-club limits and its platform-wide daily budget (the
 // language model's cost).

@@ -151,6 +151,11 @@ type EventFilter struct {
 	// ConfidenceBelow keeps events the extractor was less sure of (BE-231:
 	// the review count until pending_review exists, BE-233).
 	ConfidenceBelow *float64
+	// Category keeps one category; TitleQuery keeps the titles that hold it
+	// (normalised: Turkish case and accents folded; BE-230, 2–100
+	// characters, checked by the service).
+	Category   *Category
+	TitleQuery string
 }
 
 // EventStore persists imported_events.

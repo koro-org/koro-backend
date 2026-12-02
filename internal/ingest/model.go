@@ -1,7 +1,9 @@
 package ingest
 
 import (
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 	"uuid"
 )
@@ -134,6 +136,47 @@ func (c Category) Valid() bool { return slices.Contains(Categories(), c) }
 // CategoryOther is the default category.
 const CategoryOther Category = "other"
 
+// SourceKind is imported_events.source_kind (BE-230): where an event was
+// read.
+type SourceKind string
+
+// Source kinds.
+const (
+	// SourceKindWeb: a university's or a club's own page (the default).
+	SourceKindWeb SourceKind = "web"
+	// SourceKindInstagram: a club's post; source_handle names the account.
+	SourceKindInstagram SourceKind = "instagram"
+)
+
+// maxURLLen bounds the URLs an imported event keeps (source_url,
+// registration_url).
+const maxURLLen = 2048
+
+// publicHTTPURL reports whether s is a link the public surfaces may show
+// (imported_events_registration_url_chk): http or https, a host, no
+// credentials, no white space, at most 2048 bytes. A javascript:, data: or
+// relative link never reaches a page.
+func publicHTTPURL(s string) bool {
+	if len(s) > maxURLLen || strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil &&
+		(strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://"))
+}
+
+// registrationLink reports whether s may be shown as an event's sign-up
+// form: a public http(s) link (publicHTTPURL) that is not a social or
+// messaging profile (socialHosts): wa.me/<number>, t.me/<user> or a
+// person's account names a person, never a form.
+func registrationLink(s string) bool {
+	if !publicHTTPURL(s) {
+		return false
+	}
+	u, _ := url.Parse(s)
+	return socialHost(u) == ""
+}
+
 // Source is one ingest_sources row.
 type Source struct {
 	ID              uuid.UUID     `gorm:"type:uuid;column:id;primaryKey"`
@@ -232,6 +275,15 @@ type ImportedEvent struct {
 	LastSeenAt      time.Time     `gorm:"column:last_seen_at"`
 	CreatedAt       time.Time     `gorm:"column:created_at;->"`
 	UpdatedAt       time.Time     `gorm:"column:updated_at;->"`
+	// BE-230 (000196): the source's facts, the sign-up form and the poster.
+	// SourceKind "" is stored as web (InsertEvent). SourceHandle is the
+	// Instagram account without "@" (nil for web). RegistrationURL is http
+	// or https. ImageFileID is the copied poster (files' public media).
+	SourceKind        SourceKind `gorm:"column:source_kind"`
+	SourceHandle      *string    `gorm:"column:source_handle"`
+	SourcePublishedAt *time.Time `gorm:"column:source_published_at"`
+	RegistrationURL   *string    `gorm:"column:registration_url"`
+	ImageFileID       *uuid.UUID `gorm:"type:uuid;column:image_file_id"`
 }
 
 // TableName implements gorm's Tabler.

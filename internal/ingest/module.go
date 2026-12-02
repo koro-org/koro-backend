@@ -276,6 +276,9 @@ type Deps struct {
 	// Limiter counts the quick import's limits and daily budget. nil → the
 	// quick import answers 503 (the budget fails closed).
 	Limiter Limiter
+	// Media gives the public URL of the copied posters (BE-230). nil → no
+	// image_url (the cards show the fallback cover).
+	Media Media
 }
 
 func (d Deps) validate() error {

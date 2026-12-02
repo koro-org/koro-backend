@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -26,9 +27,10 @@ func TestMask_B15_FixturesLeaveNoName(t *testing.T) {
 		{
 			file: "b15_itu_trainer.json", url: "https://etkinlik.itu.edu.tr/public/embed/etkinlikler.aspx",
 			contentType: "application/json", adapter: AdapterJSONAPI,
+			// BE-217's structured reader leaves the summary out of the
+			// document altogether (maskPersonalData's own cases are below).
 			leaked: []string{"Akio", "Reibun", "Hana", "Örnekawa", "ornek.kullanici", "aikido?ref"},
-			kept: []string{"EtkinlikAdı: Aikido Semineri", "[kişi] Sensei", "eğitmen [kişi] yönetiminde",
-				"Merkez Spor Salonu'nda", "Kayıt: https://forms.example.org", "2026-12-12T14:00:00"},
+			kept:   []string{"EtkinlikAdı: Aikido Semineri", "EtkinlikKategoriAdi: Spor", "2026-12-12T14:00:00"},
 		},
 		{
 			file: "b15_club_history.html", url: "https://yelken.example.org/hakkimizda", contentType: "text/html",
@@ -56,10 +58,15 @@ func TestMask_B15_FixturesLeaveNoName(t *testing.T) {
 	}
 	for _, c := range cases {
 		p, err := ad[c.adapter].Parse(ctx, Source{}, fixture(t, c.file, c.url, c.contentType))
-		if err != nil || len(p.Docs) != 1 {
+		if err != nil || len(p.Docs) == 0 {
 			t.Fatalf("%s: %d docs, %v", c.file, len(p.Docs), err)
 		}
-		masked := maskPersonalData(p.Docs[0].Text)
+		// A structured page is a document per event (BE-217: ODTÜ KİM).
+		texts := make([]string, 0, len(p.Docs))
+		for _, d := range p.Docs {
+			texts = append(texts, maskPersonalData(d.Text))
+		}
+		masked := strings.Join(texts, "\n")
 		for _, s := range c.leaked {
 			if strings.Contains(masked, s) {
 				t.Errorf("%s: mask kept %q:\n%s", c.file, s, masked)
@@ -69,6 +76,30 @@ func TestMask_B15_FixturesLeaveNoName(t *testing.T) {
 			if !strings.Contains(masked, s) {
 				t.Errorf("%s: mask lost %q:\n%s", c.file, s, masked)
 			}
+		}
+	}
+	// The İTÜ summary's shape itself (an unstructured road may still carry
+	// such a text): the trainers without a title go, the place and the
+	// form's host stay.
+	var itu struct {
+		List []struct {
+			Summary string `json:"EtkinlikkOzet"`
+		} `json:"EtkinlikList1"`
+	}
+	if err := json.Unmarshal(fixture(t, "b15_itu_trainer.json", "https://e.example.org/", "application/json").Body, &itu); err != nil ||
+		len(itu.List) != 1 {
+		t.Fatalf("itu fixture: %v", err)
+	}
+	summary := maskPersonalData(itu.List[0].Summary)
+	for _, s := range []string{"Akio", "Reibun", "Hana", "Örnekawa", "ornek.kullanici", "aikido?ref"} {
+		if strings.Contains(summary, s) {
+			t.Errorf("itu summary: mask kept %q: %s", s, summary)
+		}
+	}
+	for _, s := range []string{"[kişi] Sensei", "eğitmen [kişi] yönetiminde", "Merkez Spor Salonu'nda",
+		"Kayıt: https://forms.example.org"} {
+		if !strings.Contains(summary, s) {
+			t.Errorf("itu summary: mask lost %q: %s", s, summary)
 		}
 	}
 }

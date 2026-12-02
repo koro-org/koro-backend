@@ -155,15 +155,20 @@ const (
 	// ReviewSiteSuspect: the page reads like spam or like a site that
 	// changed hands (gambling words, another script; BE-216 B-07).
 	ReviewSiteSuspect ReviewReason = "site_suspect"
-	// ReviewPersonInTitle: the title may name a person (BE-219 sets it;
-	// defined here so that no further migration is needed).
+	// ReviewPersonInTitle: the title may name a person (BE-219,
+	// titleNamesPerson; broader than the mask).
 	ReviewPersonInTitle ReviewReason = "person_in_title"
+	// ReviewPossibleDuplicate: a social post's event is near a known event
+	// of its club (same day, start within 90 minutes, a title trigram
+	// similarity between dupMaybe and dupMerge; BE-221 tekilleştirme v2,
+	// 000196).
+	ReviewPossibleDuplicate ReviewReason = "possible_duplicate"
 )
 
 // ReviewReasons lists the review reasons (imported_events_review_reasons_chk).
 func ReviewReasons() []ReviewReason {
 	return []ReviewReason{ReviewLowConfidence, ReviewEvidenceIncomplete, ReviewSensitiveClub, ReviewClubUnreviewed,
-		ReviewUnverifiedClub, ReviewSiteSuspect, ReviewPersonInTitle}
+		ReviewUnverifiedClub, ReviewSiteSuspect, ReviewPersonInTitle, ReviewPossibleDuplicate}
 }
 
 // RejectReason is imported_events.reject_reason: the platform admin's

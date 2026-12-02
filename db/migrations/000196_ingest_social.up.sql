@@ -22,6 +22,9 @@
 -- * ingest_social_optouts: the accounts whose owner asked that they not be
 --   read (R-006 §4.8): their sources pause (optout), their events are
 --   hidden, discovery never adds them back. Kept while the objection holds.
+-- * imported_events.review_reasons (000194) admits possible_duplicate: a
+--   post's event near a known event of its club (same day, a start within
+--   90 minutes, a title trigram similarity of 0.25–0.4) waits for review.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -45,6 +48,12 @@ ALTER TABLE ingest_sources
   ADD CONSTRAINT ingest_sources_social_adapter_chk CHECK (
     kind <> 'social' OR adapter IN ('instagram_public','x_public','facebook_public','tiktok_public','linkedin_public')),
   ADD CONSTRAINT ingest_sources_social_club_chk CHECK (kind <> 'social' OR club_org_id IS NOT NULL);
+ALTER TABLE imported_events
+  DROP CONSTRAINT imported_events_review_reasons_chk,
+  ADD CONSTRAINT imported_events_review_reasons_chk CHECK (
+    review_reasons <@ ARRAY['low_confidence','evidence_incomplete','sensitive_club','club_unreviewed','unverified_club',
+                            'site_suspect','person_in_title','possible_duplicate']::text[] AND cardinality(review_reasons) <= 8);
+
 CREATE UNIQUE INDEX ingest_sources_handle_uq ON ingest_sources (adapter, handle) WHERE handle IS NOT NULL;
 CREATE INDEX ingest_sources_social_due_idx ON ingest_sources (next_run_at) WHERE enabled AND kind = 'social';
 

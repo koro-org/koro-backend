@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -153,8 +154,9 @@ func TestSocialPoster_CopiedOncePerPost(t *testing.T) {
 }
 
 // TestSocialPoster_ReusesTheImageTheExtractorRead: a poster-only post (no
-// date in the caption) waits for review and keeps the very bytes the
-// extractor read as its poster: one download in all.
+// date in the caption) waits for review (BE-233: its evidence is not the
+// caption's) and keeps the very bytes the extractor read as its poster:
+// one download in all; a waiting event gets its poster too.
 func TestSocialPoster_ReusesTheImageTheExtractorRead(t *testing.T) {
 	t.Parallel()
 	p := newPosterEnv(t, ingest.Config{SocialImages: true})
@@ -168,8 +170,8 @@ func TestSocialPoster_ReusesTheImageTheExtractorRead(t *testing.T) {
 	p.feed.SetAccount("robotik", ingest.AccountOK, post)
 	p.poll(t)
 	e := p.only(t)
-	if e.Status != ingest.StatusPendingReview {
-		t.Fatalf("status = %s, want pending_review", e.Status)
+	if e.Status != ingest.StatusPendingReview || !slices.Contains([]string(e.ReviewReasons), string(ingest.ReviewEvidenceIncomplete)) {
+		t.Fatalf("status = %s %v, want pending_review with evidence_incomplete", e.Status, e.ReviewReasons)
 	}
 	p.posterOf(t, e)
 	if p.fetches() != 1 || len(p.ext.drafts) != 1 || len(p.ext.drafts[0].Images) != 1 {

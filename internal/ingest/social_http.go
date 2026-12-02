@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,14 +41,6 @@ type providerStatusError struct{ Status int }
 
 func (e *providerStatusError) Error() string {
 	return "ingest: provider answered HTTP " + strconv.Itoa(e.Status)
-}
-
-// statusOf returns the HTTP status of a providerStatusError (0 otherwise).
-func statusOf(err error) int {
-	if se, ok := errors.AsType[*providerStatusError](err); ok {
-		return se.Status
-	}
-	return 0
 }
 
 // do sends one request (body in as JSON when not nil) and decodes a 2xx

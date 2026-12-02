@@ -35,8 +35,16 @@ import (
 //     or pharmacy words: the injection hacked sites carry) or a club's own
 //     site is partly in another script (a site that may have changed hands;
 //     the hard cases pause the source before extraction, health.go);
-//   - person_in_title: the title may name a person (the value is defined;
-//     BE-219 sets it).
+//   - person_in_title: the title may name a person (BE-219,
+//     ValidEvent.PersonInTitle: a name the mask could not see, or the mask
+//     the extractor copied);
+//   - possible_duplicate: a social post's event is near a known event of
+//     its club without being surely the same (social_post.go, BE-221).
+//
+// A social post's event (sinkSocialEvent) goes through the same rules with
+// its masked caption as the page: its source's club match must be verified
+// (the bulk import's name match is not), and an event read from a poster
+// alone always fails the evidence check (its words are not the caption's).
 
 // importedEvent builds the row of a validated event of doc: its club (the
 // source's, else the imported club the page names as its organizer), its
@@ -62,10 +70,31 @@ func (s *service) importedEvent(ctx context.Context, src Source, doc Document, e
 	if err != nil {
 		return ImportedEvent{}, err
 	}
+	if ev.PersonInTitle {
+		reasons = withReason(reasons, ReviewPersonInTitle)
+	}
+	holdFor(&e, reasons)
+	return e, nil
+}
+
+// holdFor sends e to the review queue for reasons (none: e stays as it is).
+func holdFor(e *ImportedEvent, reasons []ReviewReason) {
 	for _, r := range reasons {
 		e.Status, e.ReviewReasons = StatusPendingReview, append(e.ReviewReasons, string(r))
 	}
-	return e, nil
+}
+
+// withReason adds r to rs in ReviewReasons order, once.
+func withReason(rs []ReviewReason, r ReviewReason) []ReviewReason {
+	if slices.Contains(rs, r) {
+		return rs
+	}
+	rs = append(rs, r)
+	order := ReviewReasons()
+	slices.SortStableFunc(rs, func(a, b ReviewReason) int {
+		return slices.Index(order, a) - slices.Index(order, b)
+	})
+	return rs
 }
 
 // eventClub returns the club of an event and whether that match is

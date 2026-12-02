@@ -185,7 +185,9 @@ func (s *service) bulkRow(ctx context.Context, a authz.Actor, m *clubMatcher, i 
 	case err != nil:
 		return row, err
 	}
-	// BE-233 (rebase): src.ClubVerified = verified.
+	// BE-233: a name match is not verified; what the source finds waits
+	// for review (unverified_club).
+	src.ClubVerified = verified
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		stored, created, err := s.d.Store.InsertSource(ctx, src)
 		if err != nil {

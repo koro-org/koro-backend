@@ -2,6 +2,7 @@ package ingest_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -102,14 +103,15 @@ func (s *socialEnv) events(t *testing.T) []ingest.ImportedEvent {
 }
 
 // workshop is the extractor's answer for the workshop post: every field
-// sure, the evidence a quote of the caption.
+// sure, the evidence a quote of the caption, the year written (BE-218's
+// year rule: a caption without one waits for review).
 func workshop(conf float64) ingest.DraftCandidate {
-	return ingest.DraftCandidate{Title: "Yapay Zekâ Atölyesi", StartDate: "2026-11-14", StartTime: "18:00",
-		Location: "B-201", Category: "workshop", Evidence: "Yapay Zekâ Atölyesi 14 Kasım 18:00'de B-201'de",
+	return ingest.DraftCandidate{Title: "Yapay Zekâ Atölyesi", StartDate: "2026-11-14", StartTime: "18:00", YearStated: true,
+		Location: "B-201", Category: "workshop", Evidence: "Yapay Zekâ Atölyesi 14 Kasım 2026 18:00'de B-201'de",
 		Confidence: ingest.DraftConfidence{Title: conf, Start: conf, Location: conf, Summary: conf, Category: conf}}
 }
 
-const workshopCaption = "Yapay Zekâ Atölyesi 14 Kasım 18:00'de B-201'de! Herkes davetli.\nKayıt: https://forms.gle/AbC123xyz"
+const workshopCaption = "Yapay Zekâ Atölyesi 14 Kasım 2026 18:00'de B-201'de! Herkes davetli.\nKayıt: https://forms.gle/AbC123xyz"
 
 // TestSocialPoll_PublishesAQuotedEventOnce (BE-221; R-006 §4.5–4.7, Q-82,
 // Q-76): an account's new post with a date in its caption goes to the
@@ -240,9 +242,16 @@ func TestSocialPoll_HoldsWhatCannotBeChecked(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("events = %+v", evs)
 	}
+	// BE-233's reasons: the unsure one is under the threshold; the
+	// poster's fails the evidence check (its yearless date takes the
+	// post's year at full confidence).
+	want := map[string][]string{
+		"Yapay Zekâ Atölyesi": {string(ingest.ReviewLowConfidence)},
+		"Robot Kol Atölyesi":  {string(ingest.ReviewEvidenceIncomplete)},
+	}
 	for _, e := range evs {
-		if e.Status != ingest.StatusPendingReview {
-			t.Errorf("%q = %s, want pending_review", e.Title, e.Status)
+		if e.Status != ingest.StatusPendingReview || !slices.Equal([]string(e.ReviewReasons), want[e.Title]) {
+			t.Errorf("%q = %s %v, want pending_review %v", e.Title, e.Status, e.ReviewReasons, want[e.Title])
 		}
 	}
 }
@@ -264,7 +273,7 @@ func TestSocialPoll_MergesTheSameEventAcrossChannels(t *testing.T) {
 	if err := s.store.InsertEvent(ctx, web); err != nil {
 		t.Fatal(err)
 	}
-	other := "Satranç Turnuvası 14 Kasım 10:00'da kantinde. Yapay Zekâ Atölyesi 14 Kasım 18:00'de B-201'de"
+	other := "Satranç Turnuvası 14 Kasım 10:00'da kantinde. Yapay Zekâ Atölyesi 14 Kasım 2026 18:00'de B-201'de"
 	s.feed.SetAccount("robotik", ingest.AccountOK, igPost("MERGE", t0.Add(-time.Hour), other))
 	s.setScript(func(ingest.DraftRequest) ([]ingest.DraftCandidate, error) {
 		chess := workshop(0.95)

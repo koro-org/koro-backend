@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,12 @@ func TestPipeline_StructuredSources_NoExtractor(t *testing.T) {
 	if !ok || !strings.Contains(ieee.Event.Evidence, "EtkinlikBaslangicTarihi: 2026-11-30T13:00:00") ||
 		!strings.Contains(ieee.Event.Evidence, "[kişi]") || ieee.SourceHost != "etkinlik.itu.edu.tr" {
 		t.Fatalf("ieee = %+v", ieee.Event)
+	}
+	// The speaker's name left the title, but it was there: the event waits
+	// for review (BE-219 person_in_title, BE-233).
+	if ieee.Event.Status != ingest.StatusPendingReview ||
+		!slices.Equal([]string(ieee.Event.ReviewReasons), []string{string(ingest.ReviewPersonInTitle)}) {
+		t.Fatalf("ieee status %s reasons %v", ieee.Event.Status, ieee.Event.ReviewReasons)
 	}
 	for title, v := range events {
 		if strings.Contains(title, "Deneme") || strings.Contains(v.Event.Evidence, "Deneme") {

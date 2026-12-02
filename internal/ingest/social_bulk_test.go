@@ -17,8 +17,8 @@ import (
 // canonical source of the club; a re-added account is existing. Never
 // guessed: an unknown or ambiguous name, a club of another university, an
 // unknown university, a row without a club, a link that names no account
-// and an opted-out account are skipped with their reason. platform_admin
-// only.
+// and an opted-out account are skipped with their reason. The source keeps
+// the match's verification (BE-233 club_verified). platform_admin only.
 func TestAdmin_BulkSocialSources_MatchesClubsAndReportsSkips(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, ingest.Config{})
@@ -101,8 +101,15 @@ func TestAdmin_BulkSocialSources_MatchesClubsAndReportsSkips(t *testing.T) {
 		t.Fatalf("sources = %+v %v", srcs, err)
 	}
 	if s := srcs[0]; s.Adapter != ingest.AdapterInstagramPublic || s.URL != "https://www.instagram.com/ornek_robotik/" ||
-		s.Label != "Instagram @ornek_robotik" || s.ClubOrgID == nil || *s.ClubOrgID != robotik || s.UniversityID != uni.ID {
+		s.Label != "Instagram @ornek_robotik" || s.ClubOrgID == nil || *s.ClubOrgID != robotik || s.UniversityID != uni.ID ||
+		s.ClubVerified {
 		t.Fatalf("source = %+v", s)
+	}
+	// BE-233: the stored match is the row's: by name not verified (its
+	// events wait for review, unverified_club), by ID verified.
+	byID, err := e.store.ListSources(ctx, ingest.SourceFilter{Kind: ingest.KindSocial, Handle: "ornek_robotik2"}, nil, 10)
+	if err != nil || len(byID) != 1 || !byID[0].ClubVerified {
+		t.Fatalf("source by club ID = %+v %v", byID, err)
 	}
 
 	problemtest.WantErr(t, func() error {

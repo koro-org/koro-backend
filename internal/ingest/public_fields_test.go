@@ -141,7 +141,7 @@ func TestPublic_ImportedEventFieldsAndFilters(t *testing.T) {
 	}{
 		{ingest.EventQuery{Category: "party"}, "query.category"},
 		{ingest.EventQuery{Q: "a"}, "query.q"},
-		{ingest.EventQuery{Q: "ya‮pay"}, "query.q"},
+		{ingest.EventQuery{Q: "ya\u202epay"}, "query.q"},
 	} {
 		_, err := e.svc.ListImportedEvents(ctx, anon, c.q)
 		problemtest.WantProblem(t, err, 422, "validation_failed")

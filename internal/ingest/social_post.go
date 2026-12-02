@@ -37,13 +37,24 @@ import (
 //     (validateDraft: a verbatim quote of the caption with the event's
 //     day), the date window of the pipeline ([yesterday, +180 days]) and
 //     MinConfidence;
-//   - an event is public at once only when the extractor was at least
-//     INGEST_PUBLISH_CONFIDENCE sure (the least of its fields' confidences
-//     times the provider's trust), its evidence is a quote of the caption
-//     (an event read from a poster alone always waits: its words cannot be
-//     checked), its club is neither special nor waiting for a category
-//     review, and it is not a possible copy of a known event (Q-82); else
-//     it waits in pending_review;
+//   - a date the caption writes without a year takes it from the post's
+//     own date (anchorToPost: the one day of that month and day from 7
+//     days before the post to 9 months after it), at full confidence; a
+//     weekday the caption writes next to it that the date does not fall on
+//     rejects it (BE-218). Only an ambiguous date (no post date, or none
+//     in that span) follows the pages' year rule and waits for review
+//     (yearlessConfidence). A model's year the caption does not write is
+//     not trusted;
+//   - an event is public at once only when none of the review queue's
+//     reasons holds it back (Q-82, BE-233 review.go, the masked caption as
+//     the page): the extractor was at least INGEST_PUBLISH_CONFIDENCE sure
+//     (the least of its fields' confidences times the provider's trust),
+//     the evidence check holds (an event read from a poster alone always
+//     waits: its words cannot be checked), its club is neither special nor
+//     waiting for a category review, the source's club match is verified
+//     (a bulk import's name match is not), its title names no person
+//     (BE-219) and it is not a possible copy of a known event; else it
+//     waits in pending_review with its reasons;
 //   - one event seen through two channels (a club's site and its
 //     Instagram) is one row (tekilleştirme v2, R-006 §4.6): same club, same
 //     day, a start within 90 minutes (or an all-day one) and a title
@@ -194,7 +205,7 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 			s.m.rejected.Add(1)
 			continue
 		}
-		o, created, target, err := s.sinkSocialEvent(ctx, src, post, ev, verified, retention)
+		o, created, target, err := s.sinkSocialEvent(ctx, src, post, masked, ev, verified, retention)
 		switch {
 		case err != nil && problem.IsClientError(err):
 			st.run.Rejected++
@@ -297,7 +308,25 @@ func (s *service) postImages(ctx context.Context, src Source, urls []string) []D
 // evidence is a quote of the caption (false: read from a poster).
 func (s *service) socialEvent(c DraftCandidate, masked string, hasImages bool, post SocialPost,
 	provider string) (ValidEvent, bool, bool) {
-	d, ok := validateDraft(c, masked, hasImages, post.PostedAt.In(s.loc), s.loc)
+	posted := post.PostedAt.In(s.loc)
+	if post.PostedAt.IsZero() {
+		posted = s.d.Clock.Now().In(s.loc) // no anchor: the pages' rule from today
+	}
+	if start, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(c.StartDate), s.loc); err == nil {
+		if c.YearStated && !yearWritten(start.Year(), c.Evidence, masked) {
+			c.YearStated = false // a year the caption does not write is the model's (BE-218, B-06)
+		}
+		if !c.YearStated && !post.PostedAt.IsZero() {
+			if day, ok := anchorToPost(start.Month(), start.Day(), posted); ok {
+				if wd := weekdaysOf(c.Evidence, day.Day()); len(wd) > 0 && !wd[day.Weekday()] {
+					return ValidEvent{}, false, false // the weekday is another year's (BE-218)
+				}
+				c.StartDate, c.EndDate, c.YearStated = day.Format(time.DateOnly), anchoredEnd(c.EndDate, day, s.loc), true
+			}
+		}
+	}
+	yearKnown := c.YearStated // written in the caption, or the post's
+	d, ok := validateDraft(c, masked, hasImages, posted, s.loc)
 	if !ok || d.StartsAt == nil || d.Evidence == "" {
 		return ValidEvent{}, false, false
 	}
@@ -314,11 +343,15 @@ func (s *service) socialEvent(c DraftCandidate, masked string, hasImages bool, p
 		conf = min(conf, d.Confidence.Location)
 	}
 	conf *= trustOf(provider)
+	if !yearKnown {
+		conf = min(conf, yearlessConfidence) // ambiguous: the review queue decides
+	}
 	if conf < s.d.Config.MinConfidence {
 		return ValidEvent{}, false, false
 	}
 	ev := ValidEvent{Title: d.Title, StartsAt: *d.StartsAt, EndsAt: d.EndsAt, AllDay: d.AllDay, Location: d.Location,
-		Category: d.Category, Evidence: clip(d.Evidence, maxEvidence), Confidence: conf}
+		Category: d.Category, Evidence: clip(d.Evidence, maxEvidence), Confidence: conf,
+		PersonInTitle: titleNamesPerson(c.Title)}
 	if d.Online {
 		ev.Location = "online"
 	}
@@ -327,11 +360,14 @@ func (s *service) socialEvent(c DraftCandidate, masked string, hasImages bool, p
 
 // sinkSocialEvent stores one validated event of a club's post: the known
 // event when it is the same (same fingerprint, or a near one: dupMerge),
-// else a new row, public or waiting (socialHold, or a possible copy).
-// poster is the event that wants the post's poster (BE-238): the new one,
-// or a known public or waiting one without a poster; uuid.Nil() for none.
-func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPost, ev ValidEvent, verified bool,
-	retention time.Duration) (outcome PostOutcome, created bool, poster uuid.UUID, err error) {
+// else a new row, public or waiting with its review reasons
+// (socialReviewReasons, or a possible copy). masked is the caption the
+// extractor read; quoted: the evidence is a quote of it. poster is the
+// event that wants the post's poster (BE-238): the new one (public or
+// waiting for review), or a known public or waiting one without a poster;
+// uuid.Nil() for none.
+func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPost, masked string, ev ValidEvent,
+	quoted bool, retention time.Duration) (outcome PostOutcome, created bool, poster uuid.UUID, err error) {
 	club := src.ClubOrgID
 	if club == nil {
 		return "", false, uuid.Nil(), ErrAdapterMismatch // a social source is a club's (000196 CHECK)
@@ -357,7 +393,7 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 	if u := registrationURL(post.Caption); u != "" {
 		e.RegistrationURL = &u
 	}
-	hold, err := s.socialHold(ctx, e, verified)
+	reasons, err := s.socialReviewReasons(ctx, src, e, ev, masked, quoted)
 	if err != nil {
 		return "", false, uuid.Nil(), err
 	}
@@ -380,9 +416,10 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 			return s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: known.ID, SourceID: src.ID,
 				URL: e.SourceURL, SeenAt: e.LastSeenAt})
 		}
-		if hold || (known != nil && sim >= dupMaybe) {
-			e.Status = StatusPendingReview
+		if known != nil && sim >= dupMaybe {
+			reasons = withReason(reasons, ReviewPossibleDuplicate)
 		}
+		holdFor(&e, reasons)
 		outcome, created, poster = PostImported, true, e.ID
 		if e.Status == StatusPendingReview {
 			outcome = PostQueued
@@ -457,29 +494,67 @@ func trigrams(s string) map[string]bool {
 	return out
 }
 
-// socialHold reports whether a social event waits for a platform admin
-// (Q-82): the extractor was less sure than PublishConfidence, its evidence
-// is not a quote of the caption (a poster's words cannot be checked), or
-// its club is of a special category or still waits for a category review.
-func (s *service) socialHold(ctx context.Context, e ImportedEvent, verified bool) (bool, error) {
-	if e.Confidence < s.d.Config.PublishConfidence || !verified {
-		return true, nil
-	}
-	c, err := s.d.Directory.GetClub(ctx, *e.ClubOrgID)
+// socialReviewReasons are the review queue's reasons (review.go, BE-233)
+// for a social event: the masked caption is the page, the source's club
+// match must be verified (Source.ClubVerified: a bulk import's name match
+// is not), no site check (a platform's page), an event read from a poster
+// alone (!quoted) fails the evidence check and a title that may name a
+// person waits (BE-219).
+func (s *service) socialReviewReasons(ctx context.Context, src Source, e ImportedEvent, ev ValidEvent, masked string,
+	quoted bool) ([]ReviewReason, error) {
+	reasons, err := s.reviewReasons(ctx, e, masked, src.ClubVerified, "")
 	if err != nil {
-		return true, err
+		return nil, err
 	}
-	if c.IsSensitive {
-		return true, nil
+	if !quoted {
+		reasons = withReason(reasons, ReviewEvidenceIncomplete)
 	}
-	ic, err := s.d.Store.GetImportedClub(ctx, *e.ClubOrgID)
-	switch {
-	case err == nil:
-		return ic.NeedsReview, nil
-	case errors.Is(err, errNotFound):
-		return false, nil
+	if ev.PersonInTitle {
+		reasons = withReason(reasons, ReviewPersonInTitle)
 	}
-	return true, err
+	return reasons, nil
+}
+
+// Span of anchorToPost: a caption announces what comes (up to 9 months
+// ahead) or reports what just happened (up to a week back).
+const (
+	anchorBefore = 7 * 24 * time.Hour
+	anchorMonths = 9
+)
+
+// anchorToPost resolves a day and month a caption writes without a year
+// from the post's own date: the one such day from anchorBefore before the
+// post to anchorMonths after it (the span is shorter than a year, so there
+// is at most one). ok=false when there is none (a day long before the
+// post, or after the span): the date is ambiguous.
+func anchorToPost(month time.Month, day int, posted time.Time) (time.Time, bool) {
+	p := time.Date(posted.Year(), posted.Month(), posted.Day(), 0, 0, 0, 0, posted.Location())
+	from, to := p.Add(-anchorBefore), p.AddDate(0, anchorMonths, 0)
+	for y := p.Year() - 1; y <= p.Year()+1; y++ {
+		d := time.Date(y, month, day, 0, 0, 0, 0, p.Location())
+		if d.Month() == month && d.Day() == day && !d.Before(from) && !d.After(to) {
+			return d, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// anchoredEnd gives a candidate's end date the anchored start's year (the
+// next one when it would fall before the start); "" and an unreadable
+// date stay as they are.
+func anchoredEnd(end string, start time.Time, loc *time.Location) string {
+	if strings.TrimSpace(end) == "" {
+		return ""
+	}
+	p, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(end), loc)
+	if err != nil {
+		return end // unreadable: endOf drops it as before
+	}
+	d := time.Date(start.Year(), p.Month(), p.Day(), 0, 0, 0, 0, loc)
+	if d.Before(start) {
+		d = d.AddDate(1, 0, 0)
+	}
+	return d.Format(time.DateOnly)
 }
 
 // Sign-up links of a caption (BE-230 registration_url): a link on a form or

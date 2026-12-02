@@ -497,15 +497,6 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 			s.m.rejected.Add(1)
 			continue
 		}
-		if ev.PersonInTitle {
-			// BE-219: a title that may name a person is never public. Until
-			// it is linked to the review queue it is not stored at all.
-			st.run.Rejected++
-			s.m.rejected.Add(1)
-			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest event held: its title may name a person",
-				slog.String("source_id", src.ID.String()))
-			continue
-		}
 		if !publish {
 			withheld++
 			s.m.withheld.Add(1)
@@ -515,6 +506,12 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 		e, err := s.importedEvent(ctx, src, docs[ev.Doc], ev, st.suspect, retention)
 		if err == nil {
 			created, err = s.sinkEvent(ctx, e)
+		}
+		if err == nil && created && ev.PersonInTitle {
+			// BE-219: a title that may name a person is never public at
+			// once (person_in_title); the log carries no title.
+			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest event held for review: its title may name a person",
+				slog.String("source_id", src.ID.String()))
 		}
 		switch {
 		case err != nil && problem.IsClientError(err):

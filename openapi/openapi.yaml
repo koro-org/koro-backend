@@ -938,7 +938,7 @@ components:
             - other
           type: string
         review_reasons:
-          description: "Why the event went to the review queue (kept after the decision; empty: public at once): low_confidence — under the publication threshold (0.75 by default); evidence_incomplete — the quote does not show the title or the date, or a field is nowhere on the page; sensitive_club — the club is of a special category; club_unreviewed — the club's category waits for a review (adminListImportedClubs); unverified_club — the source's or the organizer's match to the club is not verified; site_suspect — the page reads like spam or like a site that changed hands; person_in_title — the title may name a person"
+          description: "Why the event went to the review queue (kept after the decision; empty: public at once): low_confidence — under the publication threshold (0.75 by default); evidence_incomplete — the quote does not show the title or the date, or a field is nowhere on the page; sensitive_club — the club is of a special category; club_unreviewed — the club's category waits for a review (adminListImportedClubs); unverified_club — the source's or the organizer's match to the club is not verified; site_suspect — the page reads like spam or like a site that changed hands; person_in_title — the title may name a person; possible_duplicate — a social post's event is near a known event of its club"
           items:
             enum:
               - low_confidence
@@ -948,6 +948,7 @@ components:
               - unverified_club
               - site_suspect
               - person_in_title
+              - possible_duplicate
             type: string
           type: array
         source_handle:

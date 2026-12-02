@@ -19,8 +19,9 @@ import (
 //     known outcome; gone with its source;
 //   - an event's other source: gone with the event or the source;
 //   - an opt-out once per platform and account;
-//   - app_rw may not update an opt-out; the down migration drops it all,
-//     the up one brings it back.
+//   - an event may wait as a possible copy (review_reasons, BE-233);
+//   - app_rw may not update an opt-out; the down migration drops it all
+//     (a possible copy keeps waiting), the up one brings it back.
 func TestSchema_IngestSocial(t *testing.T) {
 	t.Parallel()
 	w := newP1aWorld(t)
@@ -85,6 +86,14 @@ func TestSchema_IngestSocial(t *testing.T) {
 		expectOK(t, w.d.Pool, []p1aCase{{name: "another source", sql: seen, args: []any{ev, sid, "https://www.instagram.com/p/A1/"}}})
 		expectFail(t, w.d.Pool, []p1aCase{{name: "a javascript link", sql: seen, args: []any{ev, uuid.NewV7(), "javascript:alert(1)"},
 			state: chk, constraint: "imported_event_sources_url_chk"}})
+		const waiting = `INSERT INTO imported_events (id, university_id, club_org_id, status, title, starts_at, source_url, evidence,
+			confidence, fingerprint, expires_at, last_seen_at, review_reasons) VALUES ($1, $2, $3, 'pending_review', 'Atölye',
+			now() + interval '1 day', 'https://e.example.org/2', 'Atölye 1 Ocak', 0.6, $4, now() + interval '9 days', now(), $5::text[])`
+		expectOK(t, w.d.Pool, []p1aCase{{name: "a possible copy", sql: waiting,
+			args: []any{uuid.NewV7(), uni, club, bytes32(w.n()), []string{"low_confidence", "person_in_title", "possible_duplicate"}}}})
+		expectFail(t, w.d.Pool, []p1aCase{{name: "an unknown review reason", sql: waiting,
+			args: []any{uuid.NewV7(), uni, club, bytes32(w.n()), []string{"possible_copy"}}, state: chk,
+			constraint: "imported_events_review_reasons_chk"}})
 		w.exec(`DELETE FROM imported_events WHERE id = $1`, ev)
 		if n := w.count(`SELECT count(*) FROM imported_event_sources WHERE imported_event_id = $1`, ev); n != 0 {
 			t.Fatal("the event's other sources outlived it")
@@ -109,9 +118,20 @@ func TestSchema_IngestSocial(t *testing.T) {
 	}
 	check(t)
 
+	// A possible copy alone keeps waiting after the down migration.
+	uni, _ := w.university()
+	copyID := uuid.NewV7()
+	w.exec(`INSERT INTO imported_events (id, university_id, status, title, starts_at, source_url, evidence, confidence,
+		fingerprint, expires_at, last_seen_at, review_reasons) VALUES ($1, $2, 'pending_review', 'Atölye',
+		now() + interval '1 day', 'https://e.example.org/3', 'Atölye 1 Ocak', 0.9, $3, now() + interval '9 days', now(),
+		ARRAY['possible_duplicate'])`, copyID, uni, bytes32(w.n()))
 	owner := testutil.OwnerConn(t, w.d)
 	if _, err := owner.Exec(t.Context(), mustRead(t, "000196_ingest_social.down.sql")); err != nil {
 		t.Fatal(err)
+	}
+	if got := queryString(t, w.d, `SELECT status || ' ' || review_reasons::text FROM imported_events WHERE id = $1`,
+		copyID); got != "pending_review {low_confidence}" {
+		t.Fatalf("a possible copy after down = %s", got)
 	}
 	if n := w.count(`SELECT count(*) FROM information_schema.tables WHERE table_name IN
 		('ingest_social_posts','imported_event_sources','ingest_social_optouts')`); n != 0 {

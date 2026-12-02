@@ -160,7 +160,38 @@ func Register(api huma.API, svc Service) {
 	}, op.Meta{Action: string(authz.IngestImportedClubReview), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminMarkReviewed)
 
+	op.Register(api, "ingest", huma.Operation{
+		OperationID: "adminOptOutSocialAccount", Method: http.MethodPost, Path: "/admin/ingest/social-optouts",
+		Summary: "Stop reading a social account for good",
+		Description: "The account's owner asked that it not be read (R-006 §4.8): the opt-out is permanent, the " +
+			"account's sources pause (optout) and their public or waiting events are hidden (removal_request). " +
+			"The request's contact details are not stored here.",
+	}, op.Meta{Action: string(authz.IngestSourceUpdate), Surface: op.SurfaceAdmin,
+		Idempotency: op.IdempotencyOptional}, h.adminOptOut)
+
 	registerStats(api, h)
+}
+
+type adminOptOutInput struct {
+	Body struct {
+		Platform string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin"`
+		Handle   string `json:"handle" minLength:"1" maxLength:"65" doc:"The account name, with or without @"`
+	}
+}
+
+type optOutOutput struct{ Body SocialOptOutDTO }
+
+func (h handler) adminOptOut(ctx context.Context, in *adminOptOutInput) (*optOutOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r, err := h.svc.AdminOptOutSocialAccount(ctx, a, OptOutInput{Platform: Platform(in.Body.Platform), Handle: in.Body.Handle})
+	if err != nil {
+		return nil, err
+	}
+	return &optOutOutput{Body: SocialOptOutDTO{Platform: string(r.Platform), Handle: r.Handle, Created: r.Created,
+		SourcesPaused: r.SourcesPaused, EventsHidden: r.EventsHidden}}, nil
 }
 
 type handler struct{ svc Service }
@@ -431,7 +462,7 @@ type adminListSourcesInput struct {
 	page.Params
 	UniversityID string `query:"university_id" format:"uuid"`
 	ClubID       string `query:"club_id" format:"uuid"`
-	Kind         string `query:"kind" enum:"club_list,events"`
+	Kind         string `query:"kind" enum:"club_list,events,social"`
 	Enabled      string `query:"enabled" enum:"true,false"`
 	Health       string `query:"health" enum:"healthy,silent,failing,paused"`
 }
@@ -490,13 +521,13 @@ func (h handler) adminGetSource(ctx context.Context, in *SourcePath) (*sourceOut
 
 type adminCreateSourceInput struct {
 	Body struct {
-		Kind          string `json:"kind" enum:"club_list,events"`
-		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu"`
-		URL           string `json:"url" maxLength:"2048"`
+		Kind          string `json:"kind" enum:"club_list,events,social"`
+		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,tiktok_public,linkedin_public"`
+		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it"`
 		Label         string `json:"label" minLength:"1" maxLength:"120"`
 		UniversityID  string `json:"university_id" format:"uuid"`
 		ClubID        string `json:"club_id,omitempty" format:"uuid" doc:"The club whose own page this is"`
-		IntervalHours int    `json:"interval_hours,omitempty" minimum:"0" maximum:"720" doc:"0: the kind's default (lists 24, events 6)"`
+		IntervalHours int    `json:"interval_hours,omitempty" minimum:"0" maximum:"720" doc:"0: the kind's default (lists 24, events 6, social 6)"`
 		Enabled       *bool  `json:"enabled,omitempty" doc:"Default: the environment's (INGEST_SOURCE_DEFAULT)"`
 	}
 }

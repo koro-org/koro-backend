@@ -159,3 +159,26 @@ type Orgs interface {
 	Get(ctx context.Context, orgID uuid.UUID) (orgs.OrgSummary, error)
 	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error)
 }
+
+// SocialFeed reads the recent posts of public social accounts (BE-221,
+// R-006 §4.2): a provider call, not a page fetch, so a social source never
+// goes through Fetcher or robots.txt. Adapters (social_*.go): fake (tests,
+// development), and BE-222's graph_discovery (Meta Business Discovery,
+// free, professional accounts only) and apify (the scraper, paid, the
+// rest); ChainFeed tries them in order. Its answer is untrusted data:
+// the service keeps only the posts of the accounts it asked for, with a
+// valid key, link and time (cleanPosts). Adding a provider is one adapter
+// file, its name in config.SocialProviders, one line in the wiring's
+// adapters[ingest.SocialFeed] map and the contract suite
+// (socialfeed_contract_test.go).
+type SocialFeed interface {
+	// Name is the provider's name (ingest_sources.provider_hint, the usage
+	// ledger's provider): lower case letters, digits and '_'.
+	Name() string
+	// Recent returns the posts of req.Accounts published after each
+	// account's Since, and how each account answered. Every account asked
+	// for has an entry in FeedResult.Accounts. A call that fails as a
+	// whole (the provider is down) is an error; FeedResult.Usage still
+	// says what it cost (the provider may bill a failed run).
+	Recent(ctx context.Context, req FeedRequest) (FeedResult, error)
+}

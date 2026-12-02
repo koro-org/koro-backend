@@ -165,3 +165,57 @@ func TestIngest_LLMPricesAndSpendCap(t *testing.T) {
 		}
 	}
 }
+
+// TestIngest_SocialSwitchChainAndPoll (BE-221): the social collection is
+// off by default with no chain, the poll runs at 08:00 and 17:00, posters of
+// posts are read in dev and staging only (auto); the chain names known
+// providers once each, never the fake one in a prod-like environment; the
+// poll cron fires at one minute of the hour.
+func TestIngest_SocialSwitchChainAndPoll(t *testing.T) {
+	t.Parallel()
+	c, err := config.Load[ingestOnly](ingestEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; g.SocialEnabled() || len(g.SocialChain()) != 0 || g.SocialPoll != "0 8,17 * * *" ||
+		!g.SocialImagesEnabled() {
+		t.Fatalf("social defaults = %+v", g)
+	}
+	c, err = config.Load[ingestOnly](ingestEnv("INGEST_SOCIAL_PROVIDER", " ON ", "INGEST_SOCIAL_INSTAGRAM_CHAIN", " fake ,",
+		"INGEST_SOCIAL_POLL", "30 9 * * *"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; !g.SocialEnabled() || strings.Join(g.SocialChain(), ",") != "fake" || g.SocialPoll != "30 9 * * *" {
+		t.Fatalf("social on = %+v %v", g, g.SocialChain())
+	}
+	for env, want := range map[string]bool{"dev": true, "staging": true, "prod": false} {
+		c, err := config.Load[ingestOnly](ingestEnv("APP_ENV", env, "LOG_FORMAT", "json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Ingest.SocialImagesEnabled() != want {
+			t.Errorf("%s: social images = %v, want %v", env, c.Ingest.SocialImagesEnabled(), want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		kv   []string
+		want string
+	}{
+		{"unknown switch", []string{"INGEST_SOCIAL_PROVIDER", "yes"}, "INGEST_SOCIAL_PROVIDER"},
+		{"unknown provider", []string{"INGEST_SOCIAL_INSTAGRAM_CHAIN", "fake,scraper"}, "INGEST_SOCIAL_INSTAGRAM_CHAIN"},
+		{"a provider twice", []string{"INGEST_SOCIAL_INSTAGRAM_CHAIN", "fake,fake"}, "twice"},
+		{"fake in staging", []string{"APP_ENV", "staging", "LOG_FORMAT", "json", "INGEST_SOCIAL_INSTAGRAM_CHAIN", "fake"},
+			"development provider"},
+		{"unknown images switch", []string{"INGEST_SOCIAL_IMAGES", "sometimes"}, "INGEST_SOCIAL_IMAGES"},
+		{"every minute", []string{"INGEST_SOCIAL_POLL", "* 8 * * *"}, "INGEST_SOCIAL_POLL"},
+		{"every ten minutes", []string{"INGEST_SOCIAL_POLL", "*/10 * * * *"}, "INGEST_SOCIAL_POLL"},
+		{"not a cron", []string{"INGEST_SOCIAL_POLL", "twice a day"}, "INGEST_SOCIAL_POLL"},
+	} {
+		_, err := config.Load[ingestOnly](ingestEnv(tc.kv...))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to name %s", tc.name, err, tc.want)
+		}
+	}
+}

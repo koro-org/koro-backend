@@ -22,6 +22,7 @@ type Store interface {
 	ClubStore
 	EventStore
 	UsageStore
+	SocialStore
 }
 
 // SourceFilter narrows ListSources (adminListIngestSources).
@@ -34,6 +35,8 @@ type SourceFilter struct {
 	// zero-yield run count from which a source is silent (Source.Health).
 	Health      SourceHealth
 	SilentAfter int
+	// Handle keeps the social sources of one account (BE-221).
+	Handle string
 }
 
 // SourceStore persists ingest_sources.
@@ -214,4 +217,36 @@ type ReviewQueueStore interface {
 	// status (imported or rejected) and reject_reason (nil unless
 	// rejected); hidden_reason and promoted_event_id are cleared.
 	SetReviewDecision(ctx context.Context, id uuid.UUID, st Status, reject *RejectReason) error
+}
+
+// SocialStore persists what the social collection keeps (BE-221; 000196):
+// the processed posts (no text: key, time, caption hash, outcome), the
+// other sources of a merged event and the accounts that opted out.
+type SocialStore interface {
+	// DueSocialSources returns the enabled social sources of adapters whose
+	// next_run_at is at or before now, earliest first (DueSources never
+	// returns a social source).
+	DueSocialSources(ctx context.Context, adapters []AdapterName, now time.Time, limit int) ([]Source, error)
+	// SeenSocialPosts returns the caption hash of each post of ids already
+	// processed (a post never processed has no key).
+	SeenSocialPosts(ctx context.Context, p Platform, ids []string) (map[string][]byte, error)
+	// UpsertSocialPost writes a processed post (a later read replaces it).
+	UpsertSocialPost(ctx context.Context, r SocialPostRow) error
+	// DeleteSocialPostsBefore deletes up to limit posts processed before
+	// before.
+	DeleteSocialPostsBefore(ctx context.Context, before time.Time, limit int) (int, error)
+	// AddEventSource records that a source also saw an event (a later
+	// sighting by the same source replaces its link and time).
+	AddEventSource(ctx context.Context, r ImportedEventSource) error
+	// ListEventSources returns the other sources of an event, oldest first.
+	ListEventSources(ctx context.Context, eventID uuid.UUID) ([]ImportedEventSource, error)
+	// OptedOut returns the handles of p among handles that opted out.
+	OptedOut(ctx context.Context, p Platform, handles []string) (map[string]bool, error)
+	// InsertOptOut records an opt-out; created is false when it existed.
+	InsertOptOut(ctx context.Context, o SocialOptOut) (created bool, err error)
+	// ForgetSourcePosts deletes what a source's account left: its
+	// processed posts and its sightings of other sources' events (an
+	// opt-out; Meta Platform Terms 3.d: delete on request). It returns how
+	// many rows went.
+	ForgetSourcePosts(ctx context.Context, sourceID uuid.UUID) (int, error)
 }

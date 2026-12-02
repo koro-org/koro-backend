@@ -1,0 +1,209 @@
+package ingest_test
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+	"time"
+	"uuid"
+
+	"koro/internal/ingest"
+	"koro/internal/platform/clock"
+)
+
+// socialSource is a club's Instagram account as a source (000196).
+func socialSource(uni, club uuid.UUID, handle string) ingest.Source {
+	s := src(uni, ingest.KindSocial, ingest.AdapterInstagramPublic)
+	s.URL, s.Host, s.ClubOrgID, s.Handle = "https://www.instagram.com/"+handle+"/", "www.instagram.com", &club, &handle
+	return s
+}
+
+func TestStore_SocialContract_Mem(t *testing.T) {
+	t.Parallel()
+	storeSocialContract(t, func(t *testing.T) (ingest.Store, world) {
+		return ingest.NewMemStore(clock.NewFake(t0).Now), memWorld()
+	})
+}
+
+// storeSocialContract (BE-221): the social sources are never due for
+// fetch_due and only for their adapters' poll; one source per adapter and
+// handle; the hint and the cursor are kept; a social row needs a handle and
+// another kind none; the processed posts by key with their caption hash
+// (replaced on a later read, purged by age, gone with their source); an
+// event's other sources (replaced on a later sighting, gone with the
+// event); the opt-outs once each.
+func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
+	t.Run("social sources", func(t *testing.T) {
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		club := w.club(t, uni)
+		now := t0.Truncate(time.Microsecond)
+		handle := "kulup_" + next()
+		a := socialSource(uni, club, handle)
+		a.Enabled, a.NextRunAt = true, &now
+		if _, created, err := st.InsertSource(ctx, a); err != nil || !created {
+			t.Fatalf("insert social = %v %v", created, err)
+		}
+		dup := socialSource(uni, club, handle)
+		dup.URL = "https://instagram.com/" + handle + "/"
+		if _, _, err := st.InsertSource(ctx, dup); !errors.Is(err, ingest.ErrSourceExists) {
+			t.Fatalf("same account = %v, want source_exists", err)
+		}
+		noHandle := src(uni, ingest.KindSocial, ingest.AdapterInstagramPublic)
+		noHandle.ClubOrgID = &club
+		if _, _, err := st.InsertSource(ctx, noHandle); err == nil {
+			t.Fatal("a social source without a handle was stored")
+		}
+		web := src(uni, ingest.KindEvents, ingest.AdapterHTMLPage)
+		web.Handle = new("kulup")
+		if _, _, err := st.InsertSource(ctx, web); err == nil {
+			t.Fatal("a page source with a handle was stored")
+		}
+		if due, err := st.DueSources(ctx, now, 10); err != nil || len(due) != 0 {
+			t.Fatalf("fetch_due sees social = %d %v", len(due), err)
+		}
+		due, err := st.DueSocialSources(ctx, []ingest.AdapterName{ingest.AdapterInstagramPublic}, now, 10)
+		if err != nil || len(due) != 1 || due[0].ID != a.ID || deref(due[0].Handle) != handle {
+			t.Fatalf("due social = %+v %v", due, err)
+		}
+		if due, _ := st.DueSocialSources(ctx, []ingest.AdapterName{ingest.AdapterXPublic}, now, 10); len(due) != 0 {
+			t.Fatalf("due for x = %d, want 0", len(due))
+		}
+		cur := now.Add(-time.Hour)
+		due[0].ProviderHint, due[0].CursorAt = new("apify"), &cur
+		if err := st.UpdateSource(ctx, due[0]); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := st.GetSource(ctx, a.ID)
+		if deref(got.ProviderHint) != "apify" || got.CursorAt == nil || !got.CursorAt.Equal(cur) {
+			t.Fatalf("hint/cursor = %v %v", got.ProviderHint, got.CursorAt)
+		}
+		if rows, err := st.ListSources(ctx, ingest.SourceFilter{Kind: ingest.KindSocial, Handle: handle}, nil, 10); err != nil ||
+			len(rows) != 1 {
+			t.Fatalf("by handle = %d %v", len(rows), err)
+		}
+	})
+
+	t.Run("processed posts", func(t *testing.T) {
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		s := socialSource(uni, w.club(t, uni), "posts_"+next())
+		if _, _, err := st.InsertSource(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		now := t0.Truncate(time.Microsecond)
+		id := "Cx" + next()
+		row := ingest.SocialPostRow{Platform: ingest.PlatformInstagram, ExternalID: id, SourceID: s.ID,
+			PostedAt: now.Add(-time.Hour), CaptionSHA256: fp("v1"), ProcessedAt: now, Outcome: ingest.PostFiltered}
+		if err := st.UpsertSocialPost(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		row.CaptionSHA256, row.Outcome = fp("v2"), ingest.PostImported
+		if err := st.UpsertSocialPost(ctx, row); err != nil {
+			t.Fatalf("a later read: %v", err)
+		}
+		seen, err := st.SeenSocialPosts(ctx, ingest.PlatformInstagram, []string{id, "unknown"})
+		if err != nil || len(seen) != 1 || !bytes.Equal(seen[id], fp("v2")) {
+			t.Fatalf("seen = %v %v", seen, err)
+		}
+		if seen, _ := st.SeenSocialPosts(ctx, ingest.PlatformX, []string{id}); len(seen) != 0 {
+			t.Fatal("a post of another platform was seen")
+		}
+		bad := row
+		bad.Outcome = "maybe"
+		if err := st.UpsertSocialPost(ctx, bad); err == nil {
+			t.Fatal("an unknown outcome was stored")
+		}
+		if n, err := st.DeleteSocialPostsBefore(ctx, now, 10); err != nil || n != 0 {
+			t.Fatalf("purge before = %d %v", n, err)
+		}
+		if n, err := st.DeleteSocialPostsBefore(ctx, now.Add(time.Second), 10); err != nil || n != 1 {
+			t.Fatalf("purge = %d %v", n, err)
+		}
+	})
+
+	t.Run("event sources and opt-outs", func(t *testing.T) {
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		club := w.club(t, uni)
+		web := src(uni, ingest.KindEvents, ingest.AdapterHTMLPage)
+		ig := socialSource(uni, club, "both_"+next())
+		for _, s := range []ingest.Source{web, ig} {
+			if _, _, err := st.InsertSource(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e := importedEvent(uni, &club, t0.Add(48*time.Hour))
+		e.SourceID = &web.ID
+		if err := st.InsertEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		seen := t0.Truncate(time.Microsecond)
+		r := ingest.ImportedEventSource{ImportedEventID: e.ID, SourceID: ig.ID, URL: "https://www.instagram.com/p/A1/", SeenAt: seen}
+		if err := st.AddEventSource(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		r.URL, r.SeenAt = "https://www.instagram.com/p/B2/", seen.Add(time.Hour)
+		if err := st.AddEventSource(ctx, r); err != nil {
+			t.Fatalf("a later sighting: %v", err)
+		}
+		got, err := st.ListEventSources(ctx, e.ID)
+		if err != nil || len(got) != 1 || got[0].URL != r.URL || !got[0].SeenAt.Equal(r.SeenAt) {
+			t.Fatalf("event sources = %+v %v", got, err)
+		}
+		if err := st.DeleteEvent(ctx, e.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := st.ListEventSources(ctx, e.ID); len(got) != 0 {
+			t.Fatalf("event sources after the event = %d", len(got))
+		}
+		e2 := importedEvent(uni, &club, t0.Add(72*time.Hour))
+		if err := st.InsertEvent(ctx, e2); err != nil {
+			t.Fatal(err)
+		}
+		r.ImportedEventID = e2.ID
+		if err := st.AddEventSource(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertSocialPost(ctx, ingest.SocialPostRow{Platform: ingest.PlatformInstagram, ExternalID: "F" + next(),
+			SourceID: ig.ID, PostedAt: seen, CaptionSHA256: fp("c"), ProcessedAt: seen, Outcome: ingest.PostMerged}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := st.ForgetSourcePosts(ctx, ig.ID); err != nil || n != 2 {
+			t.Fatalf("forget = %d %v", n, err)
+		}
+		if got, _ := st.ListEventSources(ctx, e2.ID); len(got) != 0 {
+			t.Fatalf("sightings after forget = %d", len(got))
+		}
+
+		h := "gone_" + next()
+		o := ingest.SocialOptOut{Platform: ingest.PlatformInstagram, Handle: h}
+		if created, err := st.InsertOptOut(ctx, o); err != nil || !created {
+			t.Fatalf("opt-out = %v %v", created, err)
+		}
+		if created, err := st.InsertOptOut(ctx, o); err != nil || created {
+			t.Fatalf("opt-out again = %v %v", created, err)
+		}
+		out, err := st.OptedOut(ctx, ingest.PlatformInstagram, []string{h, "other"})
+		if err != nil || !out[h] || out["other"] {
+			t.Fatalf("opted out = %v %v", out, err)
+		}
+		if out, _ := st.OptedOut(ctx, ingest.PlatformX, []string{h}); out[h] {
+			t.Fatal("an opt-out of another platform counted")
+		}
+	})
+}
+
+func deref[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
+}

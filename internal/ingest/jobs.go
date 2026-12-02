@@ -32,6 +32,10 @@ func (m Module) Jobs() []queue.Job {
 			Timeout: 5 * time.Minute, MaxRetry: 1, Handle: m.svc.fetchDue},
 		{Name: PurgeExpiredJobName, Cron: "40 3 * * *", Queue: queue.Low, Unique: 23 * time.Hour,
 			Handle: m.svc.purgeExpired},
+		// BE-221: a poll may take long (one extractor call per post with an
+		// event signal); never two at once.
+		{Name: SocialPollJobName, Cron: m.svc.d.Config.SocialPoll, Queue: queue.Low, Unique: 50 * time.Minute,
+			Timeout: 45 * time.Minute, MaxRetry: 1, Handle: m.svc.socialPoll},
 	}
 }
 
@@ -82,7 +86,13 @@ func (s *service) purgeExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	posts, err := db.Batches(ctx, s.d.Tx, purgeBatch, func(ctx context.Context) (int, error) {
+		return s.d.Store.DeleteSocialPostsBefore(ctx, now.Add(-s.d.Config.SocialPostRetention), purgeBatch)
+	})
+	if err != nil {
+		return err
+	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest purge", slog.Int("imported_events", events), slog.Int("runs", runs),
-		slog.Int("sitemap_pages", children), slog.Int("usage_rows", usage))
+		slog.Int("sitemap_pages", children), slog.Int("usage_rows", usage), slog.Int("social_posts", posts))
 	return nil
 }

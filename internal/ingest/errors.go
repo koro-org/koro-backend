@@ -29,6 +29,11 @@ var (
 	// prod until the lawyer's review): paste the post text instead.
 	ErrQuickImportImagesOff = problem.New(problem.Invalid, "ingest.quick_import_images_off",
 		"Reading posters is turned off; paste the post text")
+	// ErrAccountOptedOut: the social account's owner asked that it not be
+	// read (BE-221, ingest_social_optouts): it is never added or enabled
+	// again.
+	ErrAccountOptedOut = problem.New(problem.Invalid, "ingest.account_opted_out",
+		"This account's owner asked that it not be read")
 )
 
 // errUnavailable: a late-bound dependency is missing (503).

@@ -47,7 +47,8 @@ func TestWire_IngestBuildsJobsAndSubscription(t *testing.T) {
 		}
 	}
 	slices.Sort(jobs)
-	want := []string{"ingest.fetch_due @every 1m low", "ingest.purge_expired 40 3 * * * low"}
+	want := []string{"ingest.fetch_due @every 1m low", "ingest.purge_expired 40 3 * * * low",
+		"ingest.social_poll 0 8,17 * * * low"}
 	if !slices.Equal(jobs, want) {
 		t.Fatalf("jobs = %v, want %v", jobs, want)
 	}
@@ -91,6 +92,62 @@ func TestWire_IngestExtractorSelectedByConfig(t *testing.T) {
 	}
 	if _, err := extractors(config.Ingest{}, log).pick("INGEST_EXTRACTOR_PROVIDER", "gpt"); err == nil {
 		t.Fatal("an unknown extractor was accepted")
+	}
+}
+
+// publishingExtractor stands for the language model in the wiring tests:
+// the fake extractor's patterns, but it may publish.
+type publishingExtractor struct{ ingest.FakeExtractor }
+
+func (publishingExtractor) Publishable() bool { return true }
+
+// TestWire_IngestSocialChainsByConfig (BE-221): the social collection is
+// off unless INGEST_SOCIAL_PROVIDER=on; on, it stays off without a
+// publishing extractor (the fake one or none: saha testi B-03); with one it
+// builds Instagram's chain from INGEST_SOCIAL_INSTAGRAM_CHAIN, whose every
+// name has one constructor.
+func TestWire_IngestSocialChainsByConfig(t *testing.T) {
+	t.Parallel()
+	log := obs.Discard()
+	if got, want := socialFeeds().names(), slices.Sorted(slices.Values(config.SocialProviders())); !slices.Equal(got, want) {
+		t.Fatalf("wired social providers %v, configuration accepts %v", got, want)
+	}
+	load := func(kv ...string) config.Ingest {
+		t.Helper()
+		env := map[string]string{"APP_ENV": "dev"}
+		for i := 0; i+1 < len(kv); i += 2 {
+			env[kv[i]] = kv[i+1]
+		}
+		cfg, err := config.Load[struct {
+			config.Common
+			Ingest config.Ingest
+		}](env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Ingest
+	}
+	off := load()
+	on := load("INGEST_SOCIAL_PROVIDER", "on", "INGEST_SOCIAL_INSTAGRAM_CHAIN", "fake")
+	for _, tc := range []struct {
+		name string
+		cfg  config.Ingest
+		x    ingest.Extractor
+		want bool
+	}{
+		{"off", off, publishingExtractor{}, false},
+		{"on with the fake extractor", on, ingest.FakeExtractor{}, false},
+		{"on without an extractor", on, nil, false},
+		{"on with the language model", on, publishingExtractor{}, true},
+	} {
+		feeds, err := socialChains(tc.cfg, tc.x, log)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		chain, ok := feeds[ingest.PlatformInstagram].(*ingest.ChainFeed)
+		if ok != tc.want || (ok && chain.Name() != config.SocialProviderFake) {
+			t.Errorf("%s: instagram feed = %T, want a chain: %v", tc.name, feeds[ingest.PlatformInstagram], tc.want)
+		}
 	}
 }
 

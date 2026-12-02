@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,34 @@ type Ingest struct {
 	// spend on the admin's summary.
 	MonthlySpendCapUSD string `env:"INGEST_MONTHLY_SPEND_CAP_USD" envDefault:"50"`
 
+	// SocialProvider is the switch of the social collection
+	// (INGEST_SOCIAL_PROVIDER; BE-221, R-006 §4.3): "off" (the default) or
+	// "on". On, ingest.social_poll reads the clubs' social accounts through
+	// each platform's chain, and only with a publishing extractor: with the
+	// fake one or none (claude without a key) it is forced off (said at
+	// start; saha testi B-03). INGEST_MONTHLY_SPEND_CAP_USD stops it, and
+	// the pipeline's extraction, when the month's spend reaches it.
+	SocialProvider string `env:"INGEST_SOCIAL_PROVIDER" envDefault:"off"`
+	// SocialInstagramChain lists the providers tried in order for an
+	// Instagram account (INGEST_SOCIAL_INSTAGRAM_CHAIN, comma separated;
+	// SocialProviders): empty, Instagram is not read. fake is a
+	// development provider (never in staging or prod); BE-222 adds
+	// graph_discovery and apify.
+	SocialInstagramChain string `env:"INGEST_SOCIAL_INSTAGRAM_CHAIN"`
+	// SocialPoll is the cron of ingest.social_poll (Europe/Istanbul; R-006
+	// K-10: twice a day). Its runs must be at least an hour apart.
+	SocialPoll string `env:"INGEST_SOCIAL_POLL" envDefault:"0 8,17 * * *"`
+	// SocialImages decides whether a social post's images go to the
+	// extractor when its caption gives no date (INGEST_SOCIAL_IMAGES; R-006
+	// K-5, the quick import's rule Q-70): "auto" (dev and staging on, prod
+	// off until the lawyer's review), "enabled" or "disabled".
+	SocialImages string `env:"INGEST_SOCIAL_IMAGES" envDefault:"auto"`
+
+	// socialChain is SocialInstagramChain parsed; socialImagesOn
+	// SocialImages resolved for APP_ENV.
+	socialChain    []string
+	socialImagesOn bool
+
 	// prices is LLMPrices parsed by validate; capMicros MonthlySpendCapUSD.
 	prices    map[string]LLMPrice
 	capMicros int64
@@ -115,6 +144,47 @@ const (
 // ExtractorProviders lists the accepted INGEST_EXTRACTOR_PROVIDER values;
 // cmd/koro has one constructor per name (wire_ingest.go).
 func ExtractorProviders() []string { return []string{ExtractorFake, ExtractorClaude} }
+
+// Social provider names (INGEST_SOCIAL_<PLATFORM>_CHAIN; BE-221).
+const (
+	SocialProviderFake = "fake"
+)
+
+// SocialProviders lists the accepted names of a social chain; cmd/koro has
+// one constructor per name (wire_ingest.go socialFeeds). BE-222 adds
+// graph_discovery and apify.
+func SocialProviders() []string { return []string{SocialProviderFake} }
+
+// SocialEnabled is INGEST_SOCIAL_PROVIDER=on.
+func (g Ingest) SocialEnabled() bool { return g.SocialProvider == "on" }
+
+// SocialChain is INGEST_SOCIAL_INSTAGRAM_CHAIN parsed (a copy; empty: off).
+func (g Ingest) SocialChain() []string { return append([]string(nil), g.socialChain...) }
+
+// SocialImagesEnabled is INGEST_SOCIAL_IMAGES resolved for APP_ENV. The
+// zero value (no configuration) is false.
+func (g Ingest) SocialImagesEnabled() bool { return g.socialImagesOn }
+
+// parseSocialChain reads a comma separated chain: known names, each once,
+// none of development in a prod-like environment.
+func parseSocialChain(c Common, key, s string) ([]string, error) {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		n = strings.ToLower(strings.TrimSpace(n))
+		switch {
+		case n == "":
+			continue
+		case !slices.Contains(SocialProviders(), n):
+			return nil, fmt.Errorf("%s: %q is not %s", key, n, orList(SocialProviders()))
+		case slices.Contains(out, n):
+			return nil, fmt.Errorf("%s: %s twice", key, n)
+		case n == SocialProviderFake && c.ProdLike():
+			return nil, fmt.Errorf("%s=%s is a development provider, which is not allowed in %s", key, n, c.Env)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
 
 // SourceDefaultEnabled is INGEST_SOURCE_DEFAULT resolved for APP_ENV: a
 // new source starts enabled (auto: dev and staging) or disabled (auto: prod,
@@ -223,6 +293,22 @@ func (g *Ingest) validate(c Common) error {
 	}
 	if g.imagesOn, err = autoSwitch(c, "INGEST_QUICK_IMPORT_IMAGES", &g.QuickImportImages); err != nil {
 		errs = append(errs, err)
+	}
+	if g.socialImagesOn, err = autoSwitch(c, "INGEST_SOCIAL_IMAGES", &g.SocialImages); err != nil {
+		errs = append(errs, err)
+	}
+	if g.SocialProvider = strings.ToLower(strings.TrimSpace(g.SocialProvider)); g.SocialProvider != "on" &&
+		g.SocialProvider != "off" {
+		errs = append(errs, fmt.Errorf("INGEST_SOCIAL_PROVIDER must be on or off (got %q)", g.SocialProvider))
+	}
+	if g.socialChain, err = parseSocialChain(c, "INGEST_SOCIAL_INSTAGRAM_CHAIN", g.SocialInstagramChain); err != nil {
+		errs = append(errs, err)
+	}
+	if f := strings.Fields(g.SocialPoll); len(f) != 5 || f[0] == "*" || strings.Contains(f[0], "/") ||
+		strings.Contains(f[0], ",") || strings.Contains(f[0], "-") {
+		// One minute of the hour: the poll's Unique (50 min) must stay
+		// shorter than its period (queue).
+		errs = append(errs, errors.New("INGEST_SOCIAL_POLL must be a five-field cron with one minute (e.g. \"0 8,17 * * *\")"))
 	}
 	if g.BotInfoURL != "" {
 		if u, err := url.Parse(g.BotInfoURL); err != nil || u.Scheme != "https" || u.Host == "" ||

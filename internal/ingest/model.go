@@ -17,10 +17,14 @@ type Kind string
 const (
 	KindClubList Kind = "club_list" // a university's official club list
 	KindEvents   Kind = "events"    // an events page, feed, sitemap or JSON
+	// KindSocial is a club's public social account (BE-221, R-006 §4.4):
+	// read through a SocialFeed provider by ingest.social_poll, never
+	// fetched by ingest.fetch_due; its handle is the account.
+	KindSocial Kind = "social"
 )
 
 // Valid reports whether k is a known kind.
-func (k Kind) Valid() bool { return k == KindClubList || k == KindEvents }
+func (k Kind) Valid() bool { return k == KindClubList || k == KindEvents || k == KindSocial }
 
 // AdapterName is ingest_sources.adapter: the SourceAdapter that reads the
 // fetched body (adapters.go).
@@ -39,13 +43,21 @@ const (
 	AdapterClubListSU     AdapterName = "clublist_sabanci"
 	AdapterClubListMETU   AdapterName = "clublist_metu"
 	AdapterClubListITU    AdapterName = "clublist_itu"
+	// The social accounts (KindSocial; BE-221): the platform's public
+	// account read by the platform's SocialFeed (social_source.go).
+	AdapterInstagramPublic AdapterName = "instagram_public"
+	AdapterXPublic         AdapterName = "x_public"
+	AdapterFacebookPublic  AdapterName = "facebook_public"
+	AdapterTikTokPublic    AdapterName = "tiktok_public"
+	AdapterLinkedInPublic  AdapterName = "linkedin_public"
 )
 
 // AdapterNames lists every adapter name of the CHECK constraint.
 func AdapterNames() []AdapterName {
 	return []AdapterName{AdapterHTMLPage, AdapterJSONAPI, AdapterRSS, AdapterSitemap, AdapterInstagramGraph,
 		AdapterManualPaste, AdapterClubListYTU, AdapterClubListBOUN, AdapterClubListSU, AdapterClubListMETU,
-		AdapterClubListITU}
+		AdapterClubListITU, AdapterInstagramPublic, AdapterXPublic, AdapterFacebookPublic, AdapterTikTokPublic,
+		AdapterLinkedInPublic}
 }
 
 // Valid reports whether a is a known adapter name.
@@ -64,6 +76,9 @@ const (
 	// club's (its name missing, another script, another domain; BE-216,
 	// saha testi B-07): a platform admin checks it before it runs again.
 	PausedContentMismatch PausedReason = "content_mismatch"
+	// PausedOptOut: the account's owner asked that it not be read
+	// (ingest_social_optouts, R-006 §4.8); never enabled again.
+	PausedOptOut PausedReason = "optout"
 )
 
 // Outcome is ingest_runs.outcome.
@@ -271,9 +286,17 @@ type Source struct {
 	// BE-233, R-006 §4.7). false (the zero value) sends every event of a
 	// club source to the review queue: a new way of finding sources is
 	// unverified until it says otherwise.
-	ClubVerified bool      `gorm:"column:club_verified"`
-	CreatedAt    time.Time `gorm:"column:created_at;->"`
-	UpdatedAt    time.Time `gorm:"column:updated_at;->"`
+	ClubVerified bool `gorm:"column:club_verified"`
+	// Handle is a social source's account (lower case; KindSocial only).
+	Handle *string `gorm:"column:handle"`
+	// ProviderHint is the SocialFeed that last read the account (a chain
+	// starts there next time; KindSocial only).
+	ProviderHint *string `gorm:"column:provider_hint"`
+	// CursorAt is the time of the newest post of the account processed so
+	// far: the next poll asks only for later ones (KindSocial only).
+	CursorAt  *time.Time `gorm:"column:cursor_at"`
+	CreatedAt time.Time  `gorm:"column:created_at;->"`
+	UpdatedAt time.Time  `gorm:"column:updated_at;->"`
 }
 
 // TableName implements gorm's Tabler.
@@ -373,3 +396,61 @@ func (e ImportedEvent) End() time.Time {
 	}
 	return e.StartsAt
 }
+
+// PostOutcome is ingest_social_posts.outcome: what became of a post.
+type PostOutcome string
+
+// Post outcomes.
+const (
+	PostFiltered PostOutcome = "filtered" // no event signal (or too old): the extractor never saw it
+	PostNoEvent  PostOutcome = "no_event" // the extractor found no event in it
+	PostImported PostOutcome = "imported" // an event of it is public
+	PostQueued   PostOutcome = "queued"   // its events wait for review (pending_review)
+	PostMerged   PostOutcome = "merged"   // its event was already known (another source or post)
+	PostRejected PostOutcome = "rejected" // the extractor's answer failed validation
+)
+
+// PostOutcomes lists the outcomes (ingest_social_posts_outcome_chk).
+func PostOutcomes() []PostOutcome {
+	return []PostOutcome{PostFiltered, PostNoEvent, PostImported, PostQueued, PostMerged, PostRejected}
+}
+
+// SocialPostRow is one ingest_social_posts row: a processed post, without
+// its text or images (R-006 §4.5; deleted SocialPostRetention after).
+type SocialPostRow struct {
+	Platform      Platform    `gorm:"column:platform;primaryKey"`
+	ExternalID    string      `gorm:"column:external_id;primaryKey"`
+	SourceID      uuid.UUID   `gorm:"type:uuid;column:source_id"`
+	PostedAt      time.Time   `gorm:"column:posted_at"`
+	CaptionSHA256 []byte      `gorm:"column:caption_sha256"`
+	ProcessedAt   time.Time   `gorm:"column:processed_at"`
+	Outcome       PostOutcome `gorm:"column:outcome"`
+}
+
+// TableName implements gorm's Tabler.
+func (SocialPostRow) TableName() string { return "ingest_social_posts" }
+
+// ImportedEventSource is one imported_event_sources row: another source
+// that saw an event (tekilleştirme v2, R-006 §4.6); the first is
+// imported_events.source_id.
+type ImportedEventSource struct {
+	ImportedEventID uuid.UUID `gorm:"type:uuid;column:imported_event_id;primaryKey"`
+	SourceID        uuid.UUID `gorm:"type:uuid;column:source_id;primaryKey"`
+	URL             string    `gorm:"column:url"`
+	SeenAt          time.Time `gorm:"column:seen_at"`
+}
+
+// TableName implements gorm's Tabler.
+func (ImportedEventSource) TableName() string { return "imported_event_sources" }
+
+// SocialOptOut is one ingest_social_optouts row: an account whose owner
+// asked that it not be read (R-006 §4.8). Permanent: a source of it never
+// runs again and discovery never adds it back.
+type SocialOptOut struct {
+	Platform  Platform  `gorm:"column:platform;primaryKey"`
+	Handle    string    `gorm:"column:handle;primaryKey"`
+	CreatedAt time.Time `gorm:"column:created_at"`
+}
+
+// TableName implements gorm's Tabler.
+func (SocialOptOut) TableName() string { return "ingest_social_optouts" }

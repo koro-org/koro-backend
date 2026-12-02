@@ -1,0 +1,183 @@
+package ingest
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"time"
+	"uuid"
+)
+
+// The social part of MemStore (000196), under MemStore's mutex.
+type memSocial struct {
+	posts   map[socialRowKey]SocialPostRow
+	sources map[eventSourceKey]ImportedEventSource
+	optouts map[socialRowKey]SocialOptOut
+}
+
+type socialRowKey struct {
+	platform Platform
+	id       string // external_id or handle
+}
+
+type eventSourceKey struct{ event, source uuid.UUID }
+
+func newMemSocial() memSocial {
+	return memSocial{posts: map[socialRowKey]SocialPostRow{}, sources: map[eventSourceKey]ImportedEventSource{},
+		optouts: map[socialRowKey]SocialOptOut{}}
+}
+
+// dropSource applies the cascades of a deleted source.
+func (m memSocial) dropSource(id uuid.UUID) {
+	for k, r := range m.posts {
+		if r.SourceID == id {
+			delete(m.posts, k)
+		}
+	}
+	for k := range m.sources {
+		if k.source == id {
+			delete(m.sources, k)
+		}
+	}
+}
+
+// dropEvent applies the cascade of a deleted event.
+func (m memSocial) dropEvent(id uuid.UUID) {
+	for k := range m.sources {
+		if k.event == id {
+			delete(m.sources, k)
+		}
+	}
+}
+
+// DueSocialSources implements Store.
+func (s *MemStore) DueSocialSources(_ context.Context, adapters []AdapterName, now time.Time, limit int) ([]Source, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Source
+	for _, r := range s.sources {
+		if r.Enabled && r.Kind == KindSocial && slices.Contains(adapters, r.Adapter) && r.NextRunAt != nil &&
+			!r.NextRunAt.After(now) {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b Source) int {
+		return cmp.Or(a.NextRunAt.Compare(*b.NextRunAt), a.ID.Compare(b.ID))
+	})
+	return head(out, limit), nil
+}
+
+// SeenSocialPosts implements Store.
+func (s *MemStore) SeenSocialPosts(_ context.Context, p Platform, ids []string) (map[string][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string][]byte{}
+	for _, id := range ids {
+		if r, ok := s.social.posts[socialRowKey{p, id}]; ok {
+			out[id] = slices.Clone(r.CaptionSHA256)
+		}
+	}
+	return out, nil
+}
+
+// UpsertSocialPost implements Store.
+func (s *MemStore) UpsertSocialPost(_ context.Context, r SocialPostRow) error {
+	if !r.Platform.Valid() || !externalIDRe.MatchString(r.ExternalID) || len(r.CaptionSHA256) != 32 ||
+		!slices.Contains(PostOutcomes(), r.Outcome) || r.PostedAt.IsZero() || r.ProcessedAt.IsZero() {
+		return errCheck
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sources[r.SourceID]; !ok {
+		return errConflict
+	}
+	s.social.posts[socialRowKey{r.Platform, r.ExternalID}] = r
+	return nil
+}
+
+// DeleteSocialPostsBefore implements Store.
+func (s *MemStore) DeleteSocialPostsBefore(_ context.Context, before time.Time, limit int) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, r := range s.social.posts {
+		if n < limit && r.ProcessedAt.Before(before) {
+			delete(s.social.posts, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
+// AddEventSource implements Store.
+func (s *MemStore) AddEventSource(_ context.Context, r ImportedEventSource) error {
+	if r.URL == "" || len(r.URL) > 2048 || r.SeenAt.IsZero() {
+		return errCheck
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.events[r.ImportedEventID]; !ok {
+		return errConflict
+	}
+	if _, ok := s.sources[r.SourceID]; !ok {
+		return errConflict
+	}
+	s.social.sources[eventSourceKey{r.ImportedEventID, r.SourceID}] = r
+	return nil
+}
+
+// ListEventSources implements Store.
+func (s *MemStore) ListEventSources(_ context.Context, eventID uuid.UUID) ([]ImportedEventSource, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []ImportedEventSource
+	for k, r := range s.social.sources {
+		if k.event == eventID {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b ImportedEventSource) int {
+		return cmp.Or(a.SeenAt.Compare(b.SeenAt), a.SourceID.Compare(b.SourceID))
+	})
+	return out, nil
+}
+
+// OptedOut implements Store.
+func (s *MemStore) OptedOut(_ context.Context, p Platform, handles []string) (map[string]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for _, h := range handles {
+		if _, ok := s.social.optouts[socialRowKey{p, h}]; ok {
+			out[h] = true
+		}
+	}
+	return out, nil
+}
+
+// InsertOptOut implements Store.
+func (s *MemStore) InsertOptOut(_ context.Context, o SocialOptOut) (bool, error) {
+	if !o.Platform.Valid() || !handleRe.MatchString(o.Handle) {
+		return false, errCheck
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := socialRowKey{o.Platform, o.Handle}
+	if _, ok := s.social.optouts[k]; ok {
+		return false, nil
+	}
+	if o.CreatedAt.IsZero() {
+		o.CreatedAt = s.stamp()
+	}
+	s.social.optouts[k] = o
+	return true, nil
+}
+
+// ForgetSourcePosts implements Store.
+func (s *MemStore) ForgetSourcePosts(_ context.Context, sourceID uuid.UUID) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.social.posts) + len(s.social.sources)
+	s.social.dropSource(sourceID)
+	return n - len(s.social.posts) - len(s.social.sources), nil
+}

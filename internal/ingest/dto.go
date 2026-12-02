@@ -119,8 +119,9 @@ type IngestRunDTO struct {
 // IngestSourceDTO is a source on the admin surface (no body, no hash).
 type IngestSourceDTO struct {
 	ID            uuid.UUID  `json:"id"`
-	Kind          string     `json:"kind" enum:"club_list,events"`
+	Kind          string     `json:"kind" enum:"club_list,events,social"`
 	Adapter       string     `json:"adapter"`
+	Handle        string     `json:"handle,omitempty" doc:"A social source's account (kind social)"`
 	URL           string     `json:"url"`
 	Host          string     `json:"host"`
 	Label         string     `json:"label"`
@@ -129,7 +130,7 @@ type IngestSourceDTO struct {
 	ParentID      *uuid.UUID `json:"parent_id,omitempty" doc:"The sitemap that named this page (fetched once)"`
 	IntervalHours int        `json:"interval_hours" doc:"0: fetched once"`
 	Enabled       bool       `json:"enabled"`
-	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch"`
+	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch,optout"`
 	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
 	FailCount     int        `json:"fail_count"`
 	ZeroYieldRuns int        `json:"zero_yield_runs" doc:"Successful runs in a row that found nothing"`
@@ -233,7 +234,7 @@ func toSourceDTO(s Source) IngestSourceDTO {
 		UniversityID: s.UniversityID, ClubID: s.ClubOrgID, ParentID: s.ParentID, IntervalHours: s.IntervalSeconds / 3600,
 		Enabled: s.Enabled, NextRunAt: s.NextRunAt, FailCount: s.FailCount, ZeroYieldRuns: s.ZeroYieldRuns,
 		LastError: deref(s.LastError), LastStatus: s.LastStatus, LastYield: s.LastYield, LastFetchedAt: s.LastFetchedAt,
-		LastOKAt: s.LastOKAt, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
+		LastOKAt: s.LastOKAt, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt, Handle: deref(s.Handle),
 	}
 	if s.PausedReason != nil {
 		d.PausedReason = string(*s.PausedReason)
@@ -318,4 +319,13 @@ func toQuickImportDTO(r QuickImportResult) QuickImportResultDTO {
 		}
 	}
 	return out
+}
+
+// SocialOptOutDTO says what an opt-out changed (BE-221).
+type SocialOptOutDTO struct {
+	Platform      string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin"`
+	Handle        string `json:"handle"`
+	Created       bool   `json:"created" doc:"false: the account had opted out already"`
+	SourcesPaused int    `json:"sources_paused"`
+	EventsHidden  int    `json:"events_hidden"`
 }

@@ -93,6 +93,9 @@ type ValidEvent struct {
 	Organizer  string
 	Evidence   string
 	Confidence float64
+	// PersonInTitle: the title may name a person (titleNamesPerson, BE-219):
+	// the event is never public before a platform admin looked at it.
+	PersonInTitle bool
 }
 
 // Rejection reasons (logged and counted, never shown).
@@ -154,7 +157,7 @@ func validateCandidate(c Candidate, docs []Document, today time.Time, loc *time.
 		return ValidEvent{}, rejectWindow
 	}
 	out := ValidEvent{Doc: c.Doc, Title: title, StartsAt: start, AllDay: allDay, Evidence: ev, Confidence: conf,
-		Category: CategoryOther, Organizer: strings.TrimSpace(c.Organizer)}
+		Category: CategoryOther, Organizer: strings.TrimSpace(c.Organizer), PersonInTitle: titleNamesPerson(c.Title)}
 	if end, ok := endOf(c, start, loc); ok {
 		out.EndsAt = &end
 	}

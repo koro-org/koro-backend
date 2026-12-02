@@ -182,7 +182,8 @@ func TestPipeline_Events_MaskValidateDedupe(t *testing.T) {
 		return ingest.Extraction{InputTokens: 900, OutputTokens: 60, Candidates: []ingest.Candidate{
 			{Doc: 0, Title: "Film Gösterimi", StartDate: "2026-11-11", StartTime: "18:00", EndTime: "21:30", YearStated: true,
 				Location: "Fizik U-2", Category: "culture", Organizer: "SİNEMA TOPLULUĞU",
-				Evidence: `11 Kasım 2026 Çarşamba 18:00-21:30 arasında Fizik U-2`, Confidence: 0.95},
+				Evidence: `Dönemin ilk gösterimi 11 Kasım 2026 Çarşamba 18:00-21:30 arasında Fizik U-2 salonunda. Herkesi ` +
+					`bekliyoruz; gösterimden sonra filmi birlikte konuşacağız.`, Confidence: 0.95},
 			{Doc: 0, Title: "Uydurma Etkinlik", StartDate: "2026-11-20", YearStated: true,
 				Evidence: "20 KASIM 2026 UYDURMA ETKİNLİK", Confidence: 0.9},
 		}}, nil

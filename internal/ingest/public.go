@@ -45,6 +45,9 @@ type EventView struct {
 	Event      ImportedEvent
 	Club       *ClubRef
 	SourceHost string
+	// EvidenceGaps are the fields the evidence quote does not show (the
+	// admin surface only: adminViews; BE-233).
+	EvidenceGaps []string
 }
 
 // EventPage is a page of imported events.

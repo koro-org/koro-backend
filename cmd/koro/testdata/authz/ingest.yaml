@@ -1,4 +1,5 @@
-# Authz matrix of the ingest module (03 §5.25, 04 §2.25 doc patches; BE-210, BE-211, BE-231). 20 operations × 18 personas.
+# Authz matrix of the ingest module (03 §5.25, 04 §2.25 doc patches; BE-210, BE-211, BE-231, BE-233). 22 operations ×
+# 18 personas.
 # The collected events are public (P): every persona — anonymous included — lists and reads them and may ask
 # that one be removed (202; it is hidden at once). The suggestions are the club's management surface (03 §3.6):
 # the club's club_admin lists, promotes (an ordinary draft, events.event.create) and rejects; a club member
@@ -7,7 +8,8 @@
 # fields, nothing stored) is the club_admin's alone, like createEvent: a member 403, everyone else 404, platform
 # staff 403 (platform_admin too). Every other operation is the admin surface (03 §7.2-3):
 # platform_admin only, 403 without the role. Another club's imported event on a club's path is 404 (06 H-38:
-# the scope comes from the row).
+# the scope comes from the row). The review queue (BE-233, Q-82): an event pending review is off the public
+# surface (404 for everyone); only platform_admin lists, approves and rejects it (ingest.imported_event.moderate).
 version: 1
 groups:
   no_platform_role_ing: [user_unverified, student, student_minor, club_member, club_admin, other_club_admin,
@@ -37,6 +39,10 @@ operations:
       - name: hidden
         path_params: { imported_event_id: ingest_event_hidden }
         note: a hidden event is off the public surface
+        expect: { "@all": 404 }
+      - name: pending_review
+        path_params: { imported_event_id: ingest_event_pending }
+        note: an event of the review queue is off the public surface until a platform admin approves it (Q-82)
         expect: { "@all": 404 }
       - name: unknown
         path_params: { imported_event_id: "literal:00000000-0000-7000-8000-0000000000e1" }
@@ -182,6 +188,9 @@ operations:
       - name: hidden
         query: { status: hidden }
         expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+      - name: review_queue
+        query: { status: pending_review }
+        expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
 
   adminSetImportedEventStatus:
     method: POST
@@ -190,6 +199,30 @@ operations:
     path_params: { imported_event_id: ingest_event_a }
     body: bodies/ingest/status.json
     expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+
+  adminApproveImportedEvent:
+    method: POST
+    path: /api/v1/admin/ingest/imported-events/{imported_event_id}/approve
+    action: ingest.imported_event.moderate
+    path_params: { imported_event_id: ingest_event_pending }
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+    variants:
+      - name: published_already
+        path_params: { imported_event_id: ingest_event_a }
+        note: already public; approval takes only an event of the review queue or one rejected from it (409 ingest.invalid_state)
+        expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 409 }
+
+  adminRejectImportedEvent:
+    method: POST
+    path: /api/v1/admin/ingest/imported-events/{imported_event_id}/reject
+    action: ingest.imported_event.moderate
+    path_params: { imported_event_id: ingest_event_pending }
+    body: bodies/ingest/reject.json
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+    variants:
+      - name: unknown
+        path_params: { imported_event_id: "literal:00000000-0000-7000-8000-0000000000e5" }
+        expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 404 }
 
   adminDeleteImportedEvent:
     method: DELETE

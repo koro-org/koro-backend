@@ -869,7 +869,18 @@ components:
           format: date-time
           type: string
         evidence:
+          description: The quote of the source the event was read from
           type: string
+        evidence_missing:
+          description: "The fields the evidence quote does not show: check them at the source (source_url)"
+          items:
+            enum:
+              - title
+              - starts_at
+              - ends_at
+              - location_text
+            type: string
+          type: array
         expires_at:
           format: date-time
           type: string
@@ -896,6 +907,30 @@ components:
           type: string
         promoted_event_id:
           type: string
+        reject_reason:
+          description: A platform admin rejected it from the review queue (adminRejectImportedEvent)
+          enum:
+            - not_an_event
+            - incorrect
+            - duplicate
+            - wrong_club
+            - spam
+            - personal_data
+            - other
+          type: string
+        review_reasons:
+          description: "Why the event went to the review queue (kept after the decision; empty: public at once): low_confidence — under the publication threshold (0.75 by default); evidence_incomplete — the quote does not show the title or the date, or a field is nowhere on the page; sensitive_club — the club is of a special category; club_unreviewed — the club's category waits for a review (adminListImportedClubs); unverified_club — the source's or the organizer's match to the club is not verified; site_suspect — the page reads like spam or like a site that changed hands; person_in_title — the title may name a person"
+          items:
+            enum:
+              - low_confidence
+              - evidence_incomplete
+              - sensitive_club
+              - club_unreviewed
+              - unverified_club
+              - site_suspect
+              - person_in_title
+            type: string
+          type: array
         source_host:
           type: string
         source_id:
@@ -920,6 +955,8 @@ components:
       required:
         - status
         - evidence
+        - evidence_missing
+        - review_reasons
         - confidence
         - expires_at
         - last_seen_at
@@ -1338,6 +1375,23 @@ components:
           type: string
       required:
         - rejection_reason
+      type: object
+    AdminRejectInputBody:
+      additionalProperties: false
+      properties:
+        reason:
+          description: not_an_event — news, a deadline, an announcement; incorrect — a wrong date, time or place; duplicate — listed already; wrong_club — not this club's event; spam — spam or a site that changed hands; personal_data — it names a person; other
+          enum:
+            - not_an_event
+            - incorrect
+            - duplicate
+            - wrong_club
+            - spam
+            - personal_data
+            - other
+          type: string
+      required:
+        - reason
       type: object
     AdminReportDTO:
       additionalProperties: false
@@ -22387,6 +22441,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/ingest/imported-events:
     get:
+      description: "By start, past events included. status=pending_review is the review queue: the events waiting for a decision (adminApproveImportedEvent, adminRejectImportedEvent) that have not ended, the oldest first, each with its review_reasons and evidence_missing."
       operationId: adminListImportedEvents
       parameters:
         - description: Page size
@@ -22489,6 +22544,86 @@ paths:
       tags:
         - ingest
       x-koro-action: ingest.imported_event.delete
+      x-koro-rate-limit: write_default
+      x-koro-surface: admin
+      x-koro-terms-gate: enforced
+  /api/v1/admin/ingest/imported-events/{imported_event_id}/approve:
+    post:
+      description: The event (pending_review, or rejected from the queue by a platform admin) becomes public (imported). 409 ingest.invalid_state for any other status.
+      operationId: adminApproveImportedEvent
+      parameters:
+        - in: path
+          name: imported_event_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminImportedEventDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Approve a collected event of the review queue
+      tags:
+        - ingest
+      x-koro-action: ingest.imported_event.moderate
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: admin
+      x-koro-terms-gate: enforced
+  /api/v1/admin/ingest/imported-events/{imported_event_id}/reject:
+    post:
+      description: With a ready-made reason. The event (pending_review) is never public and a later sighting keeps it rejected; adminApproveImportedEvent still publishes it. 409 ingest.invalid_state for any other status.
+      operationId: adminRejectImportedEvent
+      parameters:
+        - in: path
+          name: imported_event_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminRejectInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminImportedEventDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Reject a collected event of the review queue
+      tags:
+        - ingest
+      x-koro-action: ingest.imported_event.moderate
+      x-koro-idempotency: optional
       x-koro-rate-limit: write_default
       x-koro-surface: admin
       x-koro-terms-gate: enforced

@@ -148,9 +148,6 @@ type EventFilter struct {
 	To           *time.Time // starts_at < To
 	// EndsAfter keeps events whose end (ends_at, else starts_at) is after it.
 	EndsAfter *time.Time
-	// ConfidenceBelow keeps events the extractor was less sure of (BE-231:
-	// the review count until pending_review exists, BE-233).
-	ConfidenceBelow *float64
 }
 
 // EventStore persists imported_events.
@@ -177,8 +174,10 @@ type EventStore interface {
 	// DeleteExpiredEvents deletes up to limit events whose expires_at is at
 	// or before now.
 	DeleteExpiredEvents(ctx context.Context, now time.Time, limit int) (int, error)
-	// CountEvents counts the events matching f (BE-231).
+	// CountEvents counts the events matching f (BE-231; BE-232's public
+	// summary). The review queue's size is CountReviewQueue.
 	CountEvents(ctx context.Context, f EventFilter) (int, error)
+	ReviewQueueStore
 }
 
 // UsageStore persists ingest_usage, the usage ledger (BE-231; usage.go).
@@ -192,4 +191,22 @@ type UsageStore interface {
 	SourceCallsSince(ctx context.Context, ids []uuid.UUID, since time.Time) (map[uuid.UUID]int, error)
 	// DeleteUsageBefore deletes up to limit rows that occurred before before.
 	DeleteUsageBefore(ctx context.Context, before time.Time, limit int) (int, error)
+}
+
+// ReviewQueueStore is the review queue of the imported events (Q-82,
+// BE-233): the events in pending_review that have not ended, oldest first.
+type ReviewQueueStore interface {
+	// ListEventsByID returns the events matching f after the ID after, by
+	// ID: the order they were first stored (UUIDv7), oldest first.
+	ListEventsByID(ctx context.Context, f EventFilter, after *uuid.UUID, limit int) ([]ImportedEvent, error)
+	// CountReviewQueue counts the events waiting for review
+	// (pending_review) whose end (ends_at, else starts_at) is after now:
+	// the size of the review queue (adminListImportedEvents?status=
+	// pending_review lists the same rows). Stable for the admin summary
+	// (BE-231).
+	CountReviewQueue(ctx context.Context, now time.Time) (int, error)
+	// SetReviewDecision writes the platform admin's decision on an event:
+	// status (imported or rejected) and reject_reason (nil unless
+	// rejected); hidden_reason and promoted_event_id are cleared.
+	SetReviewDecision(ctx context.Context, id uuid.UUID, st Status, reject *RejectReason) error
 }

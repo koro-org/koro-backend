@@ -38,9 +38,12 @@ func (w *ingestWiring) matrixFixtures(fx *matrixFixtures) error {
 				Evidence: "Matris etkinliği 1 Aralık", Confidence: 0.9, Fingerprint: sum[:],
 				ExpiresAt: matrixIngestStart.Add(8 * 24 * time.Hour), LastSeenAt: matrixIngestStart.Add(-30 * 24 * time.Hour),
 			}
-			if e.Status == ingest.StatusHidden {
+			switch e.Status {
+			case ingest.StatusHidden:
 				r := ingest.HiddenByRequest
 				e.HiddenReason = &r
+			case ingest.StatusPendingReview:
+				e.Confidence, e.ReviewReasons = 0.65, []string{string(ingest.ReviewLowConfidence)}
 			}
 			if err := w.store.InsertEvent(ctx, e); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)

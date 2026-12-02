@@ -75,7 +75,7 @@ func TestCountUpcomingEvents_WhatThePublicListShows(t *testing.T) {
 	now := e.clk.Now()
 	hidden := importedEvent(uni.ID, nil, now.Add(72*time.Hour))
 	pending := importedEvent(uni.ID, nil, now.Add(96*time.Hour)) // BE-233: not public until approved
-	pending.Status = ingest.StatusPendingReview
+	pending.Status, pending.ReviewReasons = ingest.StatusPendingReview, []string{string(ingest.ReviewLowConfidence)}
 	for _, ev := range []ingest.ImportedEvent{
 		importedEvent(uni.ID, nil, now.Add(24*time.Hour)), importedEvent(uni.ID, nil, now.Add(48*time.Hour)),
 		importedEvent(uni.ID, nil, now.Add(-72*time.Hour)), hidden, pending, importedEvent(other.ID, nil, now.Add(24*time.Hour)),

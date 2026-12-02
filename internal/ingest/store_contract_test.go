@@ -70,6 +70,7 @@ func wantStatus(t *testing.T, err error, status int) {
 }
 
 func storeContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
+	reviewQueueContract(t, mk)
 	t.Run("sources", func(t *testing.T) {
 		t.Parallel()
 		st, w := mk(t)

@@ -180,6 +180,9 @@ type runState struct {
 	// conditional GET state and the body hash are cleared so that a
 	// publishing extractor reads the page again (BE-216).
 	forget bool
+	// suspect: the page raised a suspicion (review.go siteSuspicion): its
+	// events wait for review (BE-233).
+	suspect siteCheck
 }
 
 // runSource fetches, parses and stores one claimed source.
@@ -232,6 +235,11 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 					slog.Bool("alarm", true), slog.String("source_id", src.ID.String()), slog.String("host", src.Host),
 					slog.String("check", string(why)))
 				return s.finish(ctx, src, st)
+			}
+			if st.suspect = siteSuspicion(src.ClubOrgID != nil, page, parsed.Docs); st.suspect != "" {
+				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest page looks suspect: its events wait for review",
+					slog.String("source_id", src.ID.String()), slog.String("host", src.Host),
+					slog.String("check", string(st.suspect)))
 			}
 		}
 		switch {
@@ -398,6 +406,7 @@ func (s *service) sinkChildren(ctx context.Context, src Source, links []Link, st
 		row := Source{
 			ID: uuid.NewV7(), Kind: KindEvents, Adapter: AdapterHTMLPage, URL: u, Host: host, Label: src.Label,
 			UniversityID: src.UniversityID, ClubOrgID: src.ClubOrgID, ParentID: &parent, Enabled: true, NextRunAt: &now,
+			ClubVerified: src.ClubVerified, // the sitemap's own match
 		}
 		if l.Adapter != "" && l.Adapter != AdapterHTMLPage {
 			row.Adapter, row.IntervalSeconds = l.Adapter, int(s.d.Config.EventsInterval/time.Second)
@@ -445,8 +454,11 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 
 // sinkCandidates validates the candidates against their (masked)
 // documents and stores the valid ones, the extractor's and the structured
-// readers' alike: public (imported) when at least PublishConfidence sure,
-// else pending_review for a platform admin (Q-82). When !publish (an
+// readers' alike: public (imported) when nothing holds them back, else
+// pending_review with their reasons for a platform admin (Q-82,
+// review.go: a structured event's 0.95 confidence does not let a
+// sensitive or unreviewed club, an unverified club match, a suspect page
+// or an evidence that does not show its facts through). When !publish (an
 // extractor that never publishes: the fake one) nothing is stored: the
 // valid candidates are counted as withheld (BE-216). reader names who
 // read them (logs).
@@ -471,11 +483,11 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 			s.m.withheld.Add(1)
 			continue
 		}
-		status := StatusImported
-		if ev.Confidence < s.d.Config.PublishConfidence {
-			status = StatusPendingReview
+		created := false
+		e, err := s.importedEvent(ctx, src, docs[ev.Doc], ev, st.suspect, retention)
+		if err == nil {
+			created, err = s.sinkEvent(ctx, e)
 		}
-		created, err := s.sinkEvent(ctx, src, docs[ev.Doc].URL, ev, status, retention)
 		switch {
 		case err != nil && problem.IsClientError(err):
 			st.run.Rejected++
@@ -485,7 +497,7 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 		case created:
 			st.run.Created++
 			s.m.created.Add(1)
-			if status == StatusPendingReview {
+			if e.Status == StatusPendingReview {
 				s.m.queued.Add(1)
 			}
 		default:
@@ -540,36 +552,14 @@ func (s *service) eventRetention(ctx context.Context) (time.Duration, error) {
 	return s.d.Config.EventRetention, nil
 }
 
-// sinkEvent stores one validated event with status (imported or
-// pending_review): the club of the source, else the club the page names
-// (its imported_clubs key), else the university; one row per fingerprint
-// (a second sighting completes it and keeps its status: a waiting event
-// is the admin's to approve).
-func (s *service) sinkEvent(ctx context.Context, src Source, sourceURL string, ev ValidEvent, status Status, retention time.Duration) (bool, error) {
-	club := src.ClubOrgID
-	if club == nil && ev.Organizer != "" {
-		ic, err := s.d.Store.FindImportedClub(ctx, src.UniversityID, directory.ClubNameKey(ev.Organizer))
-		switch {
-		case err == nil:
-			club = &ic.ClubOrgID
-		case !errors.Is(err, errNotFound):
-			return false, err
-		}
-	}
-	fp := fingerprint(src.UniversityID, club, ev.StartsAt, ev.Title)
-	e := ImportedEvent{
-		ID: uuid.NewV7(), SourceID: &src.ID, UniversityID: src.UniversityID, ClubOrgID: club, Status: status,
-		Title: ev.Title, StartsAt: ev.StartsAt.UTC(), EndsAt: db.UTCPtr(ev.EndsAt), AllDay: ev.AllDay, Category: ev.Category,
-		SourceURL: clip(sourceURL, 2048), Evidence: ev.Evidence, Confidence: round2(ev.Confidence), Fingerprint: fp,
-		LastSeenAt: s.now(),
-	}
-	if ev.Location != "" {
-		e.LocationText = &ev.Location
-	}
-	e.ExpiresAt = e.End().Add(retention)
+// sinkEvent stores one event built by importedEvent: one row per
+// fingerprint (a second sighting completes it and keeps its status and
+// its review reasons: a waiting event is the admin's to decide, a
+// decided one stays decided).
+func (s *service) sinkEvent(ctx context.Context, e ImportedEvent) (bool, error) {
 	created := false
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		old, err := s.d.Store.EventByFingerprint(ctx, fp)
+		old, err := s.d.Store.EventByFingerprint(ctx, e.Fingerprint)
 		switch {
 		case errors.Is(err, errNotFound):
 			created = true
@@ -586,8 +576,14 @@ func (s *service) sinkEvent(ctx context.Context, src Source, sourceURL string, e
 }
 
 // refreshed completes an event with a later sighting: an end, a place or
-// a category it lacked, the later expiry and last_seen_at.
+// a category it lacked and the later expiry, only from a sighting nothing
+// held for review (BE-233: a doubtful page never adds a fact to a public
+// event); last_seen_at always.
 func refreshed(old, seen ImportedEvent) ImportedEvent {
+	old.LastSeenAt = seen.LastSeenAt
+	if seen.Status != StatusImported {
+		return old
+	}
 	if old.EndsAt == nil && seen.EndsAt != nil {
 		old.EndsAt = seen.EndsAt
 	}
@@ -600,7 +596,6 @@ func refreshed(old, seen ImportedEvent) ImportedEvent {
 	if seen.ExpiresAt.After(old.ExpiresAt) {
 		old.ExpiresAt = seen.ExpiresAt
 	}
-	old.LastSeenAt = seen.LastSeenAt
 	return old
 }
 
@@ -759,7 +754,7 @@ func (s *service) clubSiteSource(ctx context.Context, src Source, orgID uuid.UUI
 	}
 	row := s.newSource(SourceInput{
 		Kind: KindEvents, Adapter: AdapterHTMLPage, URL: u, Label: clip(name, 120), UniversityID: src.UniversityID,
-		ClubOrgID: &orgID,
+		ClubOrgID: &orgID, ClubVerified: true, // the official list names the site (R-006 §4.4)
 	}, host)
 	club, err := s.d.Directory.GetClub(ctx, orgID)
 	if err != nil {
@@ -816,7 +811,7 @@ func (s *service) newSource(in SourceInput, host string) Source {
 	src := Source{
 		ID: uuid.NewV7(), Kind: in.Kind, Adapter: in.Adapter, URL: in.URL, Host: host, Label: in.Label,
 		UniversityID: in.UniversityID, ClubOrgID: in.ClubOrgID, IntervalSeconds: int(interval / time.Second),
-		Enabled: s.d.Config.SourceDefaultEnabled,
+		Enabled: s.d.Config.SourceDefaultEnabled, ClubVerified: in.ClubOrgID != nil && in.ClubVerified,
 	}
 	if in.Enabled != nil {
 		src.Enabled = *in.Enabled

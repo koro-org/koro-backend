@@ -11,8 +11,8 @@ import (
 	"koro/internal/platform/testutil"
 )
 
-// TestSchema_Ingest (BE-210, migration 000187; BE-216, 000192): the ingest
-// tables.
+// TestSchema_Ingest (BE-210, migration 000187; BE-216, 000192; BE-233,
+// 000194): the ingest tables.
 //   - a source: a known kind and adapter, an http(s) URL once, a lower-case
 //     host, an interval of 0 (once) or 1h–30d, a known pause reason
 //     (content_mismatch: 000192), enabled never with a pause reason (H-37:
@@ -20,11 +20,15 @@ import (
 //   - an imported event: a known status (pending_review: 000192, Q-82) and
 //     category, a hidden reason exactly when hidden, a promoted event only
 //     when promoted, an end not before its start, an expiry after its
-//     start, a 32-byte fingerprint once;
+//     start, a 32-byte fingerprint once; known review reasons, at least one
+//     while waiting for review, a known reject reason only when rejected
+//     (000194, Q-82);
 //   - an imported club: one row per club and one key per university;
 //   - the imported_event retention policy is seeded (unapproved, T-35);
-//   - the down migrations (000192, then 000187) drop the tables and the
-//     policy, the up ones bring them back.
+//   - 000194's up gives the events 000192 left waiting low_confidence and
+//     marks the club sources of today verified;
+//   - the down migrations (000194, 000192, then 000187) drop the tables and
+//     the policy, the up ones bring them back.
 func TestSchema_Ingest(t *testing.T) {
 	t.Parallel()
 	w := newP1aWorld(t)
@@ -75,7 +79,6 @@ func TestSchema_Ingest(t *testing.T) {
 			{name: "an imported event", sql: event, args: []any{uuid.NewV7(), uni, club, "imported", nil, "2 hours", "culture", fp, nil, "8 days"}},
 			{name: "a hidden one", sql: event, args: []any{uuid.NewV7(), uni, nil, "hidden", "removal_request", "2 hours", "other", bytes32(w.n()), nil, "8 days"}},
 			{name: "a promoted one whose draft is gone", sql: event, args: []any{uuid.NewV7(), uni, club, "promoted", nil, "2 hours", "talk", bytes32(w.n()), nil, "8 days"}},
-			{name: "one waiting for review", sql: event, args: []any{uuid.NewV7(), uni, club, "pending_review", nil, "2 hours", "talk", bytes32(w.n()), nil, "8 days"}},
 		})
 		expectFail(t, w.d.Pool, []p1aCase{
 			{name: "a fingerprint twice", sql: event, args: []any{uuid.NewV7(), uni, nil, "imported", nil, "2 hours", "other", fp, nil, "8 days"},
@@ -98,6 +101,30 @@ func TestSchema_Ingest(t *testing.T) {
 				state: chk, constraint: "imported_events_category_chk"},
 			{name: "a short fingerprint", sql: event, args: []any{uuid.NewV7(), uni, nil, "imported", nil, "2 hours", "other", make([]byte, 16), nil, "8 days"},
 				state: chk, constraint: "imported_events_fingerprint_chk"},
+		})
+
+		const reviewed = `INSERT INTO imported_events (id, university_id, status, title, starts_at, category, source_url,
+			evidence, confidence, fingerprint, expires_at, last_seen_at, review_reasons, reject_reason)
+			VALUES ($1, $2, $3, 'Bahar Şenliği', now(), 'other', 'https://e.example.org/1', 'Bahar Şenliği 12 Mayıs', 0.6, $4,
+			now() + interval '8 days', now(), $5::text[], $6)`
+		expectOK(t, w.d.Pool, []p1aCase{
+			{name: "one waiting for review", sql: reviewed, args: []any{uuid.NewV7(), uni, "pending_review", bytes32(w.n()),
+				[]string{"low_confidence", "unverified_club"}, nil}},
+			{name: "a person in its title", sql: reviewed, args: []any{uuid.NewV7(), uni, "pending_review", bytes32(w.n()),
+				[]string{"person_in_title"}, nil}},
+			{name: "one rejected from the queue", sql: reviewed, args: []any{uuid.NewV7(), uni, "rejected", bytes32(w.n()),
+				[]string{"sensitive_club"}, "duplicate"}},
+			{name: "a club's own rejection", sql: reviewed, args: []any{uuid.NewV7(), uni, "rejected", bytes32(w.n()), []string{}, nil}},
+		})
+		expectFail(t, w.d.Pool, []p1aCase{
+			{name: "waiting without a reason", sql: reviewed, args: []any{uuid.NewV7(), uni, "pending_review", bytes32(w.n()),
+				[]string{}, nil}, state: chk, constraint: "imported_events_review_has_reason_chk"},
+			{name: "an unknown review reason", sql: reviewed, args: []any{uuid.NewV7(), uni, "pending_review", bytes32(w.n()),
+				[]string{"bored"}, nil}, state: chk, constraint: "imported_events_review_reasons_chk"},
+			{name: "a reject reason while public", sql: reviewed, args: []any{uuid.NewV7(), uni, "imported", bytes32(w.n()),
+				[]string{}, "spam"}, state: chk, constraint: "imported_events_reject_reason_only_rejected_chk"},
+			{name: "an unknown reject reason", sql: reviewed, args: []any{uuid.NewV7(), uni, "rejected", bytes32(w.n()),
+				[]string{}, "boring"}, state: chk, constraint: "imported_events_reject_reason_chk"},
 		})
 
 		const clubRow = `INSERT INTO imported_clubs (club_org_id, university_id, name_key, contact_email, first_seen_at, last_seen_at)
@@ -131,16 +158,43 @@ func TestSchema_Ingest(t *testing.T) {
 	check(t)
 
 	owner := testutil.OwnerConn(t, w.d)
+	run := func(files ...string) {
+		t.Helper()
+		for _, f := range files {
+			if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+		}
+	}
+	// 000194's backfill: an event 000192 left waiting and a club source of
+	// before 000194.
+	run("000194_ingest_review_queue.down.sql")
+	uni, _ := w.university()
+	waitingID, sourceID := uuid.NewV7(), uuid.NewV7()
+	if _, err := owner.Exec(t.Context(), `INSERT INTO imported_events (id, university_id, status, title, starts_at,
+		category, source_url, evidence, confidence, fingerprint, expires_at, last_seen_at) VALUES ($1, $2, 'pending_review',
+		'Bahar Şenliği', now(), 'other', 'https://e.example.org/1', 'Bahar Şenliği 12 Mayıs', 0.6, $3,
+		now() + interval '8 days', now())`, waitingID, uni, bytes32(w.n())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(t.Context(), `INSERT INTO ingest_sources (id, kind, adapter, url, host, label, university_id,
+		club_org_id, interval_seconds) VALUES ($1, 'events', 'htmlpage', $2, 'k.example.org', 'Kulüp', $3, $4, 21600)`,
+		sourceID, "https://k"+w.n()+".example.org/", uni, w.club(uni)); err != nil {
+		t.Fatal(err)
+	}
+	run("000194_ingest_review_queue.up.sql")
+	if got := queryString(t, w.d, `SELECT review_reasons::text FROM imported_events WHERE id = $1`, waitingID); got != "{low_confidence}" {
+		t.Fatalf("backfilled reasons = %s", got)
+	}
+	if got := queryString(t, w.d, `SELECT club_verified::text FROM ingest_sources WHERE id = $1`, sourceID); got != "true" {
+		t.Fatalf("backfilled club match = %s", got)
+	}
 	// 000192's down refuses rows that use its values: they go first.
 	if _, err := owner.Exec(t.Context(), `DELETE FROM imported_events WHERE status = 'pending_review';
 		UPDATE ingest_sources SET paused_reason = 'admin' WHERE paused_reason = 'content_mismatch'`); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"000192_ingest_review_and_content_mismatch.down.sql", "000187_create_ingest.down.sql"} {
-		if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-	}
+	run("000194_ingest_review_queue.down.sql", "000192_ingest_review_and_content_mismatch.down.sql", "000187_create_ingest.down.sql")
 	if n := w.count(`SELECT count(*) FROM information_schema.tables WHERE table_name IN
 		('ingest_sources','ingest_runs','imported_clubs','imported_events')`); n != 0 {
 		t.Fatalf("down kept %d ingest tables", n)
@@ -148,10 +202,6 @@ func TestSchema_Ingest(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM retention_policies WHERE code = 'imported_event'`); n != 0 {
 		t.Fatal("down kept the imported_event policy")
 	}
-	for _, f := range []string{"000187_create_ingest.up.sql", "000192_ingest_review_and_content_mismatch.up.sql"} {
-		if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-	}
+	run("000187_create_ingest.up.sql", "000192_ingest_review_and_content_mismatch.up.sql", "000194_ingest_review_queue.up.sql")
 	check(t)
 }

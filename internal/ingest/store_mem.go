@@ -386,8 +386,15 @@ func checkEvent(e ImportedEvent) error {
 		e.Confidence < 0 || e.Confidence > 1, len([]rune(e.Evidence)) < 1 || len([]rune(e.Evidence)) > 500,
 		e.LocationText != nil && (len([]rune(*e.LocationText)) < 1 || len([]rune(*e.LocationText)) > 200),
 		(e.Status == StatusHidden) != (e.HiddenReason != nil), e.Status != StatusPromoted && e.PromotedEventID != nil,
-		len(e.SourceURL) > 2048 || e.SourceURL == "":
+		len(e.SourceURL) > 2048 || e.SourceURL == "",
+		e.Status == StatusPendingReview && len(e.ReviewReasons) == 0, len(e.ReviewReasons) > len(ReviewReasons()),
+		e.RejectReason != nil && (e.Status != StatusRejected || !e.RejectReason.Valid()):
 		return errCheck
+	}
+	for _, r := range e.ReviewReasons {
+		if !slices.Contains(ReviewReasons(), ReviewReason(r)) {
+			return errCheck
+		}
 	}
 	return nil
 }
@@ -417,6 +424,7 @@ func (s *MemStore) InsertEvent(_ context.Context, e ImportedEvent) error {
 		}
 	}
 	e.CreatedAt, e.UpdatedAt = s.stamp(), s.stamp()
+	e.ReviewReasons = slices.Clone(e.ReviewReasons)
 	s.events[e.ID] = e
 	return nil
 }
@@ -488,8 +496,7 @@ func matchEvent(e ImportedEvent, f EventFilter) bool {
 		f.ClubOrgID != nil && (e.ClubOrgID == nil || *e.ClubOrgID != *f.ClubOrgID),
 		f.SourceID != nil && (e.SourceID == nil || *e.SourceID != *f.SourceID),
 		f.From != nil && e.StartsAt.Before(*f.From), f.To != nil && !e.StartsAt.Before(*f.To),
-		f.EndsAfter != nil && !e.End().After(*f.EndsAfter),
-		f.ConfidenceBelow != nil && e.Confidence >= *f.ConfidenceBelow:
+		f.EndsAfter != nil && !e.End().After(*f.EndsAfter):
 		return false
 	}
 	return true
@@ -511,6 +518,50 @@ func (s *MemStore) ListEvents(_ context.Context, f EventFilter, after *EventAfte
 	}
 	slices.SortFunc(out, func(a, b ImportedEvent) int { return cmp.Or(a.StartsAt.Compare(b.StartsAt), a.ID.Compare(b.ID)) })
 	return head(out, limit), nil
+}
+
+// ListEventsByID implements Store.
+func (s *MemStore) ListEventsByID(_ context.Context, f EventFilter, after *uuid.UUID, limit int) ([]ImportedEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []ImportedEvent
+	for _, e := range s.events {
+		if matchEvent(e, f) && (after == nil || e.ID.Compare(*after) > 0) {
+			out = append(out, e)
+		}
+	}
+	slices.SortFunc(out, func(a, b ImportedEvent) int { return a.ID.Compare(b.ID) })
+	return head(out, limit), nil
+}
+
+// CountReviewQueue implements Store.
+func (s *MemStore) CountReviewQueue(_ context.Context, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, e := range s.events {
+		if e.Status == StatusPendingReview && e.End().After(now) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// SetReviewDecision implements Store.
+func (s *MemStore) SetReviewDecision(_ context.Context, id uuid.UUID, st Status, reject *RejectReason) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.events[id]
+	if !ok {
+		return errNotFound
+	}
+	e.Status, e.RejectReason, e.HiddenReason, e.PromotedEventID = st, reject, nil, nil
+	if err := checkEvent(e); err != nil {
+		return err
+	}
+	e.UpdatedAt = s.stamp()
+	s.events[id] = e
+	return nil
 }
 
 // CountClubEvents implements Store.

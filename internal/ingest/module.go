@@ -20,10 +20,12 @@
 //     (extract.go: a verbatim evidence quote, a date in [yesterday, +180
 //     days], the year rule), normalised and deduplicated by fingerprint
 //     (club or university + day + title) into imported_events: public when
-//     the extractor was at least INGEST_PUBLISH_CONFIDENCE sure, else
-//     pending_review until a platform admin approves it (Q-82). A club's
-//     own site is first checked to still read as the club's (health.go;
-//     a hijacked domain pauses the source, B-07).
+//     nothing holds it back, else pending_review with its reasons until a
+//     platform admin approves or rejects it (Q-82, review.go: under
+//     INGEST_PUBLISH_CONFIDENCE, an incomplete evidence, a sensitive or
+//     unreviewed club, an unverified club match, a suspect page). A
+//     club's own site is first checked to still read as the club's
+//     (health.go; a hijacked domain pauses the source, B-07).
 //
 // Fail closed (BE-216, saha testi B-03): only a Publishable extractor (the
 // language model) stores events; the development extractor's findings are
@@ -128,6 +130,14 @@ type Service interface {
 	// AdminSetEventStatus is adminSetImportedEventStatus
 	// (ingest.imported_event.moderate): hidden or imported.
 	AdminSetEventStatus(ctx context.Context, a authz.Actor, id uuid.UUID, st Status) (EventView, error)
+	// AdminApproveImportedEvent is adminApproveImportedEvent
+	// (ingest.imported_event.moderate, BE-233): an event of the review
+	// queue (or one rejected from it) becomes public.
+	AdminApproveImportedEvent(ctx context.Context, a authz.Actor, id uuid.UUID) (EventView, error)
+	// AdminRejectImportedEvent is adminRejectImportedEvent
+	// (ingest.imported_event.moderate, BE-233): an event of the review
+	// queue is rejected with a ready-made reason.
+	AdminRejectImportedEvent(ctx context.Context, a authz.Actor, id uuid.UUID, reason RejectReason) (EventView, error)
 	// AdminDeleteImportedEvent is adminDeleteImportedEvent
 	// (ingest.imported_event.delete).
 	AdminDeleteImportedEvent(ctx context.Context, a authz.Actor, id uuid.UUID) error

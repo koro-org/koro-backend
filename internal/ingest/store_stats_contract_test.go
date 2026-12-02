@@ -128,14 +128,14 @@ func statsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
 		}
 	})
 
-	t.Run("review count", func(t *testing.T) {
+	t.Run("event count", func(t *testing.T) {
 		t.Parallel()
 		st, w := mk(t)
 		ctx := t.Context()
 		uni := w.uni(t)
-		mkEvent := func(conf float64, status ingest.Status, start time.Time) {
+		mkEvent := func(status ingest.Status, start time.Time) {
 			e := importedEvent(uni, nil, start)
-			e.Confidence, e.Status = conf, status
+			e.Status = status
 			if status == ingest.StatusHidden {
 				reason := ingest.HiddenByAdmin
 				e.HiddenReason = &reason
@@ -144,23 +144,16 @@ func statsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
 				t.Fatal(err)
 			}
 		}
-		mkEvent(0.7, ingest.StatusImported, t0.Add(24*time.Hour))
-		mkEvent(0.74, ingest.StatusImported, t0.Add(48*time.Hour))
-		mkEvent(0.75, ingest.StatusImported, t0.Add(24*time.Hour)) // at the threshold: public
-		mkEvent(0.6, ingest.StatusHidden, t0.Add(24*time.Hour))
-		mkEvent(0.6, ingest.StatusImported, t0.Add(-48*time.Hour)) // over
-		below, now := 0.75, t0
-		n, err := st.CountEvents(ctx, ingest.EventFilter{Statuses: []ingest.Status{ingest.StatusImported}, EndsAfter: &now,
-			ConfidenceBelow: &below})
-		if err != nil || n != 2 {
-			t.Fatalf("review count = %d %v", n, err)
+		mkEvent(ingest.StatusImported, t0.Add(24*time.Hour))
+		mkEvent(ingest.StatusImported, t0.Add(48*time.Hour))
+		mkEvent(ingest.StatusHidden, t0.Add(24*time.Hour))
+		mkEvent(ingest.StatusImported, t0.Add(-48*time.Hour)) // over
+		now := t0
+		if n, err := st.CountEvents(ctx, ingest.EventFilter{Statuses: []ingest.Status{ingest.StatusImported}, EndsAfter: &now}); err != nil || n != 2 {
+			t.Fatalf("upcoming public = %d %v", n, err)
 		}
-		if n, err := st.CountEvents(ctx, ingest.EventFilter{}); err != nil || n != 5 {
+		if n, err := st.CountEvents(ctx, ingest.EventFilter{}); err != nil || n != 4 {
 			t.Fatalf("every event = %d %v", n, err)
-		}
-		l, err := st.ListEvents(ctx, ingest.EventFilter{ConfidenceBelow: &below}, nil, 10)
-		if err != nil || len(l) != 4 {
-			t.Fatalf("events below = %d %v", len(l), err)
 		}
 	})
 

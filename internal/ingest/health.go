@@ -165,6 +165,13 @@ func wordsOf(n *html.Node, b *strings.Builder) {
 // latinScript reports whether most letters of text are Latin (a short text
 // is not judged).
 func latinScript(text string) bool {
+	share, letters := latinShare(text)
+	return letters < minScriptLetters || share >= minLatinShare
+}
+
+// latinShare returns the share of the letters of text that are Latin and
+// how many letters it has (share 1 without a letter).
+func latinShare(text string) (float64, int) {
 	latin, all := 0, 0
 	for _, r := range text {
 		if !unicode.IsLetter(r) {
@@ -175,7 +182,10 @@ func latinScript(text string) bool {
 			latin++
 		}
 	}
-	return all < minScriptLetters || float64(latin) >= minLatinShare*float64(all)
+	if all == 0 {
+		return 1, 0
+	}
+	return float64(latin) / float64(all), all
 }
 
 // namesClub reports whether text names one of the club's names: its

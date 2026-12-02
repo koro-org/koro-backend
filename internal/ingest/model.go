@@ -4,6 +4,8 @@ import (
 	"slices"
 	"time"
 	"uuid"
+
+	"koro/internal/platform/db"
 )
 
 // Kind is ingest_sources.kind: what a source yields.
@@ -97,9 +99,9 @@ const (
 	StatusHidden   Status = "hidden"   // hidden by a platform admin or a removal request
 	StatusPromoted Status = "promoted" // the club's admin made it a draft event
 	StatusRejected Status = "rejected" // the club's admin declined it
-	// StatusPendingReview: the extractor was less sure than
-	// INGEST_PUBLISH_CONFIDENCE (Q-82): not public until a platform admin
-	// approves it (imported) or hides it.
+	// StatusPendingReview: the event waits in the review queue for one or
+	// more ReviewReasons (Q-82, BE-233): not public until a platform admin
+	// approves it (imported), rejects it or hides it.
 	StatusPendingReview Status = "pending_review"
 )
 
@@ -108,6 +110,68 @@ func (s Status) Valid() bool {
 	return s == StatusImported || s == StatusHidden || s == StatusPromoted || s == StatusRejected ||
 		s == StatusPendingReview
 }
+
+// ReviewReason is one entry of imported_events.review_reasons: why an
+// event went to the review queue instead of the public lists (Q-82,
+// DOC-004 Ç-2, BE-233; review.go). Accuracy first: an event is public at
+// once only when none applies.
+type ReviewReason string
+
+// Review reasons, in the order an event lists them.
+const (
+	// ReviewLowConfidence: the extractor was less sure than
+	// INGEST_PUBLISH_CONFIDENCE.
+	ReviewLowConfidence ReviewReason = "low_confidence"
+	// ReviewEvidenceIncomplete: the evidence check failed: the quote does
+	// not show the title or the date, or the time, the end or the place is
+	// nowhere on the page.
+	ReviewEvidenceIncomplete ReviewReason = "evidence_incomplete"
+	// ReviewSensitiveClub: the club is of a special category.
+	ReviewSensitiveClub ReviewReason = "sensitive_club"
+	// ReviewClubUnreviewed: the club's category (maybe a special one, never
+	// set automatically) waits for a platform admin.
+	ReviewClubUnreviewed ReviewReason = "club_unreviewed"
+	// ReviewUnverifiedClub: the match to the club is not verified: the
+	// source's (Source.ClubVerified, R-006 §4.7) or the organizer's (its
+	// name is not on the page).
+	ReviewUnverifiedClub ReviewReason = "unverified_club"
+	// ReviewSiteSuspect: the page reads like spam or like a site that
+	// changed hands (gambling words, another script; BE-216 B-07).
+	ReviewSiteSuspect ReviewReason = "site_suspect"
+	// ReviewPersonInTitle: the title may name a person (BE-219 sets it;
+	// defined here so that no further migration is needed).
+	ReviewPersonInTitle ReviewReason = "person_in_title"
+)
+
+// ReviewReasons lists the review reasons (imported_events_review_reasons_chk).
+func ReviewReasons() []ReviewReason {
+	return []ReviewReason{ReviewLowConfidence, ReviewEvidenceIncomplete, ReviewSensitiveClub, ReviewClubUnreviewed,
+		ReviewUnverifiedClub, ReviewSiteSuspect, ReviewPersonInTitle}
+}
+
+// RejectReason is imported_events.reject_reason: the platform admin's
+// ready-made reason for rejecting an event of the review queue.
+type RejectReason string
+
+// Reject reasons.
+const (
+	RejectNotAnEvent   RejectReason = "not_an_event"  // news, a deadline, an announcement
+	RejectIncorrect    RejectReason = "incorrect"     // a wrong date, time or place
+	RejectDuplicate    RejectReason = "duplicate"     // listed already
+	RejectWrongClub    RejectReason = "wrong_club"    // not this club's event
+	RejectSpam         RejectReason = "spam"          // spam or a site that changed hands
+	RejectPersonalData RejectReason = "personal_data" // it names a person
+	RejectOther        RejectReason = "other"
+)
+
+// RejectReasons lists the reject reasons (imported_events_reject_reason_chk).
+func RejectReasons() []RejectReason {
+	return []RejectReason{RejectNotAnEvent, RejectIncorrect, RejectDuplicate, RejectWrongClub, RejectSpam,
+		RejectPersonalData, RejectOther}
+}
+
+// Valid reports whether r is a known reject reason.
+func (r RejectReason) Valid() bool { return slices.Contains(RejectReasons(), r) }
 
 // HiddenReason is imported_events.hidden_reason.
 type HiddenReason string
@@ -159,8 +223,14 @@ type Source struct {
 	LastYield       *int          `gorm:"column:last_yield"`
 	LastFetchedAt   *time.Time    `gorm:"column:last_fetched_at"`
 	LastOKAt        *time.Time    `gorm:"column:last_ok_at"`
-	CreatedAt       time.Time     `gorm:"column:created_at;->"`
-	UpdatedAt       time.Time     `gorm:"column:updated_at;->"`
+	// ClubVerified: the source's match to ClubOrgID is verified (a platform
+	// admin added it for the club, or the official list named the site;
+	// BE-233, R-006 §4.7). false (the zero value) sends every event of a
+	// club source to the review queue: a new way of finding sources is
+	// unverified until it says otherwise.
+	ClubVerified bool      `gorm:"column:club_verified"`
+	CreatedAt    time.Time `gorm:"column:created_at;->"`
+	UpdatedAt    time.Time `gorm:"column:updated_at;->"`
 }
 
 // TableName implements gorm's Tabler.
@@ -230,8 +300,15 @@ type ImportedEvent struct {
 	PromotedEventID *uuid.UUID    `gorm:"type:uuid;column:promoted_event_id"`
 	ExpiresAt       time.Time     `gorm:"column:expires_at"`
 	LastSeenAt      time.Time     `gorm:"column:last_seen_at"`
-	CreatedAt       time.Time     `gorm:"column:created_at;->"`
-	UpdatedAt       time.Time     `gorm:"column:updated_at;->"`
+	// ReviewReasons are the ReviewReason values that sent the event to the
+	// review queue (set when it was first stored, kept after the decision);
+	// empty for an event that was public at once.
+	ReviewReasons db.TextArray `gorm:"column:review_reasons;type:text[]"`
+	// RejectReason is the platform admin's reason when it rejected the
+	// event from the queue (nil: a club's own rejection, or not rejected).
+	RejectReason *RejectReason `gorm:"column:reject_reason"`
+	CreatedAt    time.Time     `gorm:"column:created_at;->"`
+	UpdatedAt    time.Time     `gorm:"column:updated_at;->"`
 }
 
 // TableName implements gorm's Tabler.

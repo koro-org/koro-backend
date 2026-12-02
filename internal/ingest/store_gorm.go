@@ -25,14 +25,14 @@ type gormStore struct{ orm *gorm.DB }
 const (
 	sourceCols = `id, kind, adapter, url, host, label, university_id, club_org_id, parent_id, interval_seconds, enabled,
 		paused_reason, next_run_at, etag, last_modified, content_hash, fail_count, zero_yield_runs, last_error,
-		last_status, last_yield, last_fetched_at, last_ok_at, created_at, updated_at`
+		last_status, last_yield, last_fetched_at, last_ok_at, club_verified, created_at, updated_at`
 	runCols = `id, source_id, started_at, finished_at, outcome, http_status, bytes, found, created, updated, rejected,
 		input_tokens, output_tokens, error_code`
 	clubCols = `club_org_id, university_id, source_id, name_key, source_category, needs_review, contact_email,
 		first_seen_at, last_seen_at, missing_since, created_at, updated_at`
 	eventCols = `id, source_id, university_id, club_org_id, status, hidden_reason, title, starts_at, ends_at, all_day,
 		location_text, category, source_url, evidence, confidence, fingerprint, promoted_event_id, expires_at,
-		last_seen_at, created_at, updated_at`
+		last_seen_at, review_reasons, reject_reason, created_at, updated_at`
 )
 
 // constraints maps the named constraints of 000187 onto module errors.
@@ -437,6 +437,54 @@ func (s gormStore) ListEvents(ctx context.Context, f EventFilter, after *EventAf
 	return out, nil
 }
 
+// ListEventsByID implements Store (BE-233: the review queue).
+//
+// cross-org: the admin's list.
+func (s gormStore) ListEventsByID(ctx context.Context, f EventFilter, after *uuid.UUID, limit int) ([]ImportedEvent, error) {
+	q := eventWhere(db.Conn(ctx, s.orm).Model(&ImportedEvent{}).Select(eventCols), f)
+	if after != nil {
+		q = q.Where("id > ?", *after)
+	}
+	var out []ImportedEvent
+	if err := q.Order("id").Limit(limit).Find(&out).Error; err != nil {
+		return nil, wrap("list imported events by id", err)
+	}
+	return out, nil
+}
+
+// CountReviewQueue implements Store (BE-233).
+//
+// cross-org: the platform's review queue.
+func (s gormStore) CountReviewQueue(ctx context.Context, now time.Time) (int, error) {
+	var n int64
+	err := db.Conn(ctx, s.orm).Model(&ImportedEvent{}).
+		Where("status = ? AND COALESCE(ends_at, starts_at) > ?", string(StatusPendingReview), now).Count(&n).Error
+	if err != nil {
+		return 0, wrap("count review queue", err)
+	}
+	return int(n), nil
+}
+
+// SetReviewDecision implements Store (BE-233).
+//
+// cross-org: the platform admin's review.
+func (s gormStore) SetReviewDecision(ctx context.Context, id uuid.UUID, st Status, reject *RejectReason) error {
+	var r *string
+	if reject != nil {
+		v := string(*reject)
+		r = &v
+	}
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET status = ?, reject_reason = ?, hidden_reason = NULL,
+		promoted_event_id = NULL WHERE id = ?`, string(st), r, id)
+	if res.Error != nil {
+		return wrap("set review decision", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return errNotFound
+	}
+	return nil
+}
+
 // eventWhere applies f to a query of imported_events.
 func eventWhere(q *gorm.DB, f EventFilter) *gorm.DB {
 	if len(f.Statuses) > 0 {
@@ -463,9 +511,6 @@ func eventWhere(q *gorm.DB, f EventFilter) *gorm.DB {
 	}
 	if f.EndsAfter != nil {
 		q = q.Where("COALESCE(ends_at, starts_at) > ?", *f.EndsAfter)
-	}
-	if f.ConfidenceBelow != nil {
-		q = q.Where("confidence < ?", *f.ConfidenceBelow)
 	}
 	return q
 }

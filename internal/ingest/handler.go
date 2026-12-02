@@ -125,6 +125,9 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, "ingest", huma.Operation{
 		OperationID: "adminListImportedEvents", Method: http.MethodGet, Path: "/admin/ingest/imported-events",
 		Summary: "List the collected events (every status)",
+		Description: "By start, past events included. status=pending_review is the review queue: the events waiting " +
+			"for a decision (adminApproveImportedEvent, adminRejectImportedEvent) that have not ended, the oldest " +
+			"first, each with its review_reasons and evidence_missing.",
 	}, op.Meta{Action: string(authz.IngestImportedEventListAdmin), Surface: op.SurfaceAdmin}, h.adminListEvents)
 
 	op.Register(api, "ingest", huma.Operation{
@@ -133,6 +136,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Hide or restore a collected event",
 	}, op.Meta{Action: string(authz.IngestImportedEventModerate), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminSetStatus)
+
+	registerReview(api, h)
 
 	op.Register(api, "ingest", huma.Operation{
 		OperationID: "adminDeleteImportedEvent", Method: http.MethodDelete,
@@ -605,8 +610,17 @@ func (h handler) adminListEvents(ctx context.Context, in *adminListEventsInput) 
 		return nil, err
 	}
 	fp := page.Fingerprint("adminListImportedEvents", in.Status, in.UniversityID, in.ClubID, in.SourceID)
-	after, err := eventCursor(in.Cursor, fp)
-	if err != nil {
+	queue := isReviewQueue(f) // oldest first: an ID cursor (BE-233)
+	var after *EventAfter
+	if queue {
+		id, err := idCursor(in.Cursor, fp)
+		if err != nil {
+			return nil, err
+		}
+		if id != nil {
+			after = &EventAfter{ID: *id}
+		}
+	} else if after, err = eventCursor(in.Cursor, fp); err != nil {
 		return nil, err
 	}
 	p, err := h.svc.AdminListImportedEvents(ctx, a, AdminEventQuery{Filter: f, Limit: in.Limit, After: after})
@@ -617,7 +631,12 @@ func (h handler) adminListEvents(ctx context.Context, in *adminListEventsInput) 
 	for i, v := range p.Items {
 		out.Body.Items[i] = toAdminEventDTO(v)
 	}
-	out.Body.NextCursor = nextEventCursor(p.Next, fp)
+	switch {
+	case queue && p.Next != nil:
+		out.Body.NextCursor = nextIDCursor(&p.Next.ID, fp)
+	case !queue:
+		out.Body.NextCursor = nextEventCursor(p.Next, fp)
+	}
 	return out, nil
 }
 

@@ -171,8 +171,8 @@ func (s *service) AdminListRuns(ctx context.Context, a authz.Actor, q RunQuery) 
 type Summary struct {
 	Sources HealthCounts
 	// PendingReview counts the upcoming collected events waiting for a
-	// platform admin (status pending_review: under INGEST_PUBLISH_CONFIDENCE,
-	// Q-82; BE-216).
+	// platform admin: the review queue (Store.CountReviewQueue; Q-82,
+	// BE-233).
 	PendingReview int
 	// LastRunAt is the start of the latest run of any source.
 	LastRunAt *time.Time
@@ -196,9 +196,8 @@ func (s *service) AdminSummary(ctx context.Context, a authz.Actor) (Summary, err
 	if out.Sources, err = s.d.Store.CountSourcesByHealth(ctx, s.d.Config.ZeroYieldAlarm); err != nil {
 		return Summary{}, err
 	}
-	if out.PendingReview, err = s.d.Store.CountEvents(ctx, EventFilter{
-		Statuses: []Status{StatusPendingReview}, EndsAfter: &now,
-	}); err != nil {
+	// The review queue's own count (BE-233): the rows its list shows.
+	if out.PendingReview, err = s.d.Store.CountReviewQueue(ctx, now); err != nil {
 		return Summary{}, err
 	}
 	if out.LastRunAt, err = s.d.Store.LastRunAt(ctx); err != nil {

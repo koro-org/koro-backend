@@ -48,9 +48,14 @@ type ImportedEventSuggestionDTO struct {
 // AdminImportedEventDTO is an imported event on the admin surface.
 type AdminImportedEventDTO struct {
 	ImportedEventDTO
-	Status          string     `json:"status" enum:"imported,hidden,promoted,rejected,pending_review"`
-	HiddenReason    string     `json:"hidden_reason,omitempty" enum:"admin,removal_request"`
-	Evidence        string     `json:"evidence"`
+	Status       string `json:"status" enum:"imported,hidden,promoted,rejected,pending_review"`
+	HiddenReason string `json:"hidden_reason,omitempty" enum:"admin,removal_request"`
+	Evidence     string `json:"evidence" doc:"The quote of the source the event was read from"`
+	// EvidenceMissing, ReviewReasons and RejectReason: the review queue
+	// (Q-82, BE-233).
+	EvidenceMissing []string   `json:"evidence_missing" enum:"title,starts_at,ends_at,location_text" doc:"The fields the evidence quote does not show: check them at the source (source_url)"`
+	ReviewReasons   []string   `json:"review_reasons" enum:"low_confidence,evidence_incomplete,sensitive_club,club_unreviewed,unverified_club,site_suspect,person_in_title" doc:"Why the event went to the review queue (kept after the decision; empty: public at once): low_confidence — under the publication threshold (0.75 by default); evidence_incomplete — the quote does not show the title or the date, or a field is nowhere on the page; sensitive_club — the club is of a special category; club_unreviewed — the club's category waits for a review (adminListImportedClubs); unverified_club — the source's or the organizer's match to the club is not verified; site_suspect — the page reads like spam or like a site that changed hands; person_in_title — the title may name a person"`
+	RejectReason    string     `json:"reject_reason,omitempty" enum:"not_an_event,incorrect,duplicate,wrong_club,spam,personal_data,other" doc:"A platform admin rejected it from the review queue (adminRejectImportedEvent)"`
 	Confidence      float64    `json:"confidence"`
 	SourceID        *uuid.UUID `json:"source_id,omitempty"`
 	PromotedEventID *uuid.UUID `json:"promoted_event_id,omitempty"`
@@ -192,10 +197,16 @@ func toAdminEventDTO(v EventView) AdminImportedEventDTO {
 	d := AdminImportedEventDTO{
 		ImportedEventDTO: toEventDTO(v), Status: string(e.Status), Evidence: e.Evidence, Confidence: e.Confidence,
 		SourceID: e.SourceID, PromotedEventID: e.PromotedEventID, ExpiresAt: e.ExpiresAt, LastSeenAt: e.LastSeenAt,
-		CreatedAt: e.CreatedAt,
+		CreatedAt: e.CreatedAt, EvidenceMissing: v.EvidenceGaps, ReviewReasons: append([]string{}, e.ReviewReasons...),
+	}
+	if d.EvidenceMissing == nil {
+		d.EvidenceMissing = []string{}
 	}
 	if e.HiddenReason != nil {
 		d.HiddenReason = string(*e.HiddenReason)
+	}
+	if e.RejectReason != nil {
+		d.RejectReason = string(*e.RejectReason)
 	}
 	return d
 }

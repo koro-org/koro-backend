@@ -56,6 +56,9 @@ type SourceInput struct {
 	ClubOrgID    *uuid.UUID
 	Interval     time.Duration // 0: the kind's default
 	Enabled      *bool         // nil: the environment's default
+	// ClubVerified: the match to ClubOrgID is verified (Source.ClubVerified):
+	// set by the way the source was found, never by a request body.
+	ClubVerified bool
 }
 
 // SourcePatch is the body of adminUpdateIngestSource; nil leaves a field.
@@ -134,6 +137,7 @@ func (s *service) AdminCreateSource(ctx context.Context, a authz.Actor, in Sourc
 	if err := authz.Can(ctx, a, authz.IngestSourceCreate, adminSurface); err != nil {
 		return SourceView{}, err
 	}
+	in.ClubVerified = true // the platform admin names the club (R-006 §4.4)
 	src, err := s.checkSource(ctx, in)
 	if err != nil {
 		return SourceView{}, err
@@ -307,7 +311,8 @@ type AdminEventQuery struct {
 }
 
 // AdminListImportedEvents implements Service: every status (filter), past
-// ones included.
+// ones included, by start; pending_review alone is the review queue
+// (review_admin.go: upcoming only, oldest first).
 func (s *service) AdminListImportedEvents(ctx context.Context, a authz.Actor, q AdminEventQuery) (EventPage, error) {
 	if err := authz.Can(ctx, a, authz.IngestImportedEventListAdmin, adminSurface); err != nil {
 		return EventPage{}, err
@@ -317,7 +322,15 @@ func (s *service) AdminListImportedEvents(ctx context.Context, a authz.Actor, q 
 			return EventPage{}, problem.Field("query.status", "unknown status")
 		}
 	}
-	return s.listEvents(ctx, q.Filter, EventQuery{From: q.Filter.From, To: q.Filter.To, Limit: q.Limit, After: q.After}, false)
+	if isReviewQueue(q.Filter) {
+		return s.reviewQueue(ctx, q)
+	}
+	p, err := s.listEvents(ctx, q.Filter, EventQuery{From: q.Filter.From, To: q.Filter.To, Limit: q.Limit, After: q.After}, false)
+	if err != nil {
+		return EventPage{}, err
+	}
+	s.withGaps(p.Items)
+	return p, nil
 }
 
 // AdminSetEventStatus implements Service: hidden (admin) or imported
@@ -353,21 +366,18 @@ func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uui
 		if err := s.d.Store.SetEventStatus(ctx, id, st, reason, nil); err != nil {
 			return err
 		}
+		from := e.Status
 		e.Status, e.HiddenReason = st, reason
 		out = e
 		return s.d.Audit.Log(ctx, audit.Event{
 			Action: string(authz.IngestImportedEventModerate), Outcome: audit.Success, ResourceType: resourceImportedEvent,
-			ResourceID: &id, OrgID: e.ClubOrgID, Metadata: map[string]any{"status": string(st)},
+			ResourceID: &id, OrgID: e.ClubOrgID, Metadata: map[string]any{"status": string(st), "from": string(from)},
 		}.By(a))
 	})
 	if err != nil {
 		return EventView{}, err
 	}
-	v, err := s.views(ctx, []ImportedEvent{out})
-	if err != nil {
-		return EventView{}, err
-	}
-	return v[0], nil
+	return s.adminView(ctx, out)
 }
 
 // AdminDeleteImportedEvent implements Service (hard delete; audited).

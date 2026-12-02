@@ -381,6 +381,15 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 			s.m.rejected.Add(1)
 			continue
 		}
+		if ev.PersonInTitle {
+			// BE-219: a title that may name a person is never public. Until
+			// the review queue (pending_review) it is not stored at all.
+			st.run.Rejected++
+			s.m.rejected.Add(1)
+			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest event held: its title may name a person",
+				slog.String("source_id", src.ID.String()))
+			continue
+		}
 		created, err := s.sinkEvent(ctx, src, docs[ev.Doc].URL, ev, retention)
 		switch {
 		case err != nil && problem.IsClientError(err):

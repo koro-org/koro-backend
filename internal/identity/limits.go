@@ -18,12 +18,12 @@ type (
 	nameText string
 	// emailText is an address the service parses (parseEmail: ≤ maxEmailLen).
 	emailText string
-	// signupPassword is the password of a new account, which has no MFA
-	// yet (checkPassword: minPasswordLen–maxPasswordLen).
-	signupPassword string
-	// newPassword replaces the password of an account that may have MFA
-	// (checkPassword: minPasswordLenMFA–maxPasswordLen).
-	newPassword string
+	// passwordText is a password being set: registration, reset, change
+	// (checkPassword: PasswordMinLenFloor–maxPasswordLen). The contract's
+	// minimum is the lowest PASSWORD_MIN_LENGTH a deployment may set, so a
+	// client schema never refuses what the server allows; the server
+	// applies its configured minimum on top (BE-237).
+	passwordText string
 	// reasonText is a staff reason (cleanReason: minReasonLen–maxReasonLen).
 	reasonText string
 	// reviewNoteText is an optional review note (cleanReviewNote: ≤ maxReviewNote).
@@ -40,14 +40,15 @@ func (emailText) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
 	return op.LengthBounds(s, 0, maxEmailLen)
 }
 
-// TransformSchema implements huma.SchemaTransformer.
-func (signupPassword) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	return op.LengthBounds(s, minPasswordLen, maxPasswordLen)
-}
+// passwordDoc describes every password being set in the contract.
+const passwordDoc = "The server requires its configured minimum length (8 unless the deployment sets 6–64; 422 " +
+	"identity.weak_password names it). Common, breached and predictable passwords (422 identity.password_too_common) " +
+	"and passwords containing the e-mail address or name (422 identity.password_contains_personal_info) are refused."
 
 // TransformSchema implements huma.SchemaTransformer.
-func (newPassword) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	return op.LengthBounds(s, minPasswordLenMFA, maxPasswordLen)
+func (passwordText) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	s.Description = passwordDoc
+	return op.LengthBounds(s, PasswordMinLenFloor, maxPasswordLen)
 }
 
 // TransformSchema implements huma.SchemaTransformer.

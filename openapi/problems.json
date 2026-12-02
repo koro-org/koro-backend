@@ -828,6 +828,18 @@
     "type": "urn:koro:problem:identity.mfa_unavailable"
   },
   {
+    "code": "identity.password_contains_personal_info",
+    "status": 422,
+    "title": "Password contains the e-mail address or name",
+    "type": "urn:koro:problem:identity.password_contains_personal_info"
+  },
+  {
+    "code": "identity.password_too_common",
+    "status": 422,
+    "title": "Password is too common or easy to guess",
+    "type": "urn:koro:problem:identity.password_too_common"
+  },
+  {
     "code": "identity.password_unchanged",
     "status": 422,
     "title": "New password equals the current one",

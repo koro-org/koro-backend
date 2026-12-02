@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -37,7 +38,10 @@ import (
 //	hasher   nil → passwd.Hasher over passwd (PASSWORD_PEPPER). Only `koro
 //	         api` sets passwd (cmd_api.go): the worker never hashes, so
 //	         there every password operation answers 503
-//	passwd   the passwd configuration section of `koro api`
+//	passwd   the passwd configuration section of `koro api`; its
+//	         PASSWORD_MIN_LENGTH becomes identity's shortest password
+//	         (BE-237; nil → identity.DefaultPasswordMinLen), and a value
+//	         below that default is logged as a warning at start
 //	cfg      tests only; nil → the identity section of the configuration
 //	secrets  nil → the shared envelope c.keys.envelope() (TOTP secrets;
 //	         BE-055/T-185: OpenBao Transit or the local KEK); the column
@@ -207,6 +211,13 @@ func (w *identityWiring) build(c *container) error {
 	}
 	if fs := c.files.svc; fs != nil {
 		d.Files = fs
+	}
+	if w.passwd != nil { // koro api: PASSWORD_MIN_LENGTH (BE-237); elsewhere no password is set
+		d.PasswordMinLen = w.passwd.MinLength
+		if d.PasswordMinLen < identity.DefaultPasswordMinLen {
+			c.infra.log.Warn("identity: PASSWORD_MIN_LENGTH is below the recommended minimum; the list, pattern and personal-data checks carry the rest",
+				slog.Int("min_length", d.PasswordMinLen), slog.Int("recommended", identity.DefaultPasswordMinLen))
+		}
 	}
 	mod, err := identity.New(d)
 	if err != nil {

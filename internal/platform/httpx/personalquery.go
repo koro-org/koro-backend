@@ -70,6 +70,10 @@ var personalQueryAllowed = map[string]map[string]string{
 	// never a person.
 	"adminListUniversities": {"q": publicCatalog + ", inactive rows included"},
 	"adminListSkills":       {"q": publicCatalog + ", inactive rows included"},
+	// The titles of the events collected from official pages (BE-230),
+	// which anyone reads in the answer: the extractor keeps no person in a
+	// title (masked text, 07 §8.2).
+	"listImportedEvents": {"q": publicCatalog},
 }
 
 const publicCatalog = "public catalog text"

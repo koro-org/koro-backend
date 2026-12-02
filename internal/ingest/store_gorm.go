@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"koro/internal/platform/db"
 	"koro/internal/platform/problem"
+	"koro/internal/platform/textx"
 )
 
 // NewGormStore returns the PostgreSQL store over the ingest tables (000187).
@@ -32,7 +34,8 @@ const (
 		first_seen_at, last_seen_at, missing_since, created_at, updated_at`
 	eventCols = `id, source_id, university_id, club_org_id, status, hidden_reason, title, starts_at, ends_at, all_day,
 		location_text, category, source_url, evidence, confidence, fingerprint, promoted_event_id, expires_at,
-		last_seen_at, review_reasons, reject_reason, created_at, updated_at`
+		last_seen_at, review_reasons, reject_reason, created_at, updated_at, source_kind, source_handle,
+		source_published_at, registration_url, image_file_id`
 )
 
 // constraints maps the named constraints of 000187 onto module errors.
@@ -354,6 +357,7 @@ func (s gormStore) EventByFingerprint(ctx context.Context, fp []byte) (ImportedE
 //
 // cross-org: public imported events.
 func (s gormStore) InsertEvent(ctx context.Context, e ImportedEvent) error {
+	e.SourceKind = cmp.Or(e.SourceKind, SourceKindWeb)
 	if err := db.Conn(ctx, s.orm).Omit("created_at", "updated_at").Create(&e).Error; err != nil {
 		return wrap("insert imported event", err)
 	}
@@ -511,6 +515,14 @@ func eventWhere(q *gorm.DB, f EventFilter) *gorm.DB {
 	}
 	if f.EndsAfter != nil {
 		q = q.Where("COALESCE(ends_at, starts_at) > ?", *f.EndsAfter)
+	}
+	if f.Category != nil {
+		q = q.Where("category = ?", string(*f.Category))
+	}
+	if f.TitleQuery != "" {
+		// A substring of the normalised title (koro_norm: tr-TR lower case +
+		// unaccent; imported_events_title_trgm_idx).
+		q = q.Where(`public.koro_norm(title) LIKE '%' || public.koro_norm( ?) || '%'`, textx.EscapeLike(f.TitleQuery))
 	}
 	return q
 }

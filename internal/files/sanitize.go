@@ -9,7 +9,9 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 
+	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
@@ -28,6 +30,9 @@ import (
 //   - WebP has no encoder in the Go standard library or golang.org/x/image:
 //     a lossy, opaque WebP becomes a JPEG, any other WebP (alpha, lossless)
 //     a PNG. The detected MIME type (and the download extension) follow.
+//   - A purpose may shape its images (purposeRule.render; BE-238): an
+//     imported poster is shrunk to a longest side of posterSide pixels and
+//     always becomes a JPEG of posterQuality (transparency onto white).
 //   - PDF is parsed and written again with pdfcpu (Apache-2.0): the
 //     document information dictionary is replaced by a fresh one (Producer
 //     and dates only), every /Metadata (XMP) and /PieceInfo entry is
@@ -103,16 +108,17 @@ type sanitizer struct{ slots chan struct{} }
 func newSanitizer() *sanitizer { return &sanitizer{slots: make(chan struct{}, sanitizeSlots)} }
 
 // Sanitize returns content of type mime without metadata, at most limit
-// bytes long. A permanent failure is an *unprocessable error; a context
-// error is returned as is (the task is retried).
-func (z *sanitizer) Sanitize(ctx context.Context, mime string, content []byte, limit int64) (sanitized, error) {
+// bytes long, shaped by r (a poster: shrunk, always a JPEG). A permanent
+// failure is an *unprocessable error; a context error is returned as is
+// (the task is retried).
+func (z *sanitizer) Sanitize(ctx context.Context, mime string, content []byte, limit int64, r rendition) (sanitized, error) {
 	select {
 	case z.slots <- struct{}{}:
 		defer func() { <-z.slots }()
 	case <-ctx.Done():
 		return sanitized{}, ctx.Err()
 	}
-	out, err := sanitize(ctx, mime, content)
+	out, err := sanitize(ctx, mime, content, r)
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return sanitized{}, ctx.Err()
@@ -130,19 +136,19 @@ func (z *sanitizer) Sanitize(ctx context.Context, mime string, content []byte, l
 
 // sanitize dispatches on the verified MIME type and turns a decoder panic
 // into an unprocessable error.
-func sanitize(ctx context.Context, mime string, content []byte) (out sanitized, err error) {
+func sanitize(ctx context.Context, mime string, content []byte, r rendition) (out sanitized, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = sanitized{}, refuse("panic", fmt.Errorf("%v", r))
 		}
 	}()
 	switch mime {
-	case MIMEJPEG:
-		return sanitizeJPEG(content)
-	case MIMEPNG:
-		return sanitizePNG(content)
-	case MIMEWebP:
-		return sanitizeWebP(content)
+	case MIMEJPEG, MIMEPNG, MIMEWebP:
+		img, natural, err := decodeImage(mime, content)
+		if err != nil {
+			return sanitized{}, err
+		}
+		return render(img, natural, r)
 	case MIMEPDF:
 		return sanitizePDF(ctx, content)
 	}
@@ -160,9 +166,9 @@ func checkSize(cfg image.Config) error {
 	return nil
 }
 
-func encodeJPEG(img image.Image) (sanitized, error) {
+func encodeJPEG(img image.Image, quality int) (sanitized, error) {
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return sanitized{}, refuse("encode", err)
 	}
 	return sanitized{data: buf.Bytes(), mime: MIMEJPEG}, nil
@@ -176,54 +182,92 @@ func encodePNG(img image.Image) (sanitized, error) {
 	return sanitized{data: buf.Bytes(), mime: MIMEPNG}, nil
 }
 
-func sanitizeJPEG(content []byte) (sanitized, error) {
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(content))
-	if err != nil {
-		return sanitized{}, refuse("decode", err)
-	}
-	if err := checkSize(cfg); err != nil {
-		return sanitized{}, err
-	}
-	img, err := jpeg.Decode(bytes.NewReader(content))
-	if err != nil {
-		return sanitized{}, refuse("decode", err)
-	}
-	return encodeJPEG(orient(img, jpegOrientation(content)))
+// imageCodecs are the decoders of the accepted image types.
+var imageCodecs = map[string]struct {
+	config func(io.Reader) (image.Config, error)
+	decode func(io.Reader) (image.Image, error)
+}{
+	MIMEJPEG: {jpeg.DecodeConfig, jpeg.Decode},
+	MIMEPNG:  {png.DecodeConfig, png.Decode},
+	MIMEWebP: {webp.DecodeConfig, webp.Decode},
 }
 
-func sanitizePNG(content []byte) (sanitized, error) {
-	cfg, err := png.DecodeConfig(bytes.NewReader(content))
+// decodeImage decodes a JPEG, PNG or WebP after checking the size its
+// header announces, and returns the type it is rewritten as by default:
+// a JPEG stays a JPEG (its EXIF orientation applied to the pixels first,
+// the tag itself is dropped), a PNG a PNG; a lossy, opaque WebP
+// (*image.YCbCr) becomes a JPEG, any other WebP (alpha, lossless) a PNG.
+func decodeImage(mime string, content []byte) (image.Image, string, error) {
+	c := imageCodecs[mime]
+	cfg, err := c.config(bytes.NewReader(content))
 	if err != nil {
-		return sanitized{}, refuse("decode", err)
+		return nil, "", refuse("decode", err)
 	}
 	if err := checkSize(cfg); err != nil {
-		return sanitized{}, err
+		return nil, "", err
 	}
-	img, err := png.Decode(bytes.NewReader(content))
+	img, err := c.decode(bytes.NewReader(content))
 	if err != nil {
-		return sanitized{}, refuse("decode", err)
+		return nil, "", refuse("decode", err)
+	}
+	switch mime {
+	case MIMEJPEG:
+		return orient(img, jpegOrientation(content)), MIMEJPEG, nil
+	case MIMEWebP:
+		if _, lossyOpaque := img.(*image.YCbCr); lossyOpaque {
+			return img, MIMEJPEG, nil
+		}
+	}
+	return img, MIMEPNG, nil
+}
+
+// render encodes a decoded image as r shapes it: shrunk to r.maxSide, and
+// a JPEG of r.quality when r.jpeg (alpha flattened onto white), else of
+// the natural type (JPEG at jpegQuality, or PNG).
+func render(img image.Image, natural string, r rendition) (sanitized, error) {
+	img = shrink(img, r.maxSide)
+	switch {
+	case r.jpeg:
+		q := r.quality
+		if q <= 0 {
+			q = jpegQuality
+		}
+		return encodeJPEG(flatten(img), q)
+	case natural == MIMEJPEG:
+		return encodeJPEG(img, jpegQuality)
 	}
 	return encodePNG(img)
 }
 
-// sanitizeWebP converts a WebP: lossy and opaque (*image.YCbCr) → JPEG,
-// anything else (alpha, lossless) → PNG.
-func sanitizeWebP(content []byte) (sanitized, error) {
-	cfg, err := webp.DecodeConfig(bytes.NewReader(content))
-	if err != nil {
-		return sanitized{}, refuse("decode", err)
+// shrink scales img down so that its longest side is at most maxSide
+// pixels (Catmull-Rom, golang.org/x/image/draw); a smaller image, or
+// maxSide 0, is returned unchanged (never enlarged).
+func shrink(img image.Image, maxSide int) image.Image {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if maxSide <= 0 || max(w, h) <= maxSide {
+		return img
 	}
-	if err := checkSize(cfg); err != nil {
-		return sanitized{}, err
+	dw, dh := maxSide, max(1, (h*maxSide+w/2)/w)
+	if h > w {
+		dw, dh = max(1, (w*maxSide+h/2)/h), maxSide
 	}
-	img, err := webp.Decode(bytes.NewReader(content))
-	if err != nil {
-		return sanitized{}, refuse("decode", err)
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+	return dst
+}
+
+// flatten draws img over white: a JPEG has no alpha channel, and a
+// transparent poster must not turn black.
+func flatten(img image.Image) image.Image {
+	if img.ColorModel() == color.YCbCrModel || img.ColorModel() == color.GrayModel {
+		return img // opaque by construction
 	}
-	if _, lossyOpaque := img.(*image.YCbCr); lossyOpaque {
-		return encodeJPEG(img)
-	}
-	return encodePNG(img)
+	b := img.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Over)
+	return dst
 }
 
 // jpegOrientation returns the EXIF orientation (1–8) of a JPEG, 1 when it

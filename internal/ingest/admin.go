@@ -406,6 +406,9 @@ func (s *service) AdminDeleteImportedEvent(ctx context.Context, a authz.Actor, i
 		if err != nil {
 			return err
 		}
+		if err := s.dropPoster(ctx, a, e); err != nil { // BE-238
+			return err
+		}
 		if err := s.d.Store.DeleteEvent(ctx, id); err != nil {
 			return err
 		}

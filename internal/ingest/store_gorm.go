@@ -427,6 +427,40 @@ func (s gormStore) SetEventStatus(ctx context.Context, id uuid.UUID, st Status, 
 	return nil
 }
 
+// SetEventImage implements Store.
+//
+// cross-org: public imported events.
+func (s gormStore) SetEventImage(ctx context.Context, id uuid.UUID, fileID *uuid.UUID) error {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET image_file_id = ? WHERE id = ?`, fileID, id)
+	if res.Error != nil {
+		return wrap("set imported event image", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return errNotFound
+	}
+	return nil
+}
+
+// ExpiredEventImages implements Store.
+//
+// cross-org: the platform-wide retention purge.
+func (s gormStore) ExpiredEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error) {
+	var rows []ImportedEvent
+	err := db.Conn(ctx, s.orm).Raw(`SELECT id, image_file_id FROM imported_events
+		WHERE expires_at <= ? AND image_file_id IS NOT NULL ORDER BY expires_at, id LIMIT ? FOR UPDATE SKIP LOCKED`,
+		now, limit).Scan(&rows).Error
+	if err != nil {
+		return nil, wrap("expired imported event images", err)
+	}
+	out := make([]EventImage, 0, len(rows))
+	for _, r := range rows {
+		if r.ImageFileID != nil {
+			out = append(out, EventImage{EventID: r.ID, FileID: *r.ImageFileID})
+		}
+	}
+	return out, nil
+}
+
 // DeleteEvent implements Store.
 //
 // cross-org: public imported events.

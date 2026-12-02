@@ -31,26 +31,27 @@ type socialEnv struct {
 	script func(req ingest.DraftRequest) ([]ingest.DraftCandidate, error)
 }
 
-func newSocialEnv(t *testing.T, cfg ingest.Config, handle string) *socialEnv {
+func newSocialEnv(t *testing.T, cfg ingest.Config, handle string, opts ...func(*ingest.Deps)) *socialEnv {
 	t.Helper()
 	feed := ingest.NewFakeFeed("fake")
-	s := newSocialEnvFeed(t, cfg, handle, feed)
+	s := newSocialEnvFeed(t, cfg, handle, feed, opts...)
 	s.feed = feed
 	return s
 }
 
 // newSocialEnvFeed is socialEnv over any Instagram feed (BE-222: a chain);
 // its feed field is nil.
-func newSocialEnvFeed(t *testing.T, cfg ingest.Config, handle string, feed ingest.SocialFeed) *socialEnv {
+func newSocialEnvFeed(t *testing.T, cfg ingest.Config, handle string, feed ingest.SocialFeed,
+	opts ...func(*ingest.Deps)) *socialEnv {
 	t.Helper()
 	cfg.SocialEnabled = true
 	if cfg.Prices == nil {
 		cfg.Prices = map[string]ingest.Price{"claude-haiku-5-5": haikuPrice}
 	}
 	s := &socialEnv{}
-	s.env = newEnv(t, cfg, func(d *ingest.Deps) {
+	s.env = newEnv(t, cfg, append([]func(*ingest.Deps){func(d *ingest.Deps) {
 		d.Social = map[ingest.Platform]ingest.SocialFeed{ingest.PlatformInstagram: feed}
-	})
+	}}, opts...)...)
 	s.ext.draftScript = func(req ingest.DraftRequest) (ingest.DraftExtraction, error) {
 		s.mu.Lock()
 		script := s.script

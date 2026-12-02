@@ -186,6 +186,19 @@ type EventStore interface {
 	// summary). The review queue's size is CountReviewQueue.
 	CountEvents(ctx context.Context, f EventFilter) (int, error)
 	ReviewQueueStore
+	// SetEventImage writes image_file_id (nil clears it; BE-238) or
+	// returns errNotFound.
+	SetEventImage(ctx context.Context, id uuid.UUID, fileID *uuid.UUID) error
+	// ExpiredEventImages returns up to limit events whose expires_at is at
+	// or before now and that still have a poster (BE-238: the purge drops
+	// the posters before the events), locked in the transaction.
+	ExpiredEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error)
+}
+
+// EventImage is an imported event's poster reference.
+type EventImage struct {
+	EventID uuid.UUID
+	FileID  uuid.UUID
 }
 
 // UsageStore persists ingest_usage, the usage ledger (BE-231; usage.go).

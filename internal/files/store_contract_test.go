@@ -287,6 +287,34 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (files.Store, db.Tx
 		}
 	})
 
+	t.Run("ingest_poster: fetched, in the backfill, public JPEG key (BE-238)", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newStore(t)
+		ctx := t.Context()
+		f := activate(row(files.PurposeIngestPoster))
+		jpg := files.MIMEJPEG
+		f.DeclaredMIME, f.DetectedMIME, f.ScanStatus, f.OwnerUserID, f.UploadedBy = jpg, &jpg, files.ScanClean, nil, nil
+		if err := s.Insert(ctx, f); err != nil {
+			t.Fatalf("Insert ingest_poster (files_purpose_chk): %v", err)
+		}
+		if got, err := s.Unpublished(ctx, []files.ScanStatus{files.ScanClean}, uuid.Nil(), 10); err != nil || len(got) != 1 || got[0].ID != f.ID {
+			t.Fatalf("Unpublished = %+v, %v; want the poster", got, err)
+		}
+		bad := "ingest_poster/" + f.ID.String() + ".jpg"
+		f.PublicKey = &bad
+		if err := s.Update(ctx, f); !errors.Is(err, problem.ErrValidation) {
+			t.Fatalf("malformed poster key = %v, want 422 (files_public_key_format_chk)", err)
+		}
+		key := "ingest_poster/" + f.ID.String() + "-0123456789abcdef0123456789abcdef.jpg"
+		f.PublicKey = &key
+		if err := s.Update(ctx, f); err != nil {
+			t.Fatalf("poster public key: %v (files_public_key_chk / _format_chk)", err)
+		}
+		if got, _ := s.Unpublished(ctx, []files.ScanStatus{files.ScanClean}, uuid.Nil(), 10); len(got) != 0 {
+			t.Fatalf("Unpublished after the copy = %+v", got)
+		}
+	})
+
 	t.Run("retired: stored, out of the backfill, no public key (BE-180)", func(t *testing.T) {
 		t.Parallel()
 		s, _ := newStore(t)

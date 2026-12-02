@@ -484,15 +484,17 @@ func TestSyncWritesAreAllowed(t *testing.T) {
 	// transaction that moves logo_file_id, T-401), + ingest →
 	// directory.ClubImports.ImportClub and ingest → events.Service.CreateEvent
 	// (BE-210: a list's club with its import record; a promoted suggestion
-	// with its draft, in one transaction each).
-	if len(allow) != 42 {
-		t.Fatalf("sync_writes.txt has %d lines, want 42", len(allow))
+	// with its draft, in one transaction each), + ingest → files.Files.Delete
+	// (BE-238: an imported event's poster copy goes in the transaction that
+	// clears image_file_id or deletes the event, Q-84).
+	if len(allow) != 43 {
+		t.Fatalf("sync_writes.txt has %d lines, want 43", len(allow))
 	}
 	for _, must := range []string{"kvkk files.Files.Delete", "feed entitlements.Entitlements.Release",
 		"outreach entitlements.Entitlements.Release", "feed outreach.Targeting.DiscardDispatch",
 		"feed outreach.Targeting.ScheduleDispatch", "outreach entitlements.Entitlements.Consume",
 		"identity files.Files.Delete", "directory files.Files.Delete", "students files.Files.Delete", "feed files.Files.Delete",
-		"events files.Files.Delete", "orgs files.Files.Delete", "events kvkk.DestructionRecorder.Record", "talent kvkk.DestructionRecorder.Record",
+		"events files.Files.Delete", "orgs files.Files.Delete", "ingest files.Files.Delete", "events kvkk.DestructionRecorder.Record", "talent kvkk.DestructionRecorder.Record",
 		"* audit.Logger.Log", "* files.Files.Attach", "payments orders.Orders.ApplyPayment", "payments ledger.Poster.Post",
 		"payments orders.Orders.ConfirmDirectPayment", "identity consent.TermsLedger.RecordTerms", "payments orders.Orders.ApplyRefund", "payments ledger.LedgerLines.LockPayees",
 		"directory orgs.OrgAdmin.GrantRole", "directory orgs.OrgAdmin.Create", "orders catalog.Offerings.Release",

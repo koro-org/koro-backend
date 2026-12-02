@@ -35,7 +35,8 @@ import (
 // a suggestion, the club names of the cards), c.events.svc (the draft of a
 // promoted suggestion, in ingest's transaction), c.notify.svc (the new
 // admin's notice), c.files.svc (the quick import's posters: event_cover
-// uploads, BE-211), c.infra.limiter (the quick import's per-club limits and
+// uploads, BE-211; the copied posters of social posts: ingest_poster,
+// PutFetched/Attach/Delete, BE-238), c.infra.limiter (the quick import's per-club limits and
 // daily budget), c.audit.svc and hooks.retention (imported_event, read at
 // run time through c.retention).
 //
@@ -230,7 +231,7 @@ func (w *ingestWiring) build(c *container) error {
 		d.Sender = c.notify.svc
 	}
 	if c.files.svc != nil {
-		d.Files, d.Media = c.files.svc, c.files.svc
+		d.Files, d.Media, d.Posters = c.files.svc, c.files.svc, c.files.svc
 	}
 	if c.infra.limiter != nil {
 		d.Limiter = c.infra.limiter

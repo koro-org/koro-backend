@@ -164,6 +164,16 @@ type GeneratedFile struct {
 	Content     []byte
 }
 
+// FetchedFile is content the server fetched from a third party for a
+// fetched purpose (01 §4.2 PutFetched; BE-238: an imported event's poster
+// from the platform's CDN). Its content is untrusted: it goes through the
+// quarantine, the scan and the metadata removal like a browser upload.
+type FetchedFile struct {
+	Purpose Purpose
+	Name    string // display name (never the source URL)
+	Content []byte
+}
+
 // Owner identifies the record that keeps a file alive (01 §4.2 Attach).
 type Owner struct {
 	Module   string    // owning module, e.g. "students"

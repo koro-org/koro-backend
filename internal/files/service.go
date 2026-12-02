@@ -46,6 +46,8 @@ type service struct {
 // asks to list them in 03 §3.7 next to files.orphan.purge.
 const (
 	auditAttach = "files.file.attach"
+	// auditFetch is the audit action of PutFetched (a module call, BE-238).
+	auditFetch  = "files.file.fetch"
 	auditDelete = "files.file.delete"
 )
 
@@ -115,7 +117,7 @@ func cleanName(raw string) (string, error) {
 // checkUpload applies the allow-list of the purpose (02 §3.1, 05 §14.7).
 func checkUpload(in UploadRequest) (string, error) {
 	r, ok := purposeRule[in.Purpose]
-	if !ok || r.generated {
+	if !ok || r.generated || r.fetched {
 		return "", invalid(ErrInvalidUpload, "body.purpose", "is not an uploadable purpose")
 	}
 	if !in.Purpose.AllowsMIME(in.ContentType) {
@@ -587,6 +589,8 @@ func (s *service) PutGenerated(ctx context.Context, in GeneratedFile) (uuid.UUID
 	switch {
 	case !in.Purpose.Valid():
 		return uuid.Nil(), invalid(ErrInvalidUpload, "purpose", "unknown purpose")
+	case in.Purpose.Fetched(): // untrusted content: PutFetched (quarantine + scan)
+		return uuid.Nil(), invalid(ErrInvalidUpload, "purpose", "is fetched content, stored by PutFetched")
 	case !in.Purpose.AllowsMIME(in.ContentType):
 		return uuid.Nil(), invalid(ErrInvalidUpload, "content_type", "is not allowed for this purpose")
 	case size < 1 || size > in.Purpose.MaxBytes():
@@ -619,6 +623,67 @@ func (s *service) PutGenerated(ctx context.Context, in GeneratedFile) (uuid.UUID
 		return uuid.Nil(), err
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "generated file stored",
+		slog.String("file_id", f.ID.String()), slog.String("purpose", string(f.Purpose)))
+	return f.ID, nil
+}
+
+// PutFetched implements Files.
+func (s *service) PutFetched(ctx context.Context, a authz.Actor, in FetchedFile) (uuid.UUID, error) {
+	if db.InTx(ctx) {
+		return uuid.Nil(), errors.New("files: PutFetched must run outside a transaction (object storage I/O)")
+	}
+	if err := checkActor(a); err != nil {
+		return uuid.Nil(), err
+	}
+	size := int64(len(in.Content))
+	switch {
+	case !in.Purpose.Fetched():
+		return uuid.Nil(), invalid(ErrInvalidUpload, "purpose", "is not a fetched purpose")
+	case size < 1 || size > in.Purpose.MaxBytes():
+		return uuid.Nil(), invalid(ErrTooLarge, "content", "size out of range for this purpose")
+	}
+	detected := DetectMIME(in.Content[:min(len(in.Content), SniffLen)])
+	if detected == "" || !in.Purpose.AllowsMIME(detected) {
+		return uuid.Nil(), invalid(ErrContentMismatch, "content", "is not of a type this purpose accepts")
+	}
+	name, err := cleanName(in.Name)
+	if err != nil {
+		return uuid.Nil(), err
+	}
+	now := s.d.Clock.Now()
+	sum := sha256.Sum256(in.Content)
+	f := File{
+		ID: uuid.NewV7(), Purpose: in.Purpose, Bucket: s.d.Buckets.Quarantine, OriginalName: &name,
+		DeclaredMIME: detected, DetectedMIME: &detected, SizeBytes: &size, SHA256: sum[:],
+		Status: StatusActive, ScanStatus: ScanPending,
+	}
+	f.StorageKey = storageKey(in.Purpose, now, f.ID)
+	err = s.d.Objects.PutObject(ctx, storage.PutInput{
+		Bucket: f.Bucket, Key: f.StorageKey, Body: bytes.NewReader(in.Content), Size: size,
+		ContentType: detected, ContentDisposition: Disposition(name, detected),
+	})
+	if err != nil {
+		return uuid.Nil(), ErrStorageUnavailable.Wrap(err)
+	}
+	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.d.Store.Insert(ctx, f); err != nil {
+			return err
+		}
+		if err := s.d.Audit.Log(ctx, fileEvent(auditFetch, audit.Success, a, f,
+			map[string]any{"mime": detected, "size_bytes": size})); err != nil {
+			return err
+		}
+		ev, err := domainevent.New(domainevent.FileUploaded{FileID: f.ID}, "file", f.ID)
+		if err != nil {
+			return err
+		}
+		return s.d.Outbox.AfterCommit(ctx, ev)
+	})
+	if err != nil {
+		s.removeObjects(ctx, f)
+		return uuid.Nil(), err
+	}
+	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "fetched file stored",
 		slog.String("file_id", f.ID.String()), slog.String("purpose", string(f.Purpose)))
 	return f.ID, nil
 }

@@ -100,6 +100,12 @@ events    -> files.Files.Delete
 # events (cover) and feed (post image) do the same under their lines above.
 orgs      -> files.Files.Delete
 
+# BE-238 (Q-84; rationale for 01 §6.3 in the BE-238 ticket's doc patch, the BE-057 pattern above): ingest
+# deletes an imported event's poster copy (ingest_poster) in the transaction that clears image_file_id or
+# deletes the event (end of retention, admin delete, removal request, an account's opt-out), so the poster
+# never outlives its reference nor the reference its poster (the objects go after the commit).
+ingest    -> files.Files.Delete
+
 # BE-041 (06 H-56, T-18, T-227; BE-040's doc patch, rationale for 01 §6.3 in the BE-041 ticket's doc
 # patch): the model C twin of "Havale eşleştirme". A finance admin's confirmation that the buyer paid the
 # payees directly records the direct_confirmed payment and pays the order (its rights active, its splits

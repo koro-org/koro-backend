@@ -108,6 +108,30 @@ type Media interface {
 	PublicURL(ctx context.Context, fileID uuid.UUID) (string, error)
 }
 
+// Posters is files' poster store (L2; 01 §4.2; BE-238, Q-84): the copy of
+// a social post's image an imported event shows. PutFetched stores the
+// fetched bytes as untrusted content (quarantine, scan, rewritten as a JPEG
+// of at most 1080 pixels without metadata, then public media), Attach binds
+// it to its event and Delete removes it with its reference.
+type Posters interface {
+	// PutFetched stores a fetched poster (outside a transaction: object
+	// storage I/O).
+	PutFetched(ctx context.Context, a authz.Actor, in files.FetchedFile) (uuid.UUID, error)
+	// Attach binds the poster to its imported event in the transaction that
+	// sets image_file_id.
+	//
+	// sync-write: files.Files.Attach
+	Attach(ctx context.Context, a authz.Actor, fileID uuid.UUID, owner files.Owner) error
+	// Delete removes a poster in the transaction that clears its reference
+	// or deletes its event (end of retention, admin delete, removal request,
+	// opt-out), so the poster never outlives its reference nor the
+	// reference its poster (01 §6.3, BE-238; the objects go after the
+	// commit).
+	//
+	// sync-write: files.Files.Delete
+	Delete(ctx context.Context, a authz.Actor, fileID uuid.UUID) error
+}
+
 // Limiter is the platform's rate limiter (Redis in production): the quick
 // import's per-club limits and its platform-wide daily budget (the
 // language model's cost).

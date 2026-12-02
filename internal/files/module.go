@@ -30,6 +30,11 @@
 //	download       the OWNING module checks authz, then files.PresignGet:
 //	               ≤ 5 minutes, attachment, only clean (or skipped while
 //	               FILES_SCAN_REQUIRED=false) objects of the main bucket
+//	fetched        (BE-238) PutFetched: content the server fetched (an
+//	               imported poster) → magic bytes ∈ allow-list → QUARANTINE
+//	               bucket, row "active", scan "pending" → file.uploaded: the
+//	               same scan and rewrite as an upload (a poster is shrunk
+//	               to a JPEG of at most 1080 pixels, sanitize.go)
 //	public media   (BE-120, public.go) a cleared org_logo / event_cover is
 //	               copied once into the public media bucket under a
 //	               content-addressed key with an immutable Cache-Control
@@ -42,7 +47,7 @@
 //
 // Every write of a file row is audited in its transaction (audit.Logger):
 // files.upload.create, files.upload.complete (also failed verifications),
-// files.file.attach, files.file.publish, files.file.retire,
+// files.file.fetch, files.file.attach, files.file.publish, files.file.retire,
 // files.file.delete_own, files.file.delete and files.orphan.purge.
 //
 // What files does not do: decide who may read or attach a file (the owning
@@ -82,6 +87,15 @@ type Files interface {
 	// PutGenerated stores a server-generated file (export, PDF) directly in
 	// the main bucket as active and clean. Call it outside a transaction.
 	PutGenerated(ctx context.Context, in GeneratedFile) (uuid.UUID, error)
+	// PutFetched stores content the server fetched from a third party for
+	// a fetched purpose (ingest_poster, BE-238) on behalf of a (a system
+	// job; written to the audit log): its type is read from its magic
+	// bytes (it must be in the purpose's allow-list), it lands in the
+	// quarantine bucket as an active file whose scan is pending, and
+	// file.uploaded runs the upload's pipeline (scan, metadata removal and
+	// the purpose's rendition, public copy). Unattached, it is an orphan
+	// like an upload. Call it outside a transaction.
+	PutFetched(ctx context.Context, a authz.Actor, in FetchedFile) (uuid.UUID, error)
 	// Attach binds the file to its owning record in the caller's
 	// transaction (01 §6.3 "* → files.Files.Attach"): it stops being an
 	// orphan. The caller has already checked that its actor a (a user or a
@@ -279,11 +293,11 @@ func (m Module) Jobs() []queue.Job {
 
 // MaxScanBytes is the largest object a scanner must accept: a skipped file
 // is rescanned after its metadata removal, which may grow it up to twice
-// the largest browser upload (sanitize.go maxGrowth).
+// the largest browser upload or fetched file (sanitize.go maxGrowth).
 func MaxScanBytes() int64 {
 	var m int64
 	for p, r := range purposeRule {
-		if p.Uploadable() {
+		if p.scanned() {
 			m = max(m, r.maxBytes)
 		}
 	}

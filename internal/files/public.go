@@ -38,8 +38,9 @@ import (
 //
 // Who sees the URL is the owning module's decision (01 §4.2): orgs shows it
 // for an active org that is not a sensitive club, events for a published
-// (or completed) public event of such an org; everything else keeps the
-// signed URL only. files never makes an unscanned, infected or rejected
+// (or completed) public event of such an org, ingest for a public imported
+// event (its copied poster, BE-238); everything else keeps the signed URL
+// only. files never makes an unscanned, infected or rejected
 // file public: the copy needs servable (clean, or skipped while
 // FILES_SCAN_REQUIRED=false), an infected verdict deletes it, and so does
 // every deletion of the row (removeObjects).
@@ -70,13 +71,13 @@ const (
 	auditRetire = "files.file.retire"
 )
 
-// publicKeyRe is files_public_key_format_chk (000149).
-var publicKeyRe = regexp.MustCompile(`^(org_logo|event_cover)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{32}\.(jpg|png|webp)$`)
+// publicKeyRe is files_public_key_format_chk (000149; ingest_poster 000197).
+var publicKeyRe = regexp.MustCompile(`^(org_logo|event_cover|ingest_poster)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{32}\.(jpg|png|webp)$`)
 
 // publishablePurposes lists the purposes with a public copy (Unpublished).
 func publishablePurposes() []Purpose {
 	var out []Purpose
-	for _, p := range UploadPurposes() {
+	for _, p := range Purposes() {
 		if p.Publishable() {
 			out = append(out, p)
 		}

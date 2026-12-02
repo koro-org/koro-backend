@@ -125,12 +125,12 @@ func TestSanitize_LimitsAndCancellation(t *testing.T) {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := z.Sanitize(t.Context(), MIMEPNG, buf.Bytes(), 10); err == nil {
+	if _, err := z.Sanitize(t.Context(), MIMEPNG, buf.Bytes(), 10, rendition{}); err == nil {
 		t.Error("output above the limit accepted")
 	} else if r, ok := isUnprocessable(err); !ok || r != "output_too_large" {
 		t.Errorf("error = %v", err)
 	}
-	if _, err := z.Sanitize(t.Context(), MIMECSV, []byte("a;b"), MB); err == nil {
+	if _, err := z.Sanitize(t.Context(), MIMECSV, []byte("a;b"), MB, rendition{}); err == nil {
 		t.Error("unsupported type accepted")
 	}
 	// All slots busy and the context ends: a transient error, not a refusal.
@@ -139,7 +139,7 @@ func TestSanitize_LimitsAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := z.Sanitize(ctx, MIMEPNG, buf.Bytes(), MB)
+	_, err := z.Sanitize(ctx, MIMEPNG, buf.Bytes(), MB, rendition{})
 	if _, refused := isUnprocessable(err); err == nil || refused {
 		t.Errorf("cancelled sanitize = %v, want the context error", err)
 	}

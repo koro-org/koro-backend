@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"koro/internal/authz"
 	"koro/internal/platform/db"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/outbox"
@@ -62,6 +63,13 @@ func (s *service) fetchDue(ctx context.Context) error {
 // at run time, hooks.retention).
 func (s *service) purgeExpired(ctx context.Context) error {
 	now := s.now()
+	sys := authz.SystemActor(PurgeExpiredJobName)
+	posters, err := db.Batches(ctx, s.d.Tx, purgeBatch, func(ctx context.Context) (int, error) {
+		return s.dropExpiredPosters(ctx, sys, now) // BE-238: before their events
+	})
+	if err != nil {
+		return err
+	}
 	events, err := db.Batches(ctx, s.d.Tx, purgeBatch, func(ctx context.Context) (int, error) {
 		return s.d.Store.DeleteExpiredEvents(ctx, now, purgeBatch)
 	})
@@ -92,7 +100,7 @@ func (s *service) purgeExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest purge", slog.Int("imported_events", events), slog.Int("runs", runs),
+	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest purge", slog.Int("posters", posters), slog.Int("imported_events", events), slog.Int("runs", runs),
 		slog.Int("sitemap_pages", children), slog.Int("usage_rows", usage), slog.Int("social_posts", posts))
 	return nil
 }

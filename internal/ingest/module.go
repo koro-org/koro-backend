@@ -331,6 +331,10 @@ type Deps struct {
 	// Media gives the public URL of the copied posters (BE-230). nil → no
 	// image_url (the cards show the fallback cover).
 	Media Media
+	// Posters stores the copied posters of social posts (BE-238, Q-84).
+	// nil → no poster is copied (image_url stays absent); a poster already
+	// referenced is still unlinked when its event goes.
+	Posters Posters
 	// Social are the feeds of the social sources by platform (BE-221;
 	// INGEST_SOCIAL_<PLATFORM>_CHAIN). A platform without one is not read.
 	Social map[Platform]SocialFeed
@@ -399,6 +403,7 @@ type counters struct {
 	clubsRejected, clubFieldsDropped       atomic.Int64
 	rejectedEntryAlarms                    atomic.Int64
 	structured                             atomic.Int64 // events read from fields (no extractor)
+	posters                                atomic.Int64 // posters copied and linked (BE-238)
 	quickImports                           [len(allQuickOutcomes)]atomic.Int64
 	quickInputTokens, quickOutputTokens    atomic.Int64
 	socialPosts                            [len(allPostCounts)]atomic.Int64
@@ -473,6 +478,7 @@ func (m Module) Counters() []Counter {
 		Counter{"items", "club_rejected", c.clubsRejected.Load()},
 		Counter{"items", "club_field_dropped", c.clubFieldsDropped.Load()},
 		Counter{"items", "event_structured", c.structured.Load()},
+		Counter{"items", "poster_copied", c.posters.Load()},
 		Counter{"alarms", "zero_yield", c.zeroYieldAlarms.Load()}, Counter{"alarms", "paused_failures", c.pausedByFailures.Load()},
 		Counter{"alarms", "rejected_entries", c.rejectedEntryAlarms.Load()},
 		Counter{"alarms", "spend_cap", c.socialSpendCap.Load()},

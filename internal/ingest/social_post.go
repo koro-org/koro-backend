@@ -186,6 +186,7 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 		return PostNoEvent, "", nil
 	}
 	outcome := PostRejected
+	var poster posterCache // BE-238: one download per post
 	for _, c := range x.Drafts[:min(len(x.Drafts), maxDrafts)] {
 		ev, verified, ok := s.socialEvent(c, masked, len(images) > 0, post, deref(src.ProviderHint))
 		if !ok {
@@ -193,7 +194,7 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 			s.m.rejected.Add(1)
 			continue
 		}
-		o, created, err := s.sinkSocialEvent(ctx, src, post, ev, verified, retention)
+		o, created, target, err := s.sinkSocialEvent(ctx, src, post, ev, verified, retention)
 		switch {
 		case err != nil && problem.IsClientError(err):
 			st.run.Rejected++
@@ -209,6 +210,9 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 			}
 		default:
 			st.run.Updated++
+		}
+		if target != uuid.Nil() {
+			s.copyPoster(ctx, src, post, images, &poster, target)
 		}
 		outcome = betterOutcome(outcome, o)
 	}
@@ -324,11 +328,13 @@ func (s *service) socialEvent(c DraftCandidate, masked string, hasImages bool, p
 // sinkSocialEvent stores one validated event of a club's post: the known
 // event when it is the same (same fingerprint, or a near one: dupMerge),
 // else a new row, public or waiting (socialHold, or a possible copy).
+// poster is the event that wants the post's poster (BE-238): the new one,
+// or a known public or waiting one without a poster; uuid.Nil() for none.
 func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPost, ev ValidEvent, verified bool,
-	retention time.Duration) (PostOutcome, bool, error) {
+	retention time.Duration) (outcome PostOutcome, created bool, poster uuid.UUID, err error) {
 	club := src.ClubOrgID
 	if club == nil {
-		return "", false, ErrAdapterMismatch // a social source is a club's (000196 CHECK)
+		return "", false, uuid.Nil(), ErrAdapterMismatch // a social source is a club's (000196 CHECK)
 	}
 	e := ImportedEvent{
 		ID: uuid.NewV7(), SourceID: &src.ID, UniversityID: src.UniversityID, ClubOrgID: club, Status: StatusImported,
@@ -353,9 +359,9 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 	}
 	hold, err := s.socialHold(ctx, e, verified)
 	if err != nil {
-		return "", false, err
+		return "", false, uuid.Nil(), err
 	}
-	outcome, created := PostMerged, false
+	outcome, created, poster = PostMerged, false, uuid.Nil()
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		known, sim, err := s.knownEvent(ctx, e, ev.StartsAt)
 		if err != nil {
@@ -364,6 +370,9 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 		if known != nil && sim >= dupMerge {
 			if err := s.d.Store.RefreshEvent(ctx, refreshed(*known, e)); err != nil {
 				return err
+			}
+			if known.ImageFileID == nil && wantsPoster(known.Status) {
+				poster = known.ID
 			}
 			if known.SourceID != nil && *known.SourceID == src.ID {
 				return nil
@@ -374,16 +383,19 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 		if hold || (known != nil && sim >= dupMaybe) {
 			e.Status = StatusPendingReview
 		}
-		outcome, created = PostImported, true
+		outcome, created, poster = PostImported, true, e.ID
 		if e.Status == StatusPendingReview {
 			outcome = PostQueued
 		}
 		return s.d.Store.InsertEvent(ctx, e)
 	})
 	if err != nil && db.IsUnique(err) {
-		return PostMerged, false, nil // a concurrent run stored it first
+		return PostMerged, false, uuid.Nil(), nil // a concurrent run stored it first
 	}
-	return outcome, created, err
+	if err != nil {
+		poster = uuid.Nil()
+	}
+	return outcome, created, poster, err
 }
 
 // knownEvent finds the event e may be a copy of: the one of its

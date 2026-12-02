@@ -268,6 +268,11 @@ func (s *service) RequestRemoval(ctx context.Context, a authz.Actor, id uuid.UUI
 		if err := s.d.Store.SetEventStatus(ctx, id, StatusHidden, &hr, nil); err != nil {
 			return err
 		}
+		// BE-238: the copied poster goes with the request (the data is
+		// unverified, the request wins; a restored event has none).
+		if err := s.dropPoster(ctx, posterActor(a, removalJob), e); err != nil {
+			return err
+		}
 		return s.d.Audit.Log(ctx, audit.Event{
 			Action: string(authz.IngestImportedEventRequestRemoval), Outcome: audit.Success, ResourceType: resourceImportedEvent,
 			ResourceID: &id, OrgID: e.ClubOrgID, Metadata: map[string]any{"reason": string(reason)},

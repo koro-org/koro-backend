@@ -34,6 +34,12 @@ const (
 	// buyer org, kept with the request; only the parties of the request
 	// (the buyer's and the seller's admins, finance) download it.
 	PurposeRefundRequestEvidence Purpose = "refund_request_evidence"
+	// PurposeIngestPoster is the copy of a club's poster an imported event
+	// shows (ingest, BE-238, Q-84): fetched by the server from the
+	// platform's CDN (PutFetched), so untrusted like an upload — quarantined,
+	// scanned, rewritten as a JPEG of at most posterSide pixels without
+	// metadata — and public once cleared. Never uploaded by a browser.
+	PurposeIngestPoster Purpose = "ingest_poster"
 )
 
 // MIME types of the allow-lists. SVG, HTML and every other type are never
@@ -68,11 +74,36 @@ type rule struct {
 	org string
 	// generated: only PutGenerated writes it (03 k30: never over HTTP).
 	generated bool
+	// fetched: only PutFetched writes it (BE-238): content the server
+	// fetched from a third party. It is never uploaded by a browser, but it
+	// is untrusted: quarantined, scanned and rewritten like an upload.
+	fetched bool
 	// public: a cleared file gets a permanent copy in the public media
 	// bucket (BE-120): the images of public records (org logo, event
-	// cover). The owning module decides which records show its URL.
+	// cover, imported poster). The owning module decides which records
+	// show its URL.
 	public bool
+	// render is how the metadata removal rewrites an image of the purpose
+	// (the zero value keeps its size and type family).
+	render rendition
 }
+
+// rendition shapes a rewritten image (sanitize.go): maxSide > 0 shrinks
+// the longest side to it (never enlarges), jpeg turns every image into a
+// JPEG (alpha flattened onto white) of the given quality.
+type rendition struct {
+	maxSide int
+	jpeg    bool
+	quality int
+}
+
+// Poster rendition (BE-238, Q-84): the longest side at most posterSide
+// pixels, a JPEG of posterQuality (the Go standard library has no WebP or
+// AVIF encoder; no cgo dependency).
+const (
+	posterSide    = 1080
+	posterQuality = 82
+)
 
 const (
 	orgRequired = "required"
@@ -101,6 +132,8 @@ var (
 		PurposeDSRExport:             {mimes: []string{MIMEZIP}, maxBytes: 100 * MB, personal: true, generated: true},
 		PurposeDeliveryEvidence:      {mimes: evidence, maxBytes: 10 * MB, org: orgRequired},
 		PurposeRefundRequestEvidence: {mimes: evidence, maxBytes: 10 * MB, org: orgRequired},
+		PurposeIngestPoster: {mimes: images, maxBytes: 10 * MB, fetched: true, public: true,
+			render: rendition{maxSide: posterSide, jpeg: true, quality: posterQuality}},
 	}
 )
 
@@ -109,7 +142,14 @@ func (p Purpose) Valid() bool { _, ok := purposeRule[p]; return ok }
 
 // Uploadable reports whether browsers may upload p (03 k30: event_export
 // and dsr_export are server-generated only).
-func (p Purpose) Uploadable() bool { r, ok := purposeRule[p]; return ok && !r.generated }
+func (p Purpose) Uploadable() bool { r, ok := purposeRule[p]; return ok && !r.generated && !r.fetched }
+
+// Fetched reports whether only PutFetched writes p (BE-238: ingest_poster).
+func (p Purpose) Fetched() bool { return purposeRule[p].fetched }
+
+// scanned reports whether a file of p goes through the quarantine, the
+// scan and the metadata removal (browser uploads and fetched content).
+func (p Purpose) scanned() bool { r, ok := purposeRule[p]; return ok && !r.generated }
 
 // MaxBytes is the size limit of p (0 for an unknown purpose).
 func (p Purpose) MaxBytes() int64 { return purposeRule[p].maxBytes }
@@ -121,7 +161,7 @@ func (p Purpose) AllowsMIME(mime string) bool { return slices.Contains(purposeRu
 func (p Purpose) Personal() bool { return purposeRule[p].personal }
 
 // Publishable reports whether a cleared file of p gets a public media copy
-// (BE-120: org_logo, event_cover).
+// (BE-120: org_logo, event_cover; BE-238: ingest_poster).
 func (p Purpose) Publishable() bool { return purposeRule[p].public }
 
 // UploadPurposes lists the purposes browsers may upload, in 02 §3.1 order
@@ -133,6 +173,12 @@ func UploadPurposes() []Purpose {
 		PurposePayoutReceipt, PurposeRefundReceipt, PurposeInvoicePDF, PurposeDeliveryEvidence,
 		PurposeRefundRequestEvidence,
 	}
+}
+
+// Purposes lists every purpose of 02 §3.1 in its order: the uploadable
+// ones, then the server-written ones.
+func Purposes() []Purpose {
+	return append(UploadPurposes(), PurposeEventExport, PurposeDSRExport, PurposeIngestPoster)
 }
 
 // UploadMIMEs lists every MIME type a browser upload may declare (the

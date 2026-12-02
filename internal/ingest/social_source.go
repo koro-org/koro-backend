@@ -195,7 +195,7 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 			if err != nil {
 				return err
 			}
-			n, err := s.hideSourceEvents(ctx, src.ID)
+			n, err := s.hideSourceEvents(ctx, a, src.ID)
 			if err != nil {
 				return err
 			}
@@ -246,8 +246,9 @@ func (s *service) pauseOptedOut(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // hideSourceEvents hides a source's events that are public or waiting for
-// review (removal_request: the account's owner asked) and returns how many.
-func (s *service) hideSourceEvents(ctx context.Context, id uuid.UUID) (int, error) {
+// review (removal_request: the account's owner asked), deletes their copied
+// posters (BE-238; a acts) and returns how many.
+func (s *service) hideSourceEvents(ctx context.Context, a authz.Actor, id uuid.UUID) (int, error) {
 	n := 0
 	var after *EventAfter
 	reason := HiddenByRequest
@@ -259,6 +260,9 @@ func (s *service) hideSourceEvents(ctx context.Context, id uuid.UUID) (int, erro
 		}
 		for _, e := range evs {
 			if err := s.d.Store.SetEventStatus(ctx, e.ID, StatusHidden, &reason, nil); err != nil {
+				return n, err
+			}
+			if err := s.dropPoster(ctx, a, e); err != nil {
 				return n, err
 			}
 			n++

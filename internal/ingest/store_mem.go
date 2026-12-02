@@ -499,6 +499,48 @@ func (s *MemStore) SetEventStatus(_ context.Context, id uuid.UUID, st Status, re
 	return nil
 }
 
+// SetEventImage implements Store.
+func (s *MemStore) SetEventImage(_ context.Context, id uuid.UUID, fileID *uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.events[id]
+	if !ok {
+		return errNotFound
+	}
+	if fileID != nil {
+		f := *fileID
+		fileID = &f
+	}
+	e.ImageFileID = fileID
+	e.UpdatedAt = s.stamp()
+	s.events[id] = e
+	return nil
+}
+
+// ExpiredEventImages implements Store.
+func (s *MemStore) ExpiredEventImages(_ context.Context, now time.Time, limit int) ([]EventImage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var evs []ImportedEvent
+	for _, e := range s.events {
+		if e.ImageFileID != nil && !e.ExpiresAt.After(now) {
+			evs = append(evs, e)
+		}
+	}
+	slices.SortFunc(evs, func(a, b ImportedEvent) int {
+		if c := a.ExpiresAt.Compare(b.ExpiresAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	evs = head(evs, limit)
+	out := make([]EventImage, len(evs))
+	for i, e := range evs {
+		out[i] = EventImage{EventID: e.ID, FileID: *e.ImageFileID}
+	}
+	return out, nil
+}
+
 // DeleteEvent implements Store.
 func (s *MemStore) DeleteEvent(_ context.Context, id uuid.UUID) error {
 	s.mu.Lock()

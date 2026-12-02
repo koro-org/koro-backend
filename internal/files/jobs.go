@@ -135,7 +135,7 @@ func (s *service) scan(ctx context.Context, id uuid.UUID) error {
 	switch v.Status {
 	case ScanClean, ScanSkipped:
 		if quarantined {
-			out, err := s.clean.Sanitize(ctx, m.MIME, content, maxGrowth*f.Purpose.MaxBytes())
+			out, err := s.clean.Sanitize(ctx, m.MIME, content, maxGrowth*f.Purpose.MaxBytes(), purposeRule[f.Purpose].render)
 			if reason, ok := isUnprocessable(err); ok {
 				return s.rejectScanned(ctx, f, v.Status, reason)
 			}

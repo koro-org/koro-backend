@@ -393,6 +393,13 @@ type Deps struct {
 	// nil → a runtime timer (production); tests preset one that answers at
 	// once.
 	Pace Pacer
+
+	// PasswordMinLen is PASSWORD_MIN_LENGTH (BE-237): the shortest
+	// password that may be set (registration, reset, change), for every
+	// account, with MFA or without. 0 → DefaultPasswordMinLen; otherwise
+	// PasswordMinLenFloor..PasswordMinLenCeiling. Existing passwords are
+	// not re-checked.
+	PasswordMinLen int
 }
 
 func (d *Deps) validate() error {
@@ -409,6 +416,9 @@ func (d *Deps) validate() error {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("identity.Deps.%s is missing", c.name))
 		}
+	}
+	if n := d.PasswordMinLen; n != 0 && (n < PasswordMinLenFloor || n > PasswordMinLenCeiling) {
+		errs = append(errs, fmt.Errorf("identity.Deps.PasswordMinLen must be 0 (default %d) or between %d and %d", DefaultPasswordMinLen, PasswordMinLenFloor, PasswordMinLenCeiling))
 	}
 	return errors.Join(errs...)
 }
@@ -455,6 +465,9 @@ func New(d Deps) (Module, error) {
 	}
 	if d.Pace == nil {
 		d.Pace = timerPacer{}
+	}
+	if d.PasswordMinLen == 0 {
+		d.PasswordMinLen = DefaultPasswordMinLen
 	}
 	s := &service{d: d, smsBudget: newSMSBudgetRules(d.SMSBudget), smsCounts: newSMSCounters()}
 	s.students = eduStudents{s: s}

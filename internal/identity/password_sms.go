@@ -177,7 +177,7 @@ func (s *service) ConfirmPasswordResetSMS(ctx context.Context, a authz.Actor, in
 		}
 		return bad
 	}
-	if err := checkPassword(in.NewPassword, u.MFAEnabled, passwordContext{Email: u.Email, FirstName: u.FirstName, LastName: u.LastName}, "body.new_password"); err != nil {
+	if err := s.checkNewPassword(in.NewPassword, userPasswordContext(u), "body.new_password"); err != nil {
 		return err
 	}
 	hash, err := s.d.Hasher.Hash(ctx, in.NewPassword)

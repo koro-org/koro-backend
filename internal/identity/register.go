@@ -118,7 +118,7 @@ func (s *service) Register(ctx context.Context, a authz.Actor, in Registration) 
 	if err := s.checkConsents(ctx, in.Consents); err != nil {
 		return err
 	}
-	if err := checkPassword(in.Password, false, passwordContext{Email: email, FirstName: first, LastName: last}, "body.password"); err != nil {
+	if err := s.checkNewPassword(in.Password, passwordContext{Email: email, FirstName: first, LastName: last}, "body.password"); err != nil {
 		return err
 	}
 	if s.d.Hasher == nil {

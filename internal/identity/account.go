@@ -191,7 +191,7 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 	if err != nil {
 		return err
 	}
-	if err := checkPassword(in.NewPassword, u.MFAEnabled, passwordContext{Email: u.Email, FirstName: u.FirstName, LastName: u.LastName}, "body.new_password"); err != nil {
+	if err := s.checkNewPassword(in.NewPassword, userPasswordContext(u), "body.new_password"); err != nil {
 		return err
 	}
 	if subtle.ConstantTimeCompare([]byte(norm.NFKC.String(in.NewPassword)), []byte(norm.NFKC.String(in.CurrentPassword))) == 1 {
@@ -269,7 +269,7 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 	if err != nil {
 		return err
 	}
-	if err := checkPassword(newPassword, u.MFAEnabled, passwordContext{Email: u.Email, FirstName: u.FirstName, LastName: u.LastName}, "body.new_password"); err != nil {
+	if err := s.checkNewPassword(newPassword, userPasswordContext(u), "body.new_password"); err != nil {
 		return err
 	}
 	hash, err := s.d.Hasher.Hash(ctx, newPassword)

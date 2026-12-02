@@ -275,9 +275,9 @@ func (h handler) sendMFALoginSMS(ctx context.Context, in *challengeInput) (*smsS
 
 type resetConfirmSMSInput struct {
 	Body struct {
-		Email       emailText   `json:"email"`
-		Code        string      `json:"code" minLength:"1" maxLength:"16" doc:"The 6-digit code of the SMS"`
-		NewPassword newPassword `json:"new_password"`
+		Email       emailText    `json:"email"`
+		Code        string       `json:"code" minLength:"1" maxLength:"16" doc:"The 6-digit code of the SMS"`
+		NewPassword passwordText `json:"new_password"`
 	}
 }
 

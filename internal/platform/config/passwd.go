@@ -16,7 +16,21 @@ type Passwd struct {
 	Pepper Secret `env:"PASSWORD_PEPPER,required,notEmpty"`
 	// Concurrency bounds simultaneous argon2id runs (19 MiB each).
 	Concurrency int `env:"PASSWORD_HASH_CONCURRENCY" envDefault:"4"`
+	// MinLength is PASSWORD_MIN_LENGTH (BE-237, Q-96): the shortest
+	// password identity lets anyone set, for every account (MFA or not).
+	// Default 8; 6 to 64 (a demo may choose 6). Below the default the
+	// list, pattern and personal-data checks of identity carry the rest;
+	// existing passwords are not re-checked. Only the API reads it.
+	MinLength int `env:"PASSWORD_MIN_LENGTH" envDefault:"8"`
 }
+
+// Bounds of PASSWORD_MIN_LENGTH; identity.PasswordMinLenFloor and
+// identity.PasswordMinLenCeiling are the same numbers
+// (TestWire_IdentityPasswordMinLength).
+const (
+	minPasswordMinLength = 6
+	maxPasswordMinLength = 64
+)
 
 func (p *Passwd) validate(c Common) error {
 	var errs []error
@@ -28,6 +42,9 @@ func (p *Passwd) validate(c Common) error {
 	}
 	if p.Concurrency < 1 || p.Concurrency > 64 {
 		errs = append(errs, errors.New("PASSWORD_HASH_CONCURRENCY must be between 1 and 64"))
+	}
+	if p.MinLength < minPasswordMinLength || p.MinLength > maxPasswordMinLength {
+		errs = append(errs, fmt.Errorf("PASSWORD_MIN_LENGTH must be between %d and %d", minPasswordMinLength, maxPasswordMinLength))
 	}
 	return errors.Join(errs...)
 }

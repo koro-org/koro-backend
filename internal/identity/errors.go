@@ -24,9 +24,18 @@ var (
 	// ErrInvalidToken: an e-mail token that is unknown, used or expired
 	// (one answer for all three).
 	ErrInvalidToken = problem.New(problem.Invalid, "identity.invalid_token", "Invalid or expired token")
-	// ErrWeakPassword: the password breaks the policy (length, common or
-	// breached list, derived from the account; 05 §14.1).
+	// ErrWeakPassword: the password breaks the length or character rules
+	// of the policy (05 §14.1): shorter than PASSWORD_MIN_LENGTH (the field
+	// message names the minimum: "must be at least 8 characters"), longer
+	// than 128 characters, control characters or invalid UTF-8.
 	ErrWeakPassword = problem.New(problem.Invalid, "identity.weak_password", "Password does not meet the policy")
+	// ErrPasswordTooCommon: the password, or its root, is on the common and
+	// breached list, or it is predictable (a repeat, an alphabet, digit or
+	// keyboard run, a PIN- or date-like string; BE-237).
+	ErrPasswordTooCommon = problem.New(problem.Invalid, "identity.password_too_common", "Password is too common or easy to guess")
+	// ErrPasswordPersonal: the password contains the account's e-mail
+	// address, a part of it or the account holder's name (BE-237).
+	ErrPasswordPersonal = problem.New(problem.Invalid, "identity.password_contains_personal_info", "Password contains the e-mail address or name")
 	// ErrPasswordUnchanged: the new password equals the current one.
 	ErrPasswordUnchanged = problem.New(problem.Invalid, "identity.password_unchanged", "New password equals the current one")
 	// ErrInvalidEmail: not a plain e-mail address.

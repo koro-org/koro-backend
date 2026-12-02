@@ -176,7 +176,7 @@ type registerInput struct {
 	Client string `header:"X-Koro-Client" enum:"web,mobile" doc:"Client kind (consent channel); default web"`
 	Body   struct {
 		Email                  emailText          `json:"email"`
-		Password               signupPassword     `json:"password" doc:"Common passwords are refused"`
+		Password               passwordText       `json:"password"`
 		FirstName              nameText           `json:"first_name"`
 		LastName               nameText           `json:"last_name"`
 		BirthDate              string             `json:"birth_date,omitempty" format:"date" doc:"YYYY-MM-DD; required for students (age gate)"`
@@ -389,8 +389,8 @@ func (h handler) resetRequest(ctx context.Context, in *resetRequestInput) (*acce
 
 type resetConfirmInput struct {
 	Body struct {
-		Token       string      `json:"token" minLength:"1" maxLength:"128"`
-		NewPassword newPassword `json:"new_password"`
+		Token       string       `json:"token" minLength:"1" maxLength:"128"`
+		NewPassword passwordText `json:"new_password"`
 	}
 }
 
@@ -403,7 +403,7 @@ func (h handler) resetConfirm(ctx context.Context, in *resetConfirmInput) (*stru
 type changePasswordInput struct {
 	Body struct {
 		CurrentPassword string             `json:"current_password,omitempty" maxLength:"1024" doc:"Re-authentication proof (03 §6.2)"`
-		NewPassword     newPassword        `json:"new_password"`
+		NewPassword     passwordText       `json:"new_password"`
 		Reauth          *consent.ReauthDTO `json:"reauth,omitempty" doc:"MFA accounts: reauth.totp_code"`
 	}
 }

@@ -36,6 +36,7 @@ func runAPI(ctx context.Context, stop context.CancelFunc, environ map[string]str
 		Level: cfg.LogLevel, Format: cfg.LogFormat, Service: "koro-api", Env: cfg.Env, Version: version,
 	})
 	warnIgnoredAPIVars(ctx, log, cfg.Common, environ)
+	applyAuthz(ctx, log, cfg.Common, cfg.Authz)
 	log, errs, err := setupErrorTracking(ctx, cfg.ErrTrack, cfg.Common, "koro-api", log)
 	if err != nil {
 		return err

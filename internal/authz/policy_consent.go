@@ -51,7 +51,7 @@ func consentPolicy() Policy {
 				case "published", "retired":
 					return true
 				case "draft":
-					return a.HasPlatformRole(PlatformDPO) && a.MFAVerified
+					return a.HasPlatformRole(PlatformDPO) && mfaMet(a, RoleDPO)
 				}
 				return false
 			case ConsentRecordCreate, ConsentRecordListOwn:

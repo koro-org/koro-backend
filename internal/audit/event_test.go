@@ -93,6 +93,7 @@ func TestLogger_ValidatesEvent(t *testing.T) {
 		"break_glass type":      {Action: "students.profile.read_admin", Outcome: audit.Success, Metadata: map[string]any{"break_glass": "yes"}},
 		"subject not a uuid":    {Action: "students.profile.read_admin", Outcome: audit.Success, Metadata: map[string]any{"subject_user_id": "me"}},
 		"reauth kind":           {Action: "identity.user.update", Outcome: audit.Success, Metadata: map[string]any{"reauth": "sms"}},
+		"mfa_waived type":       {Action: "identity.user.update", Outcome: audit.Success, Metadata: map[string]any{"mfa_waived": "yes"}},
 		"metadata too large":    {Action: "identity.user.update", Outcome: audit.Success, Metadata: map[string]any{"x": strings.Repeat("a", 5000)}},
 		"metadata too deep": {Action: "identity.user.update", Outcome: audit.Success,
 			Metadata: map[string]any{"a": map[string]any{"b": map[string]any{"c": map[string]any{"d": 1}}}}},

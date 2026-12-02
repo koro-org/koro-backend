@@ -246,18 +246,19 @@ func (s *service) useRecoveryCode(ctx context.Context, userID uuid.UUID, raw str
 	return s.mfa().UseRecoveryCode(ctx, userID, recoveryHash(userID, code), s.now())
 }
 
-// requiresMFA reports whether the user holds an MFA role (03 §6.4, k1):
+// requiresMFA reports whether the user holds an MFA role (03 §6.4, k1;
+// platform roles only while AUTHZ_PLATFORM_MFA_REQUIRED is on, BE-236):
 // from the actor (resolved from the database on this request) and, as a
 // second look, from the stored roles and the membership source.
 func (s *service) requiresMFA(ctx context.Context, a authz.Actor) (bool, error) {
-	if privileged(a.PlatformRoles, a.Memberships) {
+	if mfaRoleHeld(a.PlatformRoles, a.Memberships) {
 		return true, nil
 	}
 	roles, ms, err := s.heldRoles(ctx, a.UserID)
 	if err != nil {
 		return false, err
 	}
-	return privileged(roles, ms), nil
+	return mfaRoleHeld(roles, ms), nil
 }
 
 // heldRoles returns the platform roles in effect and the org memberships of

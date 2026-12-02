@@ -57,6 +57,18 @@ func privileged(roles []authz.PlatformRole, ms []authz.Membership) bool {
 	return false
 }
 
+// mfaRoleHeld reports whether a user's roles require MFA of the account
+// itself (03 §6.4: k1 keeps TOTP on, k-sms refuses SMS as the second
+// factor): privileged, except that the platform roles count only while
+// AUTHZ_PLATFORM_MFA_REQUIRED is on (BE-236). The session lifetime keeps
+// privileged whatever the setting.
+func mfaRoleHeld(roles []authz.PlatformRole, ms []authz.Membership) bool {
+	if !authz.PlatformMFARequired() {
+		roles = nil
+	}
+	return privileged(roles, ms)
+}
+
 // smsResetBarred reports whether a user's roles refuse the password reset by
 // SMS (BE-186): any platform role in effect, or any org role beyond plain
 // club membership. A role added later is barred until it is allowed here.

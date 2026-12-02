@@ -55,7 +55,8 @@ func (f loginFactors) methods() []string {
 // of an MFA role (03 §6.4, k-sms: their factor is TOTP alone). An MFA role
 // holder whose only second step is SMS (turned on before the role
 // arrived) keeps it as the sign-in's guard; the session it opens is not
-// MFA-verified, so the role paths still need TOTP (03 §6.4-2).
+// MFA-verified, so the role paths still need TOTP (03 §6.4-2). Platform
+// roles count only while AUTHZ_PLATFORM_MFA_REQUIRED is on (BE-236).
 func (s *service) secondFactors(ctx context.Context, u User) (loginFactors, error) {
 	f := loginFactors{TOTP: u.MFAEnabled}
 	p, found, err := s.phones().Phone(ctx, u.ID)
@@ -67,7 +68,7 @@ func (s *service) secondFactors(ctx context.Context, u User) (loginFactors, erro
 		if err != nil {
 			return f, err
 		}
-		if privileged(roles, ms) {
+		if mfaRoleHeld(roles, ms) {
 			return f, nil
 		}
 	}

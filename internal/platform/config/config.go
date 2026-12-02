@@ -118,6 +118,7 @@ type API struct {
 	ErrTrack  ErrTrack
 	RateLimit RateLimit
 	Passwd    Passwd
+	Authz     Authz // BE-236: AUTHZ_PLATFORM_MFA_REQUIRED
 	Platform  Platform
 	Modules   Modules
 }

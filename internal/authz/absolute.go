@@ -221,7 +221,7 @@ func checkConditions(a Actor, act Action, r Resource, g Grant) (int, error) {
 	if g.Role == RolePublic {
 		return rankOK, nil
 	}
-	if (mfaRoles[g.Role] || g.MFA) && !a.MFAVerified {
+	if (mfaRoles[g.Role] || g.MFA) && !mfaMet(a, g.Role) { // staff paths: AUTHZ_PLATFORM_MFA_REQUIRED (BE-236)
 		return rankMFA, deny(ErrMFARequired, act, "role path "+string(g.Role)+" requires an MFA-verified session")
 	}
 	keys := make([]string, 0, len(fourEyesRules[act])+len(g.FourEyes))

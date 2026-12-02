@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -35,7 +36,7 @@ const (
 // Metadata holds IDs, kinds, counts and flags of the change: never a
 // password, token, key or special-category value (ErrSecretMetadata), and
 // never a field the reader may not see. Conventional keys: MetaBreakGlass,
-// MetaSensitive, MetaSubjectUserID, MetaReauth, MetaTicketRef.
+// MetaSensitive, MetaSubjectUserID, MetaReauth, MetaTicketRef, MetaMFAWaived.
 type Event struct {
 	Action       string
 	Outcome      Outcome
@@ -49,12 +50,20 @@ type Event struct {
 	Metadata     map[string]any
 }
 
-// By returns e with the actor fields of a: a user's ID or a system job.
+// By returns e with the actor fields of a: a user's ID or a system job. A
+// platform staff member acting without an MFA-verified session because
+// AUTHZ_PLATFORM_MFA_REQUIRED is off gets MetaMFAWaived (BE-236).
 func (e Event) By(a authz.Actor) Event {
 	switch a.Kind {
 	case authz.KindUser:
 		id := a.UserID
 		e.ActorUserID, e.SystemJob = &id, ""
+		if authz.MFAWaived(a) {
+			m := make(map[string]any, len(e.Metadata)+1)
+			maps.Copy(m, e.Metadata)
+			m[MetaMFAWaived] = true
+			e.Metadata = m
+		}
 	case authz.KindSystem:
 		e.ActorUserID, e.SystemJob = nil, a.SystemJob
 	default:
@@ -79,6 +88,9 @@ const (
 	MetaReauth = "reauth"
 	// MetaTicketRef (text ≤ 100): the support ticket of a break-glass access.
 	MetaTicketRef = "ticket_ref"
+	// MetaMFAWaived (bool): platform staff acted without an MFA-verified
+	// session because AUTHZ_PLATFORM_MFA_REQUIRED is off (BE-236); set by By.
+	MetaMFAWaived = "mfa_waived"
 )
 
 // Limits of an event.
@@ -307,7 +319,7 @@ func checkConventions(m map[string]any) error {
 	bad := func(k, want string) error {
 		return ErrInvalidEvent.Wrap(fmt.Errorf("metadata %s must be %s", k, want))
 	}
-	for _, k := range []string{MetaBreakGlass, MetaSensitive} {
+	for _, k := range []string{MetaBreakGlass, MetaSensitive, MetaMFAWaived} {
 		if v, ok := m[k]; ok {
 			if _, isBool := v.(bool); !isBool {
 				return bad(k, "a boolean")

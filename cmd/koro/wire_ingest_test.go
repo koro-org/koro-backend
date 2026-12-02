@@ -66,8 +66,10 @@ func TestWire_IngestBuildsJobsAndSubscription(t *testing.T) {
 }
 
 // TestWire_IngestExtractorSelectedByConfig: each INGEST_EXTRACTOR_PROVIDER
-// name has one constructor; claude without a key is the fake extractor;
-// claude with a key is the Claude adapter (no call is made).
+// name has one constructor; claude without a key is no extractor at all
+// (BE-216: fail closed, never the fake one); claude with a key is the
+// Claude adapter, which may publish (no call is made); the fake one never
+// publishes.
 func TestWire_IngestExtractorSelectedByConfig(t *testing.T) {
 	t.Parallel()
 	log := obs.Discard()
@@ -75,13 +77,17 @@ func TestWire_IngestExtractorSelectedByConfig(t *testing.T) {
 		t.Fatalf("wired extractors %v, configuration accepts %v", got, want)
 	}
 	x, err := extractors(config.Ingest{}, log).pick("INGEST_EXTRACTOR_PROVIDER", config.ExtractorClaude)
-	if _, ok := x.(ingest.FakeExtractor); err != nil || !ok {
-		t.Fatalf("claude without a key = %T %v, want the fake extractor", x, err)
+	if err != nil || x != nil {
+		t.Fatalf("claude without a key = %T %v, want no extractor (fail closed)", x, err)
 	}
 	x, err = extractors(config.Ingest{AnthropicAPIKey: config.NewSecret("test-key-not-a-real-one"),
 		ExtractorModel: "claude-haiku-5-5"}, log).pick("INGEST_EXTRACTOR_PROVIDER", config.ExtractorClaude)
-	if _, ok := x.(*ingest.ClaudeExtractor); err != nil || !ok {
+	if c, ok := x.(*ingest.ClaudeExtractor); err != nil || !ok || !c.Publishable() {
 		t.Fatalf("claude with a key = %T %v", x, err)
+	}
+	x, err = extractors(config.Ingest{}, log).pick("INGEST_EXTRACTOR_PROVIDER", config.ExtractorFake)
+	if f, ok := x.(ingest.FakeExtractor); err != nil || !ok || f.Publishable() {
+		t.Fatalf("fake = %T %v, want the fake extractor, never publishing", x, err)
 	}
 	if _, err := extractors(config.Ingest{}, log).pick("INGEST_EXTRACTOR_PROVIDER", "gpt"); err == nil {
 		t.Fatal("an unknown extractor was accepted")

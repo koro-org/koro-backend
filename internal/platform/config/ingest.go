@@ -15,11 +15,14 @@ import (
 // .env.example (BE-001 R7).
 type Ingest struct {
 	// ExtractorProvider selects the ingest.Extractor adapter
-	// (INGEST_EXTRACTOR_PROVIDER, BE-113): "fake" (date patterns, no model;
-	// the default) or "claude" (Claude Messages API with structured
-	// output). claude without INGEST_ANTHROPIC_API_KEY falls back to fake
-	// (logged at start): collection works, extraction is crude.
-	ExtractorProvider string `env:"INGEST_EXTRACTOR_PROVIDER" envDefault:"fake"`
+	// (INGEST_EXTRACTOR_PROVIDER, BE-113): "claude" (Claude Messages API
+	// with structured output; the default) or "fake" (date patterns, no
+	// model; development: what it finds is never published). claude
+	// without INGEST_ANTHROPIC_API_KEY is no extractor at all (BE-216, fail
+	// closed; logged at start): the club lists are still read, the events
+	// pages are not fetched and the quick import answers 503. There is no
+	// fallback to fake.
+	ExtractorProvider string `env:"INGEST_EXTRACTOR_PROVIDER" envDefault:"claude"`
 	// AnthropicAPIKey is the API key of the claude extractor (a Docker
 	// secret: INGEST_ANTHROPIC_API_KEY_FILE).
 	AnthropicAPIKey Secret `env:"INGEST_ANTHROPIC_API_KEY"`
@@ -58,6 +61,10 @@ type Ingest struct {
 	MaxTextChars int `env:"INGEST_MAX_TEXT_CHARS" envDefault:"30000"`
 	// MinConfidence drops the candidates the extractor is less sure of.
 	MinConfidence float64 `env:"INGEST_MIN_CONFIDENCE" envDefault:"0.6"`
+	// PublishConfidence: a valid candidate at least this sure is public at
+	// once; one between MinConfidence and it waits for a platform admin
+	// (pending_review). Q-82, R-006 K-6: high confidence goes straight out.
+	PublishConfidence float64 `env:"INGEST_PUBLISH_CONFIDENCE" envDefault:"0.75"`
 	// EventRetention is the default of the imported_event policy (the
 	// policy row wins, hooks.retention).
 	EventRetention time.Duration `env:"INGEST_EVENT_RETENTION" envDefault:"168h"`
@@ -79,7 +86,8 @@ type Ingest struct {
 	// (INGEST_LLM_PRICES; BE-231): comma separated
 	// "<model>=<input>/<output>/<cache write>/<cache read>" in USD per
 	// million tokens (the provider's published prices; up to six decimals).
-	// The claude extractor's model must have a row. The defaults are the
+	// The claude extractor's model must have a row once a key is set
+	// (without one nothing is called, BE-216). The defaults are the
 	// Claude API prices of 2026-12 (Haiku 5.5 up to a 100K-token prompt;
 	// the extractor's prompts stay far below: INGEST_MAX_TEXT_CHARS).
 	LLMPrices string `env:"INGEST_LLM_PRICES" envDefault:"claude-haiku-5-5=0.10/0.50/0.125/0.01,claude-sonnet-5-5=2/10/2.50/0.10,claude-opus-5-5=4/20/5/0.20"`
@@ -252,6 +260,8 @@ func (g *Ingest) validate(c Common) error {
 		errs = append(errs, errors.New("INGEST_MAX_TEXT_CHARS must be between 1000 and 400000"))
 	case g.MinConfidence < 0 || g.MinConfidence > 1:
 		errs = append(errs, errors.New("INGEST_MIN_CONFIDENCE must be between 0 and 1"))
+	case g.PublishConfidence < g.MinConfidence || g.PublishConfidence > 1:
+		errs = append(errs, errors.New("INGEST_PUBLISH_CONFIDENCE must be between INGEST_MIN_CONFIDENCE and 1"))
 	case g.ExtractorMaxTokens < 256 || g.ExtractorMaxTokens > 64000:
 		errs = append(errs, errors.New("INGEST_EXTRACTOR_MAX_TOKENS must be between 256 and 64000"))
 	case g.QuickImportOrgHourly < 1 || g.QuickImportOrgHourly > 1000:
@@ -263,8 +273,10 @@ func (g *Ingest) validate(c Common) error {
 	}
 	if g.prices, err = parseLLMPrices(g.LLMPrices); err != nil {
 		errs = append(errs, fmt.Errorf("INGEST_LLM_PRICES: %w", err))
-	} else if _, ok := g.prices[strings.TrimSpace(g.ExtractorModel)]; !ok && g.ExtractorProvider == ExtractorClaude {
-		// The usage ledger must price every call of the language model.
+	} else if _, ok := g.prices[strings.TrimSpace(g.ExtractorModel)]; !ok && g.ExtractorProvider == ExtractorClaude &&
+		!g.AnthropicAPIKey.IsZero() {
+		// The usage ledger must price every call of the language model
+		// (claude without a key calls nothing: BE-216, fail closed).
 		errs = append(errs, fmt.Errorf("INGEST_LLM_PRICES has no price for INGEST_EXTRACTOR_MODEL %q", g.ExtractorModel))
 	}
 	if g.capMicros, err = usdMicros(g.MonthlySpendCapUSD); err != nil || g.capMicros == 0 {

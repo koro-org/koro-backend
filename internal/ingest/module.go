@@ -19,7 +19,16 @@
 //     output, no tool; or the fake), every candidate validated in code
 //     (extract.go: a verbatim evidence quote, a date in [yesterday, +180
 //     days], the year rule), normalised and deduplicated by fingerprint
-//     (club or university + day + title) into imported_events.
+//     (club or university + day + title) into imported_events: public when
+//     the extractor was at least INGEST_PUBLISH_CONFIDENCE sure, else
+//     pending_review until a platform admin approves it (Q-82). A club's
+//     own site is first checked to still read as the club's (health.go;
+//     a hijacked domain pauses the source, B-07).
+//
+// Fail closed (BE-216, saha testi B-03): only a Publishable extractor (the
+// language model) stores events; the development extractor's findings are
+// counted and dropped, and without a language model (claude without a key:
+// Deps.Extractor nil) the events sources are not even fetched.
 //
 // An unchanged body (same SHA-256) is never sent to the extractor.
 //
@@ -155,6 +164,7 @@ type Config struct {
 	ZeroYieldAlarm       int           // empty runs in a row that raise the alarm
 	MaxTextChars         int           // masked text sent per extraction
 	MinConfidence        float64       // candidates below are dropped
+	PublishConfidence    float64       // at least this sure: public at once; below: pending_review (Q-82)
 	EventRetention       time.Duration // default of the imported_event policy
 	RunRetention         time.Duration // ingest_runs kept (operational)
 	ChildRetention       time.Duration // one-off sitemap pages kept after their fetch
@@ -213,6 +223,10 @@ func (c Config) withDefaults() Config {
 	if c.MinConfidence <= 0 {
 		c.MinConfidence = 0.6
 	}
+	if c.PublishConfidence <= 0 {
+		c.PublishConfidence = 0.75
+	}
+	c.PublishConfidence = max(c.PublishConfidence, c.MinConfidence)
 	defInt := func(n *int, v int) {
 		if *n <= 0 {
 			*n = v
@@ -225,13 +239,18 @@ func (c Config) withDefaults() Config {
 }
 
 // Deps are the dependencies of the ingest module. Store, Tx, Directory,
-// Orgs, Fetcher, Extractor, Audit, Clock and Log are required.
+// Orgs, Fetcher, Audit, Clock and Log are required.
 type Deps struct {
 	Store     Store
 	Tx        db.TxManager
 	Directory Directory
 	Orgs      Orgs
 	Fetcher   Fetcher
+	// Extractor is the language model (or the development extractor).
+	// nil → no language model is configured (claude without a key): fail
+	// closed (BE-216): the events sources that need it are not fetched
+	// (run extract_error, error code extractor_off, no failure counted)
+	// and the quick import answers 503.
 	Extractor Extractor
 	Audit     AuditLogger
 	Clock     clock.Clock
@@ -267,7 +286,7 @@ func (d Deps) validate() error {
 	}{
 		{"Store", d.Store != nil}, {"Tx", d.Tx != nil}, {"Directory", d.Directory != nil}, {"Orgs", d.Orgs != nil},
 		{"Fetcher", d.Fetcher != nil},
-		{"Extractor", d.Extractor != nil}, {"Audit", d.Audit != nil}, {"Clock", d.Clock != nil}, {"Log", d.Log != nil},
+		{"Audit", d.Audit != nil}, {"Clock", d.Clock != nil}, {"Log", d.Log != nil},
 	} {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("ingest.Deps.%s is missing", c.name))
@@ -316,6 +335,7 @@ type counters struct {
 	runs                                   [len(allOutcomes)]atomic.Int64
 	inputTokens, outputTokens              atomic.Int64
 	created, rejected                      atomic.Int64
+	queued, withheld                       atomic.Int64
 	zeroYieldAlarms, pausedByFailures      atomic.Int64
 	clubsCreated, clubsMatched, removalReq atomic.Int64
 	clubsRejected, clubFieldsDropped       atomic.Int64
@@ -380,6 +400,7 @@ func (m Module) Counters() []Counter {
 		Counter{"tokens", "quick_import_input", c.quickInputTokens.Load()},
 		Counter{"tokens", "quick_import_output", c.quickOutputTokens.Load()},
 		Counter{"items", "event_created", c.created.Load()}, Counter{"items", "event_rejected", c.rejected.Load()},
+		Counter{"items", "event_queued", c.queued.Load()}, Counter{"items", "event_withheld", c.withheld.Load()},
 		Counter{"items", "club_created", c.clubsCreated.Load()}, Counter{"items", "club_matched", c.clubsMatched.Load()},
 		Counter{"items", "removal_request", c.removalReq.Load()},
 		Counter{"items", "club_rejected", c.clubsRejected.Load()},

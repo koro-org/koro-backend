@@ -41,7 +41,8 @@ func TestUsage_PriceCostRoundsOncePerCall(t *testing.T) {
 // TestAdminStats_LedgerSummarySourcesAndRuns (BE-231): an extraction is
 // written to the usage ledger with its cost frozen at the configured price
 // (the cache's tokens at their own rates); the summary counts the sources
-// by health, the upcoming public events under the review threshold, the
+// by health, the upcoming events waiting for review (pending_review: the
+// candidate is under INGEST_PUBLISH_CONFIDENCE, BE-216), the
 // last run, the month's spend against the cap and the month's calls; the
 // month is Europe/Istanbul's and a new month starts at zero; the source
 // list carries each source's health, last run and month's calls and

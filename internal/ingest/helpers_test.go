@@ -87,8 +87,9 @@ func (m *mailDomains) UniversityByEmailDomain(ctx context.Context, domain string
 	return m.Service.UniversityByEmailDomain(ctx, domain)
 }
 
-// scriptedExtractor runs the fake extractor unless a script is set, and
-// counts its calls.
+// scriptedExtractor stands for the language model: it runs the fake
+// extractor's patterns unless a script is set, counts its calls and, unlike
+// the fake extractor itself, may publish.
 type scriptedExtractor struct {
 	mu     sync.Mutex
 	calls  int
@@ -100,6 +101,8 @@ type scriptedExtractor struct {
 }
 
 func (x *scriptedExtractor) Name() string { return "scripted" }
+
+func (x *scriptedExtractor) Publishable() bool { return true }
 
 func (x *scriptedExtractor) Extract(ctx context.Context, req ingest.ExtractRequest) (ingest.Extraction, error) {
 	x.mu.Lock()
@@ -160,7 +163,9 @@ func (f *fakeSender) Send(_ context.Context, m notify.Message) (uuid.UUID, error
 	return uuid.NewV7(), nil
 }
 
-func newEnv(t *testing.T, cfg ingest.Config) *env {
+// newEnv builds the module; opts change its dependencies last (another
+// extractor, none at all).
+func newEnv(t *testing.T, cfg ingest.Config, opts ...func(*ingest.Deps)) *env {
 	t.Helper()
 	clk := clock.NewFake(t0)
 	log := obs.Discard()
@@ -193,11 +198,15 @@ func newEnv(t *testing.T, cfg ingest.Config) *env {
 		cfg.MinConfidence = 0.5
 	}
 	cfg.FetchEnabled = true
-	mod, err := ingest.New(ingest.Deps{
+	deps := ingest.Deps{
 		Store: e.store, Tx: tx, Directory: e.domains, Orgs: e.orgs, Fetcher: e.fetch, Extractor: e.ext, Audit: e.audit,
 		Clock: clk, Log: slog.New(slog.NewJSONHandler(e.logs, nil)), Config: cfg, Idempotency: idem, Drafts: e.drafts, Sender: e.sender,
 		Files: e.files, Limiter: e.limiter,
-	})
+	}
+	for _, o := range opts {
+		o(&deps)
+	}
+	mod, err := ingest.New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}

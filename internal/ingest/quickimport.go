@@ -32,7 +32,8 @@ import (
 //
 // Order of the checks: the club (404), authz (ingest.quick_import.run:
 // the club's club_admin, as events.event.create), the club's status, the
-// input and the posters' metadata (422/409, nothing spent), then the club's
+// input and the posters' metadata (422/409, nothing spent), 503 without a
+// language model (BE-216: no fallback), then the club's
 // hourly and daily limits and the platform's daily budget (the language
 // model's cost; 429 with Retry-After, fail closed), then the posters' bytes
 // and the extractor.
@@ -93,6 +94,12 @@ func (s *service) QuickImport(ctx context.Context, a authz.Actor, orgID uuid.UUI
 	}
 	if err := s.checkPosters(ctx, orgID, in.FileIDs); err != nil {
 		return QuickImportResult{}, err
+	}
+	if s.d.Extractor == nil {
+		// No language model configured (BE-216): 503 before anything is
+		// spent or read.
+		s.m.quick(quickFailed)
+		return QuickImportResult{}, problem.ErrUnavailable.Wrap(errExtractorOff)
 	}
 	if err := s.spendQuickImport(ctx, orgID); err != nil {
 		s.m.quick(quickRateLimited)

@@ -23,6 +23,17 @@ const fetchJob = "ingest.fetch_due"
 // a failed run before it is tried again.
 const oneOffLease = time.Hour
 
+// Run error codes of BE-216 (ingest_runs.error_code).
+const (
+	// codeExtractorOff: no language model is configured, so an events
+	// source that needs one is not fetched; not a failure of the source
+	// (no fail_count, no pause): it runs again when a key is set.
+	codeExtractorOff = "extractor_off"
+	// codeContentMismatch: a club's own site no longer reads as the
+	// club's (health.go); the source pauses (content_mismatch).
+	codeContentMismatch = "content_mismatch"
+)
+
 // TickResult summarises one fetch_due run.
 type TickResult struct {
 	Runs    int // sources fetched (or refused by robots.txt)
@@ -57,12 +68,21 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 			res.Skipped += len(due) - res.Runs - res.Skipped
 			break
 		}
+		adapter := s.d.Adapters[src.Adapter]
+		if s.d.Extractor == nil && needsExtractor(adapter) {
+			// Fail closed without a language model (BE-216): nothing to
+			// read the page with, so it is not fetched at all.
+			if err := s.finishUnfetched(ctx, src, OutcomeExtractError, codeExtractorOff, nil); err != nil {
+				return res, err
+			}
+			res.Runs++
+			continue
+		}
 		if used[src.Host] || s.tooSoon(last, src.Host, cfg.HostGap) {
 			res.Skipped++
 			continue
 		}
 		used[src.Host] = true
-		adapter := s.d.Adapters[src.Adapter]
 		if adapter == nil || adapter.Accept() == nil {
 			if err := s.finishUnfetched(ctx, src, OutcomeUnsupported, "", nil); err != nil {
 				return res, err
@@ -108,6 +128,24 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 	return res, nil
 }
 
+// errExtractorOff: no language model is configured (Deps.Extractor nil).
+var errExtractorOff = errors.New("ingest: no language model is configured")
+
+// extractorName names the extractor for logs ("off" without one).
+func (s *service) extractorName() string {
+	if s.d.Extractor == nil {
+		return "off"
+	}
+	return s.d.Extractor.Name()
+}
+
+// needsExtractor reports whether an adapter's pages go to the extractor:
+// every events adapter that fetches, but the sitemap (its pages become
+// sources of their own).
+func needsExtractor(a SourceAdapter) bool {
+	return a != nil && a.Accept() != nil && a.Kind() == KindEvents && a.Name() != AdapterSitemap
+}
+
 // tooSoon reports whether host was fetched less than gap ago.
 func (s *service) tooSoon(last map[string]time.Time, host string, gap time.Duration) bool {
 	t, ok := last[host]
@@ -150,6 +188,13 @@ type runState struct {
 	etag, lastMd string
 	yield        int
 	pause        *PausedReason
+	// noFault: a failed outcome that is not the source's fault
+	// (extractor_off): no fail_count, no pause.
+	noFault bool
+	// forget: the page went to an extractor that never publishes: the
+	// conditional GET state and the body hash are cleared so that a
+	// publishing extractor reads the page again (BE-216).
+	forget bool
 }
 
 // runSource fetches, parses and stores one claimed source.
@@ -195,10 +240,21 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 			return err
 		}
 		if len(parsed.Docs) > 0 {
+			if why := s.clubSiteMismatch(ctx, src, page, parsed.Docs); why != "" {
+				// A hijacked or moved club site (B-07): never extracted.
+				st.run.Outcome, st.run.ErrorCode, st.pause = OutcomeParseError, ptr(codeContentMismatch), ptr(PausedContentMismatch)
+				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest club site does not read as the club's: source paused",
+					slog.Bool("alarm", true), slog.String("source_id", src.ID.String()), slog.String("host", src.Host),
+					slog.String("check", string(why)))
+				return s.finish(ctx, src, st)
+			}
 			if err := s.extractEvents(ctx, src, parsed.Docs, &st); err != nil {
 				st.run.Outcome, st.run.ErrorCode = OutcomeExtractError, ptr("extractor")
+				if errors.Is(err, errExtractorOff) {
+					st.run.ErrorCode, st.noFault = ptr(codeExtractorOff), true
+				}
 				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest extraction failed", slog.String("source_id", src.ID.String()),
-					slog.String("extractor", s.d.Extractor.Name()), slog.String("err", err.Error()))
+					slog.String("extractor", s.extractorName()), slog.String("err", err.Error()))
 				return s.finish(ctx, src, st)
 			}
 		}
@@ -224,7 +280,8 @@ func fetchErrorCode(err error) string {
 // blocked, robots), pausing the source when pause is set.
 func (s *service) finishUnfetched(ctx context.Context, src Source, o Outcome, code string, pause *PausedReason) error {
 	now := s.now()
-	st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: o}, pause: pause}
+	st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: o}, pause: pause,
+		noFault: code == codeExtractorOff}
 	if code != "" {
 		st.run.ErrorCode = &code
 	}
@@ -270,14 +327,19 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 	switch {
 	case !o.Failed():
 		cur.FailCount, cur.LastOKAt, cur.LastError = 0, &now, nil
-		if st.etag != "" {
-			cur.ETag = ptr(clip(st.etag, 200))
-		}
-		if st.lastMd != "" {
-			cur.LastModified = ptr(clip(st.lastMd, 100))
-		}
-		if st.hash != nil {
-			cur.ContentHash = st.hash
+		switch {
+		case st.forget:
+			cur.ETag, cur.LastModified, cur.ContentHash = nil, nil, nil
+		default:
+			if st.etag != "" {
+				cur.ETag = ptr(clip(st.etag, 200))
+			}
+			if st.lastMd != "" {
+				cur.LastModified = ptr(clip(st.lastMd, 100))
+			}
+			if st.hash != nil {
+				cur.ContentHash = st.hash
+			}
 		}
 		if o == OutcomeOK {
 			s.yieldWatch(ctx, &cur, st.yield)
@@ -285,6 +347,8 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 		if cur.IntervalSeconds == 0 && o != OutcomeUnsupported {
 			cur.NextRunAt = nil // a one-off page is done
 		}
+	case st.noFault:
+		cur.LastError = &code
 	default:
 		cur.FailCount++
 		cur.LastError = &code
@@ -351,8 +415,14 @@ func (s *service) sinkChildren(ctx context.Context, src Source, links []Link, st
 }
 
 // extractEvents masks the documents, asks the extractor, validates every
-// candidate and stores the valid ones.
+// candidate and stores the valid ones: public (imported) when the
+// extractor was at least PublishConfidence sure, else pending_review for a
+// platform admin (Q-82). An extractor that may not publish (the fake one)
+// stores nothing: its valid candidates are counted as withheld (BE-216).
 func (s *service) extractEvents(ctx context.Context, src Source, docs []Document, st *runState) error {
+	if s.d.Extractor == nil {
+		return errExtractorOff
+	}
 	uni, err := s.d.Directory.GetUniversity(ctx, src.UniversityID)
 	if err != nil {
 		return err
@@ -373,6 +443,7 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 	if err != nil {
 		return err
 	}
+	publish, withheld := s.d.Extractor.Publishable(), 0
 	for _, c := range x.Candidates {
 		st.run.Found++
 		ev, reason := validateCandidate(c, docs, today, s.loc, s.d.Config.MinConfidence)
@@ -381,7 +452,16 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 			s.m.rejected.Add(1)
 			continue
 		}
-		created, err := s.sinkEvent(ctx, src, docs[ev.Doc].URL, ev, retention)
+		if !publish {
+			withheld++
+			s.m.withheld.Add(1)
+			continue
+		}
+		status := StatusImported
+		if ev.Confidence < s.d.Config.PublishConfidence {
+			status = StatusPendingReview
+		}
+		created, err := s.sinkEvent(ctx, src, docs[ev.Doc].URL, ev, status, retention)
 		switch {
 		case err != nil && problem.IsClientError(err):
 			st.run.Rejected++
@@ -391,11 +471,22 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 		case created:
 			st.run.Created++
 			s.m.created.Add(1)
+			if status == StatusPendingReview {
+				s.m.queued.Add(1)
+			}
 		default:
 			st.run.Updated++
 		}
 	}
-	st.yield += st.run.Created + st.run.Updated
+	st.yield += st.run.Created + st.run.Updated + withheld
+	// What an extractor that never publishes read is not remembered: a
+	// publishing one must read the page again, even an unchanged one.
+	st.forget = !publish
+	if withheld > 0 {
+		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest candidates withheld: this extractor never publishes",
+			slog.String("source_id", src.ID.String()), slog.String("extractor", s.d.Extractor.Name()),
+			slog.Int("withheld", withheld))
+	}
 	return nil
 }
 
@@ -435,10 +526,12 @@ func (s *service) eventRetention(ctx context.Context) (time.Duration, error) {
 	return s.d.Config.EventRetention, nil
 }
 
-// sinkEvent stores one validated event: the club of the source, else the
-// club the page names (its imported_clubs key), else the university; one
-// row per fingerprint (a second sighting completes it).
-func (s *service) sinkEvent(ctx context.Context, src Source, sourceURL string, ev ValidEvent, retention time.Duration) (bool, error) {
+// sinkEvent stores one validated event with status (imported or
+// pending_review): the club of the source, else the club the page names
+// (its imported_clubs key), else the university; one row per fingerprint
+// (a second sighting completes it and keeps its status: a waiting event
+// is the admin's to approve).
+func (s *service) sinkEvent(ctx context.Context, src Source, sourceURL string, ev ValidEvent, status Status, retention time.Duration) (bool, error) {
 	club := src.ClubOrgID
 	if club == nil && ev.Organizer != "" {
 		ic, err := s.d.Store.FindImportedClub(ctx, src.UniversityID, directory.ClubNameKey(ev.Organizer))
@@ -451,7 +544,7 @@ func (s *service) sinkEvent(ctx context.Context, src Source, sourceURL string, e
 	}
 	fp := fingerprint(src.UniversityID, club, ev.StartsAt, ev.Title)
 	e := ImportedEvent{
-		ID: uuid.NewV7(), SourceID: &src.ID, UniversityID: src.UniversityID, ClubOrgID: club, Status: StatusImported,
+		ID: uuid.NewV7(), SourceID: &src.ID, UniversityID: src.UniversityID, ClubOrgID: club, Status: status,
 		Title: ev.Title, StartsAt: ev.StartsAt.UTC(), EndsAt: db.UTCPtr(ev.EndsAt), AllDay: ev.AllDay, Category: ev.Category,
 		SourceURL: clip(sourceURL, 2048), Evidence: ev.Evidence, Confidence: round2(ev.Confidence), Fingerprint: fp,
 		LastSeenAt: s.now(),

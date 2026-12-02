@@ -578,7 +578,7 @@ func (h handler) adminRunSource(ctx context.Context, in *SourcePath) (*sourceOut
 
 type adminListEventsInput struct {
 	page.Params
-	Status       string `query:"status" enum:"imported,hidden,promoted,rejected"`
+	Status       string `query:"status" enum:"imported,hidden,promoted,rejected,pending_review"`
 	UniversityID string `query:"university_id" format:"uuid"`
 	ClubID       string `query:"club_id" format:"uuid"`
 	SourceID     string `query:"source_id" format:"uuid"`
@@ -624,7 +624,7 @@ func (h handler) adminListEvents(ctx context.Context, in *adminListEventsInput) 
 type adminSetStatusInput struct {
 	ImportedEventPath
 	Body struct {
-		Status string `json:"status" enum:"hidden,imported" doc:"imported restores a hidden event"`
+		Status string `json:"status" enum:"hidden,imported" doc:"imported restores a hidden event or approves one pending review"`
 	}
 }
 

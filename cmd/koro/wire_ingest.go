@@ -25,7 +25,8 @@ import (
 //	tx         nil → the app_rw pool's TxManager; tests preset db.NopTx
 //	fetcher    nil → ingest.NewHTTPFetcher (the SSRF guard, robots.txt, the
 //	           KoroBot User-Agent); tests preset an in-memory fetcher (no network)
-//	extractor  nil → the INGEST_EXTRACTOR_PROVIDER adapter (extractors)
+//	extractor  nil → the INGEST_EXTRACTOR_PROVIDER adapter (extractors); claude
+//	           without a key leaves it nil: no language model, fail closed (BE-216)
 //
 // Consumed: c.directory.svc (universities, clubs, the club import of
 // directory.ClubImports, in ingest's transaction), c.orgs.svc (the club of
@@ -49,16 +50,23 @@ type ingestWiring struct {
 	svc ingest.Service // set by build
 }
 
-// extractors is the INGEST_EXTRACTOR_PROVIDER selection map (BE-113). The
-// claude adapter without a key is the fake one (the ticket's rule), said
-// at start.
+// extractors is the INGEST_EXTRACTOR_PROVIDER selection map (BE-113).
+// claude with a key is the language model; claude without a key is no
+// extractor at all (nil: fail closed, BE-216 / saha testi B-03: the events
+// pages are not read, nothing is published, the quick import answers 503),
+// never a silent fake. fake is the development extractor, whose findings
+// the pipeline never publishes. Both cases are said at start.
 func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] {
 	return adapters[ingest.Extractor]{
-		config.ExtractorFake: func() (ingest.Extractor, error) { return ingest.FakeExtractor{}, nil },
+		config.ExtractorFake: func() (ingest.Extractor, error) {
+			log.Warn("INGEST_EXTRACTOR_PROVIDER=fake: the development extractor runs; nothing it finds is published")
+			return ingest.FakeExtractor{}, nil
+		},
 		config.ExtractorClaude: func() (ingest.Extractor, error) {
 			if cfg.AnthropicAPIKey.IsZero() {
-				log.Warn("INGEST_EXTRACTOR_PROVIDER=claude without INGEST_ANTHROPIC_API_KEY: the fake extractor runs")
-				return ingest.FakeExtractor{}, nil
+				log.Warn("INGEST_EXTRACTOR_PROVIDER=claude without INGEST_ANTHROPIC_API_KEY: no events are extracted " +
+					"(events pages are not fetched, the quick import answers 503)")
+				return nil, nil
 			}
 			return ingest.NewClaudeExtractor(ingest.ClaudeConfig{
 				APIKey: cfg.AnthropicAPIKey.Reveal(), Model: cfg.ExtractorModel, MaxTokens: cfg.ExtractorMaxTokens,
@@ -123,7 +131,7 @@ func (w *ingestWiring) build(c *container) error {
 			FetchEnabled: cfg.FetchEnabled, SourceDefaultEnabled: cfg.SourceDefaultEnabled(),
 			ListInterval: cfg.ListInterval, EventsInterval: cfg.EventsInterval, HostGap: cfg.HostGap,
 			FailLimit: cfg.FailLimit, ZeroYieldAlarm: cfg.ZeroYieldAlarm, MaxTextChars: cfg.MaxTextChars,
-			MinConfidence: cfg.MinConfidence, EventRetention: cfg.EventRetention,
+			MinConfidence: cfg.MinConfidence, PublishConfidence: cfg.PublishConfidence, EventRetention: cfg.EventRetention,
 			QuickImportImages: cfg.QuickImportImagesEnabled(), QuickImportOrgHourly: cfg.QuickImportOrgHourly,
 			QuickImportOrgDaily: cfg.QuickImportOrgDaily, QuickImportDailyBudget: cfg.QuickImportDailyBudget,
 			Prices: ingestPrices(cfg), MonthlySpendCap: cfg.MonthlySpendCapMicros(),
@@ -174,7 +182,9 @@ func (w *ingestWiring) metrics(m *obs.Metrics) error {
 	for _, metric := range []struct{ name, label, help string }{
 		{"runs", "outcome", "Ingest source runs by outcome."},
 		{"tokens", "kind", "Extractor tokens by kind (input, output; quick_import_input, quick_import_output): the language model's cost."},
-		{"items", "kind", "Ingest items by kind (event_created, event_rejected, club_created, club_matched, club_rejected, club_field_dropped, removal_request)."},
+		{"items", "kind", "Ingest items by kind (event_created, event_rejected, event_queued: created pending review, " +
+			"event_withheld: found by an extractor that never publishes, club_created, club_matched, club_rejected, " +
+			"club_field_dropped, removal_request)."},
 		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures; rejected_entries: more than a tenth of a list refused)."},
 		{"quick_imports", "outcome", "Quick imports by outcome (ok, empty, unreadable, failed, rate_limited)."},
 	} {

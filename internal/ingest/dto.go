@@ -48,7 +48,7 @@ type ImportedEventSuggestionDTO struct {
 // AdminImportedEventDTO is an imported event on the admin surface.
 type AdminImportedEventDTO struct {
 	ImportedEventDTO
-	Status          string     `json:"status" enum:"imported,hidden,promoted,rejected"`
+	Status          string     `json:"status" enum:"imported,hidden,promoted,rejected,pending_review"`
 	HiddenReason    string     `json:"hidden_reason,omitempty" enum:"admin,removal_request"`
 	Evidence        string     `json:"evidence"`
 	Confidence      float64    `json:"confidence"`
@@ -113,7 +113,7 @@ type IngestSourceDTO struct {
 	ParentID      *uuid.UUID `json:"parent_id,omitempty" doc:"The sitemap that named this page (fetched once)"`
 	IntervalHours int        `json:"interval_hours" doc:"0: fetched once"`
 	Enabled       bool       `json:"enabled"`
-	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots"`
+	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch"`
 	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
 	FailCount     int        `json:"fail_count"`
 	ZeroYieldRuns int        `json:"zero_yield_runs" doc:"Successful runs in a row that found nothing"`

@@ -9,7 +9,9 @@ import (
 )
 
 // robots.txt (RFC 9309): the group of our product token ("korobot", case
-// insensitive) or else "*"; the longest matching rule wins, allow on a tie;
+// insensitive and whole: §2.2.1; a generic "bot" or "robot" group is not
+// ours, BE-216 / saha testi B-19) or else "*"; the longest matching rule
+// wins, allow on a tie;
 // "*" matches any sequence and a final "$" anchors the end; an empty
 // Disallow allows. Crawl-delay (not in the RFC, honoured as the research
 // asks: ODTÜ has one) is read from the chosen group, capped at maxCrawlDelay.
@@ -57,7 +59,7 @@ func parseRobots(body []byte, agent string) robotsRules {
 				cur = &group{}
 				groups = append(groups, cur)
 			}
-			cur.agents = append(cur.agents, strings.ToLower(val))
+			cur.agents = append(cur.agents, productToken(val))
 			lastWasAgent = true
 			continue
 		case "allow", "disallow":
@@ -89,13 +91,24 @@ func parseRobots(body []byte, agent string) robotsRules {
 		}
 		return out
 	}
-	if r := pick(func(a string) bool { return a != "*" && strings.Contains(agent, a) }); r != nil {
+	if r := pick(func(a string) bool { return a != "*" && a == agent }); r != nil {
 		return *r
 	}
 	if r := pick(func(a string) bool { return a == "*" }); r != nil {
 		return *r
 	}
 	return robotsRules{}
+}
+
+// productToken is the product token of a user-agent line, lower case: a
+// version or a comment after it ("KoroBot/1.0", "KoroBot (+https://…)") is
+// not part of it.
+func productToken(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if i := strings.IndexAny(v, "/ \t("); i >= 0 {
+		v = v[:i]
+	}
+	return v
 }
 
 // allowed reports whether path (with its query) may be fetched.

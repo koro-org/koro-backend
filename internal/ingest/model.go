@@ -56,6 +56,10 @@ const (
 	PausedFailures PausedReason = "failures" // fail_count reached the limit
 	PausedClaimed  PausedReason = "claimed"  // the club claimed its profile
 	PausedRobots   PausedReason = "robots"   // robots.txt refuses the URL
+	// PausedContentMismatch: a club's own site no longer reads as the
+	// club's (its name missing, another script, another domain; BE-216,
+	// saha testi B-07): a platform admin checks it before it runs again.
+	PausedContentMismatch PausedReason = "content_mismatch"
 )
 
 // Outcome is ingest_runs.outcome.
@@ -93,11 +97,16 @@ const (
 	StatusHidden   Status = "hidden"   // hidden by a platform admin or a removal request
 	StatusPromoted Status = "promoted" // the club's admin made it a draft event
 	StatusRejected Status = "rejected" // the club's admin declined it
+	// StatusPendingReview: the extractor was less sure than
+	// INGEST_PUBLISH_CONFIDENCE (Q-82): not public until a platform admin
+	// approves it (imported) or hides it.
+	StatusPendingReview Status = "pending_review"
 )
 
 // Valid reports whether s is a known status.
 func (s Status) Valid() bool {
-	return s == StatusImported || s == StatusHidden || s == StatusPromoted || s == StatusRejected
+	return s == StatusImported || s == StatusHidden || s == StatusPromoted || s == StatusRejected ||
+		s == StatusPendingReview
 }
 
 // HiddenReason is imported_events.hidden_reason.

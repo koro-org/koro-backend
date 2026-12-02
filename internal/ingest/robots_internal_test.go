@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -54,5 +55,32 @@ Disallow: /
 	}
 	if drupal.allowed("/admin/config") || !drupal.allowed("/core/a.css") || drupal.allowed("/core/a.js") {
 		t.Error("drupal rules misread")
+	}
+}
+
+// TestRobots_ProductTokenMatchesWhole (BE-216, saha testi B-19): a group
+// for a generic token ("bot", "robot") is not KoroBot's: the "*" group
+// applies (RFC 9309 §2.2.1, case-insensitive equality of the product
+// token); "KoroBot/1.0" and "KOROBOT" name ours, "KoroBotX" does not.
+func TestRobots_ProductTokenMatchesWhole(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("testdata/robots_generic_bot.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := parseRobots(body, robotsAgent)
+	if !r.allowed("/etkinlikler") || r.allowed("/wp-admin/options.php") || !r.allowed("/wp-admin/admin-ajax.php") {
+		t.Errorf("generic bot group taken as ours: etkinlikler %v, wp-admin %v", r.allowed("/etkinlikler"),
+			r.allowed("/wp-admin/options.php"))
+	}
+	for _, tc := range []struct {
+		agent string
+		ours  bool
+	}{{"KoroBot/1.0", true}, {"KOROBOT", true}, {"korobot (+https://example.org/bot)", true}, {"KoroBotX", false},
+		{"Koro", false}} {
+		got := parseRobots([]byte("User-agent: *\nDisallow: /\n\nUser-agent: "+tc.agent+"\nDisallow: /admin\n"), robotsAgent)
+		if got.allowed("/kulupler") != tc.ours {
+			t.Errorf("User-agent %q taken as ours = %v, want %v", tc.agent, got.allowed("/kulupler"), tc.ours)
+		}
 	}
 }

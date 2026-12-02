@@ -1,0 +1,13 @@
+# Trimmed robots.txt in the shape of a club site's WordPress file (BE-216, research
+# ingest-saha-testi B-19): the "*" group and a group for the generic tokens "bot" and
+# "robot", which is not KoroBot's (RFC 9309 §2.2.1: the product token matches whole).
+User-agent: *
+Disallow: /wp-admin/
+Allow: /wp-admin/admin-ajax.php
+
+User-agent: bot
+User-agent: robot
+Disallow: /
+
+User-agent: MJ12bot
+Disallow: /

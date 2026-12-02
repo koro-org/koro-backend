@@ -76,12 +76,6 @@ type SourceStats struct {
 	MonthCalls int        // the paid provider calls of the month (the usage ledger)
 }
 
-// reviewConfidence is the confidence under which a collected event waits
-// for a platform admin (Q-82: 0.75). Until the pending_review status exists
-// (BE-216/BE-233) the summary counts the public, upcoming events below it:
-// those the queue will hold.
-const reviewConfidence = 0.75
-
 // sourceStats returns the stats of srcs (one query per kind, not per
 // source).
 func (s *service) sourceStats(ctx context.Context, srcs []Source) (map[uuid.UUID]SourceStats, error) {
@@ -176,8 +170,9 @@ func (s *service) AdminListRuns(ctx context.Context, a authz.Actor, q RunQuery) 
 // Summary is the collection at a glance (adminGetIngestSummary).
 type Summary struct {
 	Sources HealthCounts
-	// PendingReview counts the collected events waiting for a platform
-	// admin (reviewConfidence until BE-233's pending_review status).
+	// PendingReview counts the upcoming collected events waiting for a
+	// platform admin (status pending_review: under INGEST_PUBLISH_CONFIDENCE,
+	// Q-82; BE-216).
 	PendingReview int
 	// LastRunAt is the start of the latest run of any source.
 	LastRunAt *time.Time
@@ -201,9 +196,8 @@ func (s *service) AdminSummary(ctx context.Context, a authz.Actor) (Summary, err
 	if out.Sources, err = s.d.Store.CountSourcesByHealth(ctx, s.d.Config.ZeroYieldAlarm); err != nil {
 		return Summary{}, err
 	}
-	below := reviewConfidence
 	if out.PendingReview, err = s.d.Store.CountEvents(ctx, EventFilter{
-		Statuses: []Status{StatusImported}, EndsAfter: &now, ConfidenceBelow: &below,
+		Statuses: []Status{StatusPendingReview}, EndsAfter: &now,
 	}); err != nil {
 		return Summary{}, err
 	}

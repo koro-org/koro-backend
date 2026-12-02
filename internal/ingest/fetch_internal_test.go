@@ -186,3 +186,67 @@ func TestFetch_RobotsConditionalGetAndLimits(t *testing.T) {
 		t.Fatalf("5xx robots = %+v %v, want unreachable (not fetched, nothing decided)", v, err)
 	}
 }
+
+// TestFetch_SocialAndShortenerHostsNeverFetched (BE-216, saha testi B-20):
+// a social network or a link shortener (a subdomain included) is never a
+// source; a club site redirecting to one is refused at the hop (ErrBlocked,
+// nothing read from it); a list entry whose site is one opens no events
+// source; an ordinary same-site redirect still works.
+func TestFetch_SocialAndShortenerHostsNeverFetched(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"https://www.instagram.com/kulup/", "https://l.instagram.com/?u=x", "https://bit.ly/3abc",
+		"https://t.co/xyz", "https://linktr.ee/kulup", "https://mobile.x.com/kulup", "https://lnkd.in/abc"} {
+		if _, _, err := ParseSourceURL(raw); !errors.Is(err, ErrBlocked) {
+			t.Errorf("ParseSourceURL(%q) = %v, want ErrBlocked", raw, err)
+		}
+		if _, _, ok := fetchableSite(raw); ok {
+			t.Errorf("fetchableSite(%q) = true", raw)
+		}
+	}
+	if _, _, err := ParseSourceURL("https://bitlyclub.example.org/"); err != nil {
+		t.Errorf("a host that only contains a shortener's name was refused: %v", err)
+	}
+
+	var club, other atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Host {
+		case "kulup.example.org":
+			club.Add(1)
+			switch r.URL.Path {
+			case "/instagram":
+				http.Redirect(w, r, "https://www.instagram.com/kulup/", http.StatusFound)
+			case "/short":
+				http.Redirect(w, r, "http://bit.ly/3abc", http.StatusMovedPermanently)
+			case "/old":
+				http.Redirect(w, r, "/etkinlikler", http.StatusMovedPermanently)
+			default:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte("<main><p>Etkinlikler</p></main>"))
+			}
+		default:
+			other.Add(1)
+			_, _ = w.Write([]byte("profile"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	f := newHTTPFetcher(testFetcherConfig(), loopbackDialer())
+	f.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, u.Host) // every name reaches the test server
+	}
+	for _, path := range []string{"/instagram", "/short"} {
+		if _, err := f.Fetch(t.Context(), FetchRequest{URL: "http://kulup.example.org" + path, Accept: acceptHTML}); !errors.Is(err, ErrBlocked) {
+			t.Errorf("redirect %s = %v, want ErrBlocked", path, err)
+		}
+	}
+	if other.Load() != 0 {
+		t.Fatalf("a social or short link host was requested %d times", other.Load())
+	}
+	p, err := f.Fetch(t.Context(), FetchRequest{URL: "http://kulup.example.org/old", Accept: acceptHTML})
+	if err != nil || p.Status != 200 || !strings.HasSuffix(p.URL, "/etkinlikler") {
+		t.Fatalf("same-site redirect = %+v %v", p, err)
+	}
+	if club.Load() != 4 {
+		t.Fatalf("club site requests = %d, want 4", club.Load())
+	}
+}

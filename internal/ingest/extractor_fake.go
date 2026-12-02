@@ -10,18 +10,24 @@ import (
 )
 
 // FakeExtractor is the development and test Extractor
-// (INGEST_EXTRACTOR_PROVIDER=fake, or claude without a key): no network, no
-// model. It reads dates by pattern, one candidate per line that carries a
-// date ("11.11.2026", "2026-11-11", "11 Kasım 2026", "11 KASIM", "Nov 11"),
-// the rest of the line (or the line before) as the title and the line(s)
-// as the evidence. Deterministic, so the pipeline tests know what it finds;
-// crude, so production never relies on it.
+// (INGEST_EXTRACTOR_PROVIDER=fake): no network, no model. It reads dates by
+// pattern, one candidate per line that carries a date ("11.11.2026",
+// "2026-11-11", "11 Kasım 2026", "11 KASIM", "Nov 11"), the rest of the line
+// (or the line before) as the title and the line(s) as the evidence.
+// Deterministic, so the tests know what it finds; crude (on real pages it
+// took field names and "Son güncelleme" lines for events, saha testi B-03),
+// so it is never Publishable: the pipeline counts what it finds and stores
+// none of it (BE-216). The quick import's preview may use it (nothing is
+// stored there; the club's admin writes the event).
 type FakeExtractor struct{}
 
 var _ Extractor = FakeExtractor{}
 
 // Name implements Extractor.
 func (FakeExtractor) Name() string { return "fake" }
+
+// Publishable implements Extractor: never (BE-216).
+func (FakeExtractor) Publishable() bool { return false }
 
 var months = map[string]int{
 	"ocak": 1, "şubat": 2, "subat": 2, "mart": 3, "nisan": 4, "mayıs": 5, "mayis": 5, "haziran": 6, "temmuz": 7,

@@ -321,8 +321,9 @@ func (s *service) AdminListImportedEvents(ctx context.Context, a authz.Actor, q 
 }
 
 // AdminSetEventStatus implements Service: hidden (admin) or imported
-// (restores a hidden event, a removal request's included). A promoted or
-// rejected event is the club's decision: 409.
+// (restores a hidden event, a removal request's included, or approves one
+// pending review: the queue of Q-82, BE-216). A promoted or rejected event
+// is the club's decision: 409.
 func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uuid.UUID, st Status) (EventView, error) {
 	if err := authz.Can(ctx, a, authz.IngestImportedEventModerate, adminSurface); err != nil {
 		return EventView{}, err
@@ -339,7 +340,7 @@ func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uui
 		if err != nil {
 			return err
 		}
-		if e.Status != StatusImported && e.Status != StatusHidden {
+		if e.Status != StatusImported && e.Status != StatusHidden && e.Status != StatusPendingReview {
 			return ErrInvalidState
 		}
 		var reason *HiddenReason

@@ -911,6 +911,7 @@ components:
             - hidden
             - promoted
             - rejected
+            - pending_review
           type: string
         title:
           type: string
@@ -1464,7 +1465,7 @@ components:
       additionalProperties: false
       properties:
         status:
-          description: imported restores a hidden event
+          description: imported restores a hidden event or approves one pending review
           enum:
             - hidden
             - imported
@@ -8555,6 +8556,7 @@ components:
             - failures
             - claimed
             - robots
+            - content_mismatch
           type: string
         university_id:
           type: string
@@ -8656,6 +8658,7 @@ components:
             - failures
             - claimed
             - robots
+            - content_mismatch
           type: string
         runs:
           items:
@@ -22384,6 +22387,7 @@ paths:
               - hidden
               - promoted
               - rejected
+              - pending_review
             type: string
         - explode: false
           in: query

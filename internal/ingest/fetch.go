@@ -161,9 +161,39 @@ func publicAddr(ip netip.Addr) bool {
 // defaultPorts is the only port each fetched scheme may name.
 var defaultPorts = map[string]string{"https": "443", "http": "80"}
 
+// shortenerHosts are link shorteners and link-in-bio pages: a short link
+// hides where it leads, so it is never a source and never fetched, a
+// redirect to it included (BE-216, saha testi B-20). The social networks
+// (socialHosts) are refused the same way.
+var shortenerHosts = []string{
+	"bit.ly", "bitly.com", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "v.gd", "buff.ly", "rebrand.ly",
+	"cutt.ly", "shorturl.at", "tiny.cc", "s.id", "lnkd.in", "fb.me", "instagr.am", "rb.gy", "t.ly", "bit.do",
+	"bl.ink", "short.gy", "linkin.bio", "bio.link", "beacons.ai", "lnk.bio", "taplink.cc",
+}
+
+// profileHost reports whether host (lower case) is a social network's or a
+// link shortener's, a subdomain included (l.instagram.com, mobile.x.com).
+func profileHost(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	for h := range socialHosts {
+		if host == h || strings.HasSuffix(host, "."+h) {
+			return true
+		}
+	}
+	for _, h := range shortenerHosts {
+		if host == h || strings.HasSuffix(host, "."+h) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkURL refuses what the guard never fetches: another scheme, user
 // info, a port other than the scheme's, an IP literal of a non-public
-// address, a host without a dot ("localhost", intranet names).
+// address, a host without a dot ("localhost", intranet names), a social
+// network or a link shortener (profileHost). CheckRedirect runs it on every
+// hop, so a club site redirecting to Instagram or to a short link is
+// refused (ErrBlocked) instead of read.
 func checkURL(u *url.URL) error {
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return fmt.Errorf("%w: scheme %q", ErrBlocked, u.Scheme)
@@ -184,6 +214,9 @@ func checkURL(u *url.URL) error {
 	if !strings.Contains(strings.Trim(host, "."), ".") || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return fmt.Errorf("%w: host %s", ErrBlocked, host)
+	}
+	if profileHost(host) {
+		return fmt.Errorf("%w: social network or link shortener %s", ErrBlocked, host)
 	}
 	return nil
 }

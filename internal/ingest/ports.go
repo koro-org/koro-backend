@@ -67,7 +67,8 @@ type Page struct {
 // Its input is untrusted data: an adapter never follows an instruction
 // found in it and has no tool. One port with both use cases, so one
 // INGEST_EXTRACTOR_PROVIDER selection serves the pipeline and the quick
-// import alike.
+// import alike. No language model configured (claude without a key) is no
+// Extractor at all (Deps.Extractor nil): nothing is extracted (BE-216).
 type Extractor interface {
 	// Extract turns the masked text of pages into event candidates (the
 	// pipeline, BE-210).
@@ -79,6 +80,12 @@ type Extractor interface {
 	Draft(ctx context.Context, req DraftRequest) (DraftExtraction, error)
 	// Name is the adapter name (metrics, run logs).
 	Name() string
+	// Publishable reports whether the events it finds may be stored for
+	// the public surfaces (the language model: true). The development
+	// extractor's pattern matching turns real pages into garbage (saha
+	// testi B-03), so it says false and the pipeline stores nothing it
+	// finds (BE-216): an adapter proves it may publish, never the reverse.
+	Publishable() bool
 }
 
 // Files is what the quick import needs of files (L2; 01 §4.2): the

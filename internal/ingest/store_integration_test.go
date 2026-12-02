@@ -93,87 +93,132 @@ func TestStore_Contract_Gorm(t *testing.T) {
 	})
 }
 
-// TestPipeline_ClubListAndEvents_Gorm (BE-210): the pipeline over
-// PostgreSQL: the official list opens the clubs through directory in the
-// ingest transaction (org, clubs row, imported_clubs row, the club's site
-// source), the same list again opens nothing, and the events page stores
-// its event once.
-func TestPipeline_ClubListAndEvents_Gorm(t *testing.T) {
-	t.Parallel()
-	p := newPGModules(t)
-	ctx := t.Context()
-	uni := p.world().uni(t)
+// pgPipeline is the ingest module over PostgreSQL with ext as its
+// extractor; tick moves the clock a minute and runs the due sources.
+func pgPipeline(t *testing.T, p pgModules, ext ingest.Extractor) (ingest.Module, *ingest.MemFetcher, func()) {
+	t.Helper()
 	clk := clock.NewFake(t0)
 	fetch := ingest.NewMemFetcher()
-	al := &audittest.Recorder{}
 	mod, err := ingest.New(ingest.Deps{
 		Store: ingest.NewGormStore(p.d.ORM), Tx: p.d.Tx, Directory: p.dir, Orgs: p.org, Fetcher: fetch,
-		Extractor: ingest.FakeExtractor{}, Audit: al, Clock: clk, Log: obs.Discard(),
+		Extractor: ext, Audit: &audittest.Recorder{}, Clock: clk, Log: obs.Discard(),
 		Config: ingest.Config{FetchEnabled: true, SourceDefaultEnabled: true},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pad := authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), SessionID: uuid.NewV7(), MFAVerified: true,
-		PlatformRoles: []authz.PlatformRole{authz.PlatformAdmin}}
-	list, err := mod.Service.AdminCreateSource(ctx, pad, ingest.SourceInput{Kind: ingest.KindClubList,
-		Adapter: ingest.AdapterClubListBOUN, URL: bounList, Label: "Liste", UniversityID: uni})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile("testdata/boun_clubs.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fetch.Set(bounList, ingest.Page{ContentType: "text/html", Body: b})
 	tick := func() {
 		t.Helper()
 		clk.Advance(time.Minute)
-		if _, err := mod.Service.RunDue(ctx); err != nil {
+		if _, err := mod.Service.RunDue(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tick()
-	count := func(sql string, args ...any) int {
-		t.Helper()
-		var n int
-		if err := p.d.Pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if n := count(`SELECT count(*) FROM clubs WHERE university_id = $1 AND claim_status = 'unclaimed'`, uni); n != 5 {
-		t.Fatalf("clubs = %d", n)
-	}
-	if n := count(`SELECT count(*) FROM imported_clubs WHERE university_id = $1`, uni); n != 5 {
-		t.Fatalf("imported clubs = %d", n)
-	}
-	if n := count(`SELECT count(*) FROM ingest_sources WHERE club_org_id IS NOT NULL AND university_id = $1`, uni); n != 1 {
-		t.Fatalf("club site sources = %d", n)
-	}
-	if _, err := mod.Service.AdminRunSource(ctx, pad, list.Source.ID); err != nil {
-		t.Fatal(err)
-	}
-	fetch.Set(bounList, ingest.Page{ContentType: "text/html", Body: append(b, []byte("<!-- changed -->")...)})
-	tick()
-	if n := count(`SELECT count(*) FROM clubs WHERE university_id = $1`, uni); n != 5 {
-		t.Fatalf("clubs after a second list = %d", n)
-	}
+	return mod, fetch, tick
+}
 
-	page := "https://kim.metu.edu.tr/tr/etkinlikler"
-	if _, err := mod.Service.AdminCreateSource(ctx, pad, ingest.SourceInput{Kind: ingest.KindEvents,
-		Adapter: ingest.AdapterHTMLPage, URL: page, Label: "Etkinlikler", UniversityID: uni}); err != nil {
+// pgCount runs a count query.
+func pgCount(t *testing.T, p pgModules, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := p.d.Pool.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	fetch.Set(page, ingest.Page{ContentType: "text/html", Body: []byte(
-		"<main><p>Satranç Turnuvası 21.11.2026 saat 14:00</p><p>Satranç Turnuvası 21.11.2026 saat 14:00</p></main>")})
-	tick()
-	tick()
-	if n := count(`SELECT count(*) FROM imported_events WHERE university_id = $1`, uni); n != 1 {
-		t.Fatalf("imported events = %d", n)
-	}
-	l, err := mod.Service.ListImportedEvents(ctx, authz.Anonymous(), ingest.EventQuery{UniversityID: &uni})
-	if err != nil || len(l.Items) != 1 || !strings.HasPrefix(l.Items[0].Event.Title, "Satranç Turnuvası") {
-		t.Fatalf("public list = %+v %v", l, err)
-	}
+	return n
+}
+
+// TestPipeline_ClubListAndEvents_Gorm (BE-210, BE-216): the pipeline over
+// PostgreSQL. With an extractor that may publish (the language model's
+// stand-in): the official list opens the clubs through directory in the
+// ingest transaction (org, clubs row, imported_clubs row, the club's site
+// source), the same list again opens nothing, and the events page stores
+// its event once. With the development extractor (never publishes, saha
+// testi B-03): the same events page stores nothing and keeps no body hash.
+func TestPipeline_ClubListAndEvents_Gorm(t *testing.T) {
+	t.Parallel()
+	pad := authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), SessionID: uuid.NewV7(), MFAVerified: true,
+		PlatformRoles: []authz.PlatformRole{authz.PlatformAdmin}}
+	const eventsPage = "<main><p>Satranç Turnuvası 21.11.2026 saat 14:00</p><p>Satranç Turnuvası 21.11.2026 saat 14:00</p></main>"
+
+	t.Run("publishable extractor", func(t *testing.T) {
+		t.Parallel()
+		p := newPGModules(t) // its own database: a module runs every due source of it
+		ctx := t.Context()
+		uni := p.world().uni(t)
+		mod, fetch, tick := pgPipeline(t, p, &scriptedExtractor{})
+		list, err := mod.Service.AdminCreateSource(ctx, pad, ingest.SourceInput{Kind: ingest.KindClubList,
+			Adapter: ingest.AdapterClubListBOUN, URL: bounList, Label: "Liste", UniversityID: uni})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile("testdata/boun_clubs.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetch.Set(bounList, ingest.Page{ContentType: "text/html", Body: b})
+		tick()
+		if n := pgCount(t, p, `SELECT count(*) FROM clubs WHERE university_id = $1 AND claim_status = 'unclaimed'`, uni); n != 5 {
+			t.Fatalf("clubs = %d", n)
+		}
+		if n := pgCount(t, p, `SELECT count(*) FROM imported_clubs WHERE university_id = $1`, uni); n != 5 {
+			t.Fatalf("imported clubs = %d", n)
+		}
+		if n := pgCount(t, p, `SELECT count(*) FROM ingest_sources WHERE club_org_id IS NOT NULL AND university_id = $1`, uni); n != 1 {
+			t.Fatalf("club site sources = %d", n)
+		}
+		if _, err := mod.Service.AdminRunSource(ctx, pad, list.Source.ID); err != nil {
+			t.Fatal(err)
+		}
+		fetch.Set(bounList, ingest.Page{ContentType: "text/html", Body: append(b, []byte("<!-- changed -->")...)})
+		tick()
+		if n := pgCount(t, p, `SELECT count(*) FROM clubs WHERE university_id = $1`, uni); n != 5 {
+			t.Fatalf("clubs after a second list = %d", n)
+		}
+
+		page := "https://kim.metu.edu.tr/tr/etkinlikler"
+		if _, err := mod.Service.AdminCreateSource(ctx, pad, ingest.SourceInput{Kind: ingest.KindEvents,
+			Adapter: ingest.AdapterHTMLPage, URL: page, Label: "Etkinlikler", UniversityID: uni}); err != nil {
+			t.Fatal(err)
+		}
+		fetch.Set(page, ingest.Page{ContentType: "text/html", Body: []byte(eventsPage)})
+		tick()
+		tick()
+		if n := pgCount(t, p, `SELECT count(*) FROM imported_events WHERE university_id = $1`, uni); n != 1 {
+			t.Fatalf("imported events = %d", n)
+		}
+		l, err := mod.Service.ListImportedEvents(ctx, authz.Anonymous(), ingest.EventQuery{UniversityID: &uni})
+		if err != nil || len(l.Items) != 1 || !strings.HasPrefix(l.Items[0].Event.Title, "Satranç Turnuvası") {
+			t.Fatalf("public list = %+v %v", l, err)
+		}
+	})
+
+	t.Run("fake extractor stores nothing", func(t *testing.T) {
+		t.Parallel()
+		p := newPGModules(t) // its own database: a module runs every due source of it
+		ctx := t.Context()
+		uni := p.world().uni(t)
+		mod, fetch, tick := pgPipeline(t, p, ingest.FakeExtractor{})
+		page := "https://kim.metu.edu.tr/tr/etkinlikler-fake"
+		src, err := mod.Service.AdminCreateSource(ctx, pad, ingest.SourceInput{Kind: ingest.KindEvents,
+			Adapter: ingest.AdapterHTMLPage, URL: page, Label: "Etkinlikler", UniversityID: uni})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetch.Set(page, ingest.Page{ContentType: "text/html", Body: []byte(eventsPage)})
+		tick()
+		if n := pgCount(t, p, `SELECT count(*) FROM imported_events WHERE university_id = $1`, uni); n != 0 {
+			t.Fatalf("imported events from the fake extractor = %d, want 0", n)
+		}
+		if n := pgCount(t, p, `SELECT count(*) FROM ingest_runs WHERE source_id = $1 AND outcome = 'ok' AND found > 0 AND created = 0`,
+			src.Source.ID); n != 1 {
+			t.Fatalf("runs that found and stored nothing = %d, want 1", n)
+		}
+		if n := pgCount(t, p, `SELECT count(*) FROM ingest_sources WHERE id = $1 AND content_hash IS NULL`, src.Source.ID); n != 1 {
+			t.Fatal("the fake extractor's page kept its body hash")
+		}
+		l, err := mod.Service.ListImportedEvents(ctx, authz.Anonymous(), ingest.EventQuery{UniversityID: &uni})
+		if err != nil || len(l.Items) != 0 {
+			t.Fatalf("public list = %+v %v", l, err)
+		}
+	})
 }

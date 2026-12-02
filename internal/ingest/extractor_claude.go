@@ -70,6 +70,11 @@ func NewClaudeExtractor(cfg ClaudeConfig) (*ClaudeExtractor, error) {
 // Name implements Extractor.
 func (*ClaudeExtractor) Name() string { return "claude" }
 
+// Publishable implements Extractor: its candidates are published when the
+// code's checks pass (validateCandidate: the evidence quote, the date, the
+// confidence thresholds; BE-216, Q-82).
+func (*ClaudeExtractor) Publishable() bool { return true }
+
 // extractSystem is the system prompt. Stable text first (prompt cache).
 const extractSystem = `You extract upcoming student-club and university events from the text of public web pages for a Turkish student platform.
 

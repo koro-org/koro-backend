@@ -25,9 +25,10 @@ const oneOffLease = time.Hour
 
 // Run error codes of BE-216 (ingest_runs.error_code).
 const (
-	// codeExtractorOff: no language model is configured, so an events
-	// source that needs one is not fetched; not a failure of the source
-	// (no fail_count, no pause): it runs again when a key is set.
+	// codeExtractorOff: no language model is configured and the page
+	// states no event field by field (BE-217: a structured page is read
+	// without one), so nothing reads it; not a failure of the source (no
+	// fail_count, no pause): it runs again when a key is set.
 	codeExtractorOff = "extractor_off"
 	// codeContentMismatch: a club's own site no longer reads as the
 	// club's (health.go); the source pauses (content_mismatch).
@@ -69,15 +70,6 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 			break
 		}
 		adapter := s.d.Adapters[src.Adapter]
-		if s.d.Extractor == nil && needsExtractor(adapter) {
-			// Fail closed without a language model (BE-216): nothing to
-			// read the page with, so it is not fetched at all.
-			if err := s.finishUnfetched(ctx, src, OutcomeExtractError, codeExtractorOff, nil); err != nil {
-				return res, err
-			}
-			res.Runs++
-			continue
-		}
 		if used[src.Host] || s.tooSoon(last, src.Host, cfg.HostGap) {
 			res.Skipped++
 			continue
@@ -137,13 +129,6 @@ func (s *service) extractorName() string {
 		return "off"
 	}
 	return s.d.Extractor.Name()
-}
-
-// needsExtractor reports whether an adapter's pages go to the extractor:
-// every events adapter that fetches, but the sitemap (its pages become
-// sources of their own).
-func needsExtractor(a SourceAdapter) bool {
-	return a != nil && a.Accept() != nil && a.Kind() == KindEvents && a.Name() != AdapterSitemap
 }
 
 // tooSoon reports whether host was fetched less than gap ago.
@@ -239,15 +224,24 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 		if err := s.sinkChildren(ctx, src, parsed.Links, &st); err != nil {
 			return err
 		}
-		if len(parsed.Docs) > 0 {
+		if len(parsed.Docs) > 0 { // an extractor's text or a structured event's evidence
 			if why := s.clubSiteMismatch(ctx, src, page, parsed.Docs); why != "" {
-				// A hijacked or moved club site (B-07): never extracted.
+				// A hijacked or moved club site (B-07): never read.
 				st.run.Outcome, st.run.ErrorCode, st.pause = OutcomeParseError, ptr(codeContentMismatch), ptr(PausedContentMismatch)
 				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest club site does not read as the club's: source paused",
 					slog.Bool("alarm", true), slog.String("source_id", src.ID.String()), slog.String("host", src.Host),
 					slog.String("check", string(why)))
 				return s.finish(ctx, src, st)
 			}
+		}
+		switch {
+		case len(parsed.Events) > 0:
+			// Fields read in code (BE-217): never sent to the extractor,
+			// read even without one.
+			if err := s.sinkStructured(ctx, src, parsed, &st); err != nil {
+				return err
+			}
+		case len(parsed.Docs) > 0:
 			if err := s.extractEvents(ctx, src, parsed.Docs, &st); err != nil {
 				st.run.Outcome, st.run.ErrorCode = OutcomeExtractError, ptr("extractor")
 				if errors.Is(err, errExtractorOff) {
@@ -389,19 +383,26 @@ func (s *service) yieldWatch(ctx context.Context, cur *Source, yield int) {
 	}
 }
 
-// sinkChildren adds the pages a sitemap named as one-off sources.
+// sinkChildren adds the pages a source named as sources of their own, on
+// its host only: a sitemap's pages as one-off htmlpage sources, the feed a
+// club's page names (Link.Adapter, BE-217) as a recurring one. A page is a
+// run's yield; a known feed is not (the page names it on every run).
 func (s *service) sinkChildren(ctx context.Context, src Source, links []Link, st *runState) error {
 	for _, l := range links {
 		u, host, err := ParseSourceURL(l.URL)
-		if err != nil || host != src.Host {
+		if err != nil || host != src.Host || u == src.URL {
 			continue
 		}
 		now := s.now()
 		parent := src.ID
-		_, created, err := s.d.Store.InsertSource(ctx, Source{
+		row := Source{
 			ID: uuid.NewV7(), Kind: KindEvents, Adapter: AdapterHTMLPage, URL: u, Host: host, Label: src.Label,
 			UniversityID: src.UniversityID, ClubOrgID: src.ClubOrgID, ParentID: &parent, Enabled: true, NextRunAt: &now,
-		})
+		}
+		if l.Adapter != "" && l.Adapter != AdapterHTMLPage {
+			row.Adapter, row.IntervalSeconds = l.Adapter, int(s.d.Config.EventsInterval/time.Second)
+		}
+		_, created, err := s.d.Store.InsertSource(ctx, row)
 		if err != nil {
 			return err
 		}
@@ -409,16 +410,16 @@ func (s *service) sinkChildren(ctx context.Context, src Source, links []Link, st
 		if created {
 			st.run.Created++
 		}
+		if row.IntervalSeconds == 0 || created {
+			st.yield++
+		}
 	}
-	st.yield += len(links)
 	return nil
 }
 
-// extractEvents masks the documents, asks the extractor, validates every
-// candidate and stores the valid ones: public (imported) when the
-// extractor was at least PublishConfidence sure, else pending_review for a
-// platform admin (Q-82). An extractor that may not publish (the fake one)
-// stores nothing: its valid candidates are counted as withheld (BE-216).
+// extractEvents masks the documents, asks the extractor and stores its
+// candidates (sinkCandidates; none when no extractor is configured:
+// errExtractorOff).
 func (s *service) extractEvents(ctx context.Context, src Source, docs []Document, st *runState) error {
 	if s.d.Extractor == nil {
 		return errExtractorOff
@@ -439,12 +440,25 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 	if err != nil {
 		return err
 	}
+	return s.sinkCandidates(ctx, src, docs, x.Candidates, st, s.d.Extractor.Publishable(), s.d.Extractor.Name())
+}
+
+// sinkCandidates validates the candidates against their (masked)
+// documents and stores the valid ones, the extractor's and the structured
+// readers' alike: public (imported) when at least PublishConfidence sure,
+// else pending_review for a platform admin (Q-82). When !publish (an
+// extractor that never publishes: the fake one) nothing is stored: the
+// valid candidates are counted as withheld (BE-216). reader names who
+// read them (logs).
+func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Document, cands []Candidate, st *runState,
+	publish bool, reader string) error {
+	today := s.d.Clock.Now().In(s.loc)
 	retention, err := s.eventRetention(ctx)
 	if err != nil {
 		return err
 	}
-	publish, withheld := s.d.Extractor.Publishable(), 0
-	for _, c := range x.Candidates {
+	withheld := 0
+	for _, c := range cands {
 		st.run.Found++
 		ev, reason := validateCandidate(c, docs, today, s.loc, s.d.Config.MinConfidence)
 		if reason != "" {
@@ -484,7 +498,7 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 	st.forget = !publish
 	if withheld > 0 {
 		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest candidates withheld: this extractor never publishes",
-			slog.String("source_id", src.ID.String()), slog.String("extractor", s.d.Extractor.Name()),
+			slog.String("source_id", src.ID.String()), slog.String("extractor", reader),
 			slog.Int("withheld", withheld))
 	}
 	return nil

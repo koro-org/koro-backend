@@ -134,39 +134,31 @@ func TestAdapters_ClubListFixtures(t *testing.T) {
 	}
 }
 
-// TestAdapters_EventFixtures: the events page's main text (no navigation,
-// no footer contacts), the JSON list's items as key lines (no image), the
-// feed's items with their links, the sitemap's pages on its own host.
+// TestAdapters_EventFixtures: the structured pages and lists read field by
+// field (events_structured_internal_test.go has the details), the feed's
+// items with their links, the sitemap's pages on its own host.
 func TestAdapters_EventFixtures(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ad := defaultAdapters()
 
 	metu, err := ad[AdapterHTMLPage].Parse(ctx, Source{}, fixture(t, "metu_events.html", "https://kim.metu.edu.tr/tr/etkinlikler", "text/html"))
-	if err != nil || len(metu.Docs) != 1 {
+	if err != nil || len(metu.Events) != 5 || len(metu.Docs) != 5 {
 		t.Fatalf("metu = %+v %v", metu, err)
 	}
-	text := metu.Docs[0].Text
-	if !strings.Contains(text, `11 KASIM 2026 18:00-21:30 / ETKİNLİK: "FİLM GÖSTERİMİ" / YER: FİZİK U-2`) ||
+	if text := metu.Docs[0].Text; !strings.Contains(text, `11 KASIM 2026 18:00-21:30 / ETKİNLİK: "FİLM GÖSTERİMİ" / YER: FİZİK U-2`) ||
 		strings.Contains(text, "Anasayfa") || strings.Contains(text, "kim@example.org") {
-		t.Fatalf("metu text = %q", text)
+		t.Fatalf("metu evidence = %q", text)
 	}
 
 	itu, err := ad[AdapterJSONAPI].Parse(ctx, Source{}, fixture(t, "itu_events.json",
 		"https://etkinlik.itu.edu.tr/public/embed/etkinlikler.aspx", "application/json"))
-	if err != nil || len(itu.Docs) != 3 {
-		t.Fatalf("itu = %d docs %v", len(itu.Docs), err)
+	if err != nil || len(itu.Events) != 6 {
+		t.Fatalf("itu = %d events %v", len(itu.Events), err)
 	}
-	first := itu.Docs[0].Text
-	if !strings.Contains(first, "EtkinlikAdı: Aikido Gösterisi/Semineri") || !strings.Contains(first, "EtkinlikBaslangicTarihi: 2026-11-20T16:00:00") ||
+	if first := itu.Docs[0].Text; !strings.Contains(first, "EtkinlikAdı: Matematik Mühendisliği Bölüm Semineri") ||
 		strings.Contains(first, "uploads") {
 		t.Fatalf("itu item = %q", first)
-	}
-	if strings.Contains(itu.Docs[1].Text, "<p>") {
-		t.Fatalf("html left in a JSON field: %q", itu.Docs[1].Text)
-	}
-	if masked := maskPersonalData(first); strings.Contains(masked, "Deneme") || strings.Contains(masked, "aikido@") {
-		t.Fatalf("itu item not masked: %q", masked)
 	}
 
 	feed, err := ad[AdapterRSS].Parse(ctx, Source{}, fixture(t, "feed.rss", "https://club.example.org/feed", "application/rss+xml"))

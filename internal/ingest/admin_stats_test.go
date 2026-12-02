@@ -66,7 +66,7 @@ func TestAdminStats_LedgerSummarySourcesAndRuns(t *testing.T) {
 			}}, nil
 	}
 	ok := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: metuEvents, UniversityID: uni.ID})
-	e.fixture(t, metuEvents, "metu_events.html", "text/html")
+	e.fixture(t, metuEvents, "metu_announce.html", "text/html")
 	failing := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage,
 		URL: "https://f.example.org/etkinlik", UniversityID: other.ID})
 	off := false
@@ -150,8 +150,8 @@ func TestAdminStats_LedgerSummarySourcesAndRuns(t *testing.T) {
 	// unknown (0) cost.
 	e.clk.Advance(21 * 24 * time.Hour) // 2 Dec
 	model = "claude-unpriced"
-	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterJSONAPI, URL: ituEvents, UniversityID: uni.ID})
-	e.fixture(t, ituEvents, "itu_events.json", "application/json")
+	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterJSONAPI, URL: plainList, UniversityID: uni.ID})
+	e.fetch.Set(plainList, ingest.Page{ContentType: "application/json", Body: []byte(plainListBody)})
 	e.run(t)
 	s, err = e.svc.AdminSummary(ctx, pad)
 	if err != nil || s.MonthSpend != 0 || s.MonthCalls != 1 ||

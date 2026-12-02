@@ -35,13 +35,22 @@ var blocks = map[atom.Atom]bool{
 // parseHTML parses a page body.
 func parseHTML(body []byte) (*html.Node, error) { return html.Parse(bytes.NewReader(body)) }
 
-// mainNode returns the page's <main>, else its first <article>, else
-// <body>, else the root.
+// mainNode returns the page's main content: its <main>, else its one
+// role="main" element, else its only <article>, else <body>, else the
+// root. A list page of many articles (a WordPress blog: saha testi B-08)
+// is read whole, not by its first article.
 func mainNode(root *html.Node) *html.Node {
-	for _, a := range []atom.Atom{atom.Main, atom.Article, atom.Body} {
-		if n := findFirst(root, func(n *html.Node) bool { return n.DataAtom == a }); n != nil {
-			return n
-		}
+	if n := findFirst(root, byAtom(atom.Main)); n != nil {
+		return n
+	}
+	if ns := findAll(root, func(n *html.Node) bool { return strings.EqualFold(attr(n, "role"), "main") }); len(ns) == 1 {
+		return ns[0]
+	}
+	if ns := findAll(root, byAtom(atom.Article)); len(ns) == 1 {
+		return ns[0]
+	}
+	if n := findFirst(root, byAtom(atom.Body)); n != nil {
+		return n
 	}
 	return root
 }
@@ -110,29 +119,37 @@ func byAtom(a atom.Atom) func(*html.Node) bool {
 	return func(n *html.Node) bool { return n.DataAtom == a }
 }
 
+// sectioning are the elements whose <header> and <footer> are their own
+// (a post's title in a blog list), not the page frame.
+var sectioning = map[atom.Atom]bool{atom.Article: true, atom.Section: true}
+
 // nodeText returns the visible text under n, block elements ending a line,
-// spaces collapsed, empty lines dropped. withChrome keeps nav/header/footer.
+// spaces collapsed, empty lines dropped. withChrome keeps nav/header/footer
+// (a header or footer inside an article or a section is always kept: it is
+// the article's own).
 func nodeText(top *html.Node, withChrome bool) string {
 	var b strings.Builder
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
+	var walk func(*html.Node, bool)
+	walk = func(n *html.Node, inSection bool) {
 		switch n.Type {
 		case html.TextNode:
 			b.WriteString(n.Data)
 			return
 		case html.ElementNode:
-			if n != top && (skipped[n.DataAtom] || (!withChrome && chrome[n.DataAtom])) {
+			own := inSection && (n.DataAtom == atom.Header || n.DataAtom == atom.Footer)
+			if n != top && (skipped[n.DataAtom] || (!withChrome && chrome[n.DataAtom] && !own)) {
 				return // the node asked for is read whatever its tag (a button's label)
 			}
+			inSection = inSection || sectioning[n.DataAtom]
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
+			walk(c, inSection)
 		}
 		if n.Type == html.ElementNode && blocks[n.DataAtom] {
 			b.WriteByte('\n')
 		}
 	}
-	walk(top)
+	walk(top, false)
 	return tidyLines(b.String())
 }
 

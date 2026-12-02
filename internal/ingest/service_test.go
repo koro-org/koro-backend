@@ -17,10 +17,18 @@ import (
 )
 
 const (
-	bounList   = "https://kultursanat.bogazici.edu.tr/tr/pages/kulupler-ve-topluluklar/2482"
-	metuEvents = "https://kim.metu.edu.tr/tr/etkinlikler"
-	ituEvents  = "https://etkinlik.itu.edu.tr/public/embed/etkinlikler.aspx"
+	bounList    = "https://kultursanat.bogazici.edu.tr/tr/pages/kulupler-ve-topluluklar/2482"
+	metuEvents  = "https://kim.metu.edu.tr/tr/etkinlikler"
+	ituEvents   = "https://etkinlik.itu.edu.tr/public/embed/etkinlikler.aspx"
+	proseEvents = "https://sinema.example.org/etkinlikler"
 )
+
+// prosePage is a club page that writes its event in prose: no reader
+// finds it, so the extractor reads it.
+const prosePage = `<html><body><main><h1>Sinema Topluluğu</h1>
+<p>Dönemin ilk gösterimi 11 Kasım 2026 Çarşamba 18:00-21:30 arasında Fizik U-2 salonunda. Herkesi bekliyoruz;
+gösterimden sonra filmi birlikte konuşacağız. Mısırlar bizden, sorular sizden. Kayıt gerekmez, salon kapasitesi
+yüz kişidir; erken gelenler ön sıralara oturabilir.</p></main></body></html>`
 
 func on() *bool { v := true; return &v }
 
@@ -174,13 +182,13 @@ func TestPipeline_Events_MaskValidateDedupe(t *testing.T) {
 		return ingest.Extraction{InputTokens: 900, OutputTokens: 60, Candidates: []ingest.Candidate{
 			{Doc: 0, Title: "Film Gösterimi", StartDate: "2026-11-11", StartTime: "18:00", EndTime: "21:30", YearStated: true,
 				Location: "Fizik U-2", Category: "culture", Organizer: "SİNEMA TOPLULUĞU",
-				Evidence: `11 KASIM 2026 18:00-21:30 / ETKİNLİK: "FİLM GÖSTERİMİ"`, Confidence: 0.95},
+				Evidence: `11 Kasım 2026 Çarşamba 18:00-21:30 arasında Fizik U-2`, Confidence: 0.95},
 			{Doc: 0, Title: "Uydurma Etkinlik", StartDate: "2026-11-20", YearStated: true,
 				Evidence: "20 KASIM 2026 UYDURMA ETKİNLİK", Confidence: 0.9},
 		}}, nil
 	}
-	a := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: metuEvents, UniversityID: uni.ID})
-	e.fixture(t, metuEvents, "metu_events.html", "text/html")
+	a := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: proseEvents, UniversityID: uni.ID})
+	e.fetch.Set(proseEvents, ingest.Page{ContentType: "text/html", Body: []byte(prosePage)})
 	e.run(t)
 	runs := e.runs(t, a.ID)
 	if len(runs) != 1 || runs[0].Outcome != ingest.OutcomeOK || runs[0].Created != 1 || runs[0].Rejected != 1 ||
@@ -192,7 +200,7 @@ func TestPipeline_Events_MaskValidateDedupe(t *testing.T) {
 		t.Fatalf("public list = %+v %v", page, err)
 	}
 	v := page.Items[0]
-	if v.Event.Title != "Film Gösterimi" || v.Club == nil || v.Club.ID != clubID || v.SourceHost != "kim.metu.edu.tr" ||
+	if v.Event.Title != "Film Gösterimi" || v.Club == nil || v.Club.ID != clubID || v.SourceHost != "sinema.example.org" ||
 		v.Event.EndsAt == nil || *v.Event.LocationText != "Fizik U-2" || v.Event.Category != "culture" {
 		t.Fatalf("event = %+v club %+v", v.Event, v.Club)
 	}
@@ -205,9 +213,9 @@ func TestPipeline_Events_MaskValidateDedupe(t *testing.T) {
 	}
 
 	// The same event from a second page is one row (a later sighting).
-	copyURL := "https://kim.metu.edu.tr/tr/etkinlikler-arsiv"
+	copyURL := "https://sinema.example.org/arsiv"
 	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: copyURL, UniversityID: uni.ID})
-	e.fixture(t, copyURL, "metu_events.html", "text/html")
+	e.fetch.Set(copyURL, ingest.Page{ContentType: "text/html", Body: []byte(prosePage)})
 	e.run(t) // the host gap holds the second page until the next minute
 	e.run(t)
 	if l, _ := e.svc.AdminListImportedEvents(ctx, admin(t), ingest.AdminEventQuery{}); len(l.Items) != 1 {
@@ -223,10 +231,12 @@ func TestPipeline_Events_MaskValidateDedupe(t *testing.T) {
 		t.Fatalf("an unchanged body went to the extractor (%d → %d calls)", calls, e.ext.count())
 	}
 
-	// The JSON list: its text is masked before extraction.
+	// A JSON list of no known shape: its text is masked before extraction.
 	e.ext.script = nil
-	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterJSONAPI, URL: ituEvents, UniversityID: uni.ID})
-	e.fixture(t, ituEvents, "itu_events.json", "application/json")
+	plainJSON := "https://liste.example.org/etkinlikler.json"
+	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterJSONAPI, URL: plainJSON, UniversityID: uni.ID})
+	e.fetch.Set(plainJSON, ingest.Page{ContentType: "application/json", Body: []byte(`[{"baslik":"Aikido Semineri",` +
+		`"aciklama":"Prof. Dr. Deneme Kişi yönetiminde 20 Kasım 2026. Bilgi: aikido@example.org"}]`)})
 	e.run(t)
 	e.ext.mu.Lock()
 	last := e.ext.docs[len(e.ext.docs)-1]

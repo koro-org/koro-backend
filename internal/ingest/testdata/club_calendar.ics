@@ -1,0 +1,38 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Koro BE-217//fixture: the form Google Calendar and WordPress export (built, not copied)//TR
+X-WR-CALNAME:ODTÜ Gastronomi Topluluğu
+X-WR-TIMEZONE:Europe/Istanbul
+BEGIN:VEVENT
+DTSTART;TZID=Europe/Istanbul:20261213T090000
+DTEND;TZID=Europe/Istanbul:20261213T180000
+SUMMARY:Elmadağ Yürüyüşü
+LOCATION:Elmadağ\, Ankara
+CATEGORIES:Gezi
+DESCRIPTION:Rehber: Deneme Kişi (deneme@example.org)
+ORGANIZER;CN=Deneme Kişi:mailto:deneme@example.org
+URL:https://dag.example.org/etkinlik/elmadag
+UID:1@dag.example.org
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20261218T163000Z
+DTEND:20261218T183000Z
+SUMMARY:Kış Kampı Bilgilendirme
+  Toplantısı
+LOCATION:Kulüp Odası
+UID:2@dag.example.org
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20270115
+DTEND;VALUE=DATE:20270118
+SUMMARY:Kış Kampı
+RRULE:FREQ=YEARLY
+UID:3@dag.example.org
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20261220T100000
+SUMMARY:İptal: Tırmanış Eğitimi
+STATUS:CANCELLED
+UID:4@dag.example.org
+END:VEVENT
+END:VCALENDAR

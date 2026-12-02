@@ -112,7 +112,7 @@ func siteOf(host string) string {
 // pageText is the text the checks read: for an HTML page its title, its
 // site-name metadata and the text of the whole body (navigation, header and
 // footer included: a club's name is often only there); for a feed or a
-// JSON list the documents.
+// JSON list the documents and the start of the body.
 func pageText(p Page, docs []Document) string {
 	var b strings.Builder
 	if slices.Contains(acceptHTML, p.ContentType) {
@@ -135,8 +135,15 @@ func pageText(p Page, docs []Document) string {
 	for _, d := range docs {
 		b.WriteString(d.Text + "\n")
 	}
+	// A feed names its club in its own header (an RSS channel's title, an
+	// iCalendar's X-WR-CALNAME), not in its items (BE-217: a club page's
+	// feed is the club's source).
+	b.Write(p.Body[:min(len(p.Body), maxFeedHeadText)])
 	return b.String()
 }
+
+// maxFeedHeadText bounds the raw feed text the checks read.
+const maxFeedHeadText = 4096
 
 // wordsOf writes every text node under n (scripts, styles and the other
 // skipped elements left out), each followed by a space: unlike nodeText

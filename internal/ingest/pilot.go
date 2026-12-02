@@ -10,7 +10,10 @@ import (
 )
 
 // The built-in sources of the pilot universities (research §2, looked at
-// on 2026-11-11; robots.txt allows every URL below). The admin adds them
+// on 2026-11-11, again on 2026-12-02 for BE-217; robots.txt allows every
+// URL below). Every events source below is read without the language
+// model: İTÜ's JSON and ODTÜ KİM's page field by field, Boğaziçi's takvim
+// sitemap and YTÜ's list through their detail pages (events_*.go). The admin adds them
 // for a university of the catalog with adminAddPilotIngestSources: the
 // university IDs are the database's, not the code's.
 
@@ -50,6 +53,10 @@ var pilots = func() map[string][]pilotSource {
 		"ytu": {
 			{kind: KindClubList, adapter: AdapterClubListYTU, label: "YTÜ resmî öğrenci kulüpleri listesi",
 				url: "https://www.yildiz.edu.tr/kampus/kampus-yasami/ogrenci-kulupleri"},
+			// BE-217 (B-10): the list names its detail pages (ytuListLinks),
+			// each read field by field (detailEvents).
+			{kind: KindEvents, adapter: AdapterHTMLPage, label: "YTÜ etkinlik takvimi",
+				url: "https://www.yildiz.edu.tr/universite/haberler/ytu-etkinlik-takvimi"},
 		},
 		"boun": {
 			{kind: KindClubList, adapter: AdapterClubListBOUN, label: "Boğaziçi kulüpler ve topluluklar",

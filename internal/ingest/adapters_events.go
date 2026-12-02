@@ -11,7 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 	"golang.org/x/net/html/charset"
 )
 
@@ -24,31 +27,104 @@ const maxItems = 100
 // maxLinks bounds the pages one sitemap run adds (newest first).
 const maxLinks = 30
 
-// htmlPageAdapter reads an events page: its main text (<main>, else
-// <article>, else <body>, without navigation, header and footer).
+// htmlPageAdapter reads an events page. A page that states its events
+// field by field (pageEventReaders) gives them without the extractor;
+// another gives its main text (<main>, else the role=main element, else
+// its only <article>, else <body>, without navigation, header and footer)
+// unless the text is too short to hold an event (a script-drawn page or a
+// parked domain: minPageText). A club's page also names its feed
+// (<link rel=alternate> RSS, Atom or iCalendar on its own host): it
+// becomes a recurring rss source of the club (saha testi B-09).
 type htmlPageAdapter struct{}
 
 func (htmlPageAdapter) Name() AdapterName { return AdapterHTMLPage }
 func (htmlPageAdapter) Kind() Kind        { return KindEvents }
 func (htmlPageAdapter) Accept() []string  { return acceptHTML }
 
-func (htmlPageAdapter) Parse(_ context.Context, _ Source, p Page) (Parsed, error) {
+// minPageText is the shortest main text sent to the extractor (runes)
+// unless it names a date: a shorter one without a date holds no event
+// worth a call (saha testi B-09: 8 of 18 club sites, script-drawn pages and
+// parked domains).
+const minPageText = 200
+
+// mentionsDate reports whether text writes a date ("12.12.2026",
+// "2026-12-12", "5 Aralık").
+func mentionsDate(text string) bool {
+	if isoDateRe.MatchString(text) || dottedRe.MatchString(text) {
+		return true
+	}
+	for _, m := range namedDateRe.FindAllStringSubmatch(text, -1) {
+		if _, ok := trMonth(m[2]); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// pageEventReaders read the pages that state their events field by field,
+// in order; the first that finds an event (or, for a list, its detail
+// pages: ytuListLinks, a list whose items carry no year) wins.
+// A detail page reader reads only the pages a list or a sitemap named as
+// event pages (a source with a parent): on a club's home page the <h1> is
+// the club, not an event.
+var pageEventReaders = []struct {
+	read          func(Page, *html.Node) Parsed
+	eventPageOnly bool
+}{{read: jsonLDEvents}, {read: kimEvents}, {read: detailEvents, eventPageOnly: true}, {read: ytuListLinks}}
+
+func (htmlPageAdapter) Parse(_ context.Context, src Source, p Page) (Parsed, error) {
 	root, err := parseHTML(p.Body)
 	if err != nil {
 		return Parsed{}, fmt.Errorf("%w: %w", errParse, err)
 	}
-	text := nodeText(mainNode(root), false)
-	if text == "" {
-		return Parsed{}, nil
+	var links []Link
+	if src.ClubOrgID != nil {
+		links = feedLinks(root, p)
 	}
-	return Parsed{Docs: []Document{{URL: p.URL, Text: text}}}, nil
+	for _, read := range pageEventReaders {
+		if read.eventPageOnly && src.ParentID == nil {
+			continue
+		}
+		if out := read.read(p, root); len(out.Events) > 0 || len(out.Links) > 0 {
+			out.Links = append(out.Links, links...)
+			return out, nil
+		}
+	}
+	text := nodeText(mainNode(root), false)
+	if utf8.RuneCountInString(text) < minPageText && !mentionsDate(text) {
+		return Parsed{Links: links}, nil
+	}
+	return Parsed{Docs: []Document{{URL: p.URL, Text: text}}, Links: links}, nil
 }
 
-// jsonAPIAdapter reads a public JSON list (İTÜ's etkinlik embed): every
-// object of the top-level array, or of each array-valued property of the
-// top-level object, becomes a document of "key: value" lines (strings,
-// numbers and booleans; image and logo fields left out; HTML tags
-// stripped). No field mapping per site: the extractor reads the lines.
+// feedTypes are the feed media types a page may name.
+var feedTypes = map[string]bool{"application/rss+xml": true, "application/atom+xml": true, "text/calendar": true}
+
+// feedLinks returns the first feed a page names in its <head> on its own
+// host (a comments feed is not one).
+func feedLinks(root *html.Node, p Page) []Link {
+	base := pageURL(p)
+	for _, n := range findAll(root, byAtom(atom.Link)) {
+		if !containsWord(strings.ToLower(attr(n, "rel")), "alternate") || !feedTypes[strings.ToLower(strings.TrimSpace(attr(n, "type")))] {
+			continue
+		}
+		href := attr(n, "href")
+		if strings.Contains(strings.ToLower(href), "comment") || strings.Contains(strings.ToLower(attr(n, "title")), "yorum") {
+			continue
+		}
+		if u := sameHostURL(base, href); u != "" {
+			return []Link{{URL: u, Adapter: AdapterRSS}}
+		}
+	}
+	return nil
+}
+
+// jsonAPIAdapter reads a public JSON list: the objects of the top-level
+// array, or of each array-valued property of the top-level object. Items
+// of a known shape (jsonShapes: İTÜ's etkinlik embed, FullCalendar) are
+// read field by field without the extractor; otherwise every object
+// becomes a document of "key: value" lines (strings, numbers and booleans;
+// image and logo fields left out; HTML tags stripped) for the extractor.
 type jsonAPIAdapter struct{}
 
 func (jsonAPIAdapter) Name() AdapterName { return AdapterJSONAPI }
@@ -86,6 +162,9 @@ func (jsonAPIAdapter) Parse(_ context.Context, _ Source, p Page) (Parsed, error)
 		}
 	default:
 		return Parsed{}, fmt.Errorf("%w: not a list", errParse)
+	}
+	if out := jsonStructuredEvents(p, items); len(out.Events) > 0 {
+		return out, nil // fields of a known shape (İTÜ, FullCalendar): no extractor
 	}
 	out := Parsed{}
 	for _, m := range items {
@@ -140,14 +219,18 @@ func stripTags(s string) string {
 	return nodeText(root, true)
 }
 
-// rssAdapter reads an RSS 2.0 or Atom feed: each item's title, date and
-// description (tags stripped) is a document whose source_url is the item's
-// link.
+// rssAdapter reads a feed: an iCalendar stream event by event without the
+// extractor (events_ical.go); an RSS 2.0 or Atom feed item by item, each
+// item's title, date and description (tags stripped) a document whose
+// source_url is the item's link.
 type rssAdapter struct{}
+
+// acceptCalendar are the feed types plus iCalendar.
+var acceptCalendar = append(slices.Clone(acceptFeed), "text/calendar")
 
 func (rssAdapter) Name() AdapterName { return AdapterRSS }
 func (rssAdapter) Kind() Kind        { return KindEvents }
-func (rssAdapter) Accept() []string  { return acceptFeed }
+func (rssAdapter) Accept() []string  { return acceptCalendar }
 
 type rssFeed struct {
 	Items []struct {
@@ -169,6 +252,9 @@ type rssFeed struct {
 }
 
 func (rssAdapter) Parse(_ context.Context, _ Source, p Page) (Parsed, error) {
+	if isICal(p.Body) {
+		return icalEvents(p), nil
+	}
 	var f rssFeed
 	dec := xml.NewDecoder(bytes.NewReader(p.Body))
 	dec.Strict = false

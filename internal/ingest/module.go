@@ -248,9 +248,9 @@ type Deps struct {
 	Fetcher   Fetcher
 	// Extractor is the language model (or the development extractor).
 	// nil → no language model is configured (claude without a key): fail
-	// closed (BE-216): the events sources that need it are not fetched
-	// (run extract_error, error code extractor_off, no failure counted)
-	// and the quick import answers 503.
+	// closed (BE-216): a fetched page that states no event field by field
+	// (BE-217) is not read (run extract_error, error code extractor_off, no
+	// failure counted) and the quick import answers 503.
 	Extractor Extractor
 	Audit     AuditLogger
 	Clock     clock.Clock
@@ -340,6 +340,7 @@ type counters struct {
 	clubsCreated, clubsMatched, removalReq atomic.Int64
 	clubsRejected, clubFieldsDropped       atomic.Int64
 	rejectedEntryAlarms                    atomic.Int64
+	structured                             atomic.Int64 // events read from fields (no extractor)
 	quickImports                           [len(allQuickOutcomes)]atomic.Int64
 	quickInputTokens, quickOutputTokens    atomic.Int64
 }
@@ -405,6 +406,7 @@ func (m Module) Counters() []Counter {
 		Counter{"items", "removal_request", c.removalReq.Load()},
 		Counter{"items", "club_rejected", c.clubsRejected.Load()},
 		Counter{"items", "club_field_dropped", c.clubFieldsDropped.Load()},
+		Counter{"items", "event_structured", c.structured.Load()},
 		Counter{"alarms", "zero_yield", c.zeroYieldAlarms.Load()}, Counter{"alarms", "paused_failures", c.pausedByFailures.Load()},
 		Counter{"alarms", "rejected_entries", c.rejectedEntryAlarms.Load()},
 	)

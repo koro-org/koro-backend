@@ -30,8 +30,14 @@ type Parsed struct {
 	Clubs []ClubCandidate
 	// Docs are the texts for the extractor (not yet masked).
 	Docs []Document
-	// Links are the pages a sitemap names (child sources, fetched once).
+	// Links are the pages a sitemap names (child sources, fetched once)
+	// and the feed a club's page names (a recurring child source).
 	Links []Link
+	// Events are the events a structured source states field by field
+	// (events_structured.go): stored without the extractor, each one's Doc
+	// the index in Docs of its evidence document. A page with Events never
+	// goes to the extractor.
+	Events []Candidate
 }
 
 // ClubCandidate is one entry of an official club list: the org's facts
@@ -46,10 +52,13 @@ type ClubCandidate struct {
 	Social         map[string]string // network → profile URL (never fetched)
 }
 
-// Link is a page a sitemap names.
+// Link is a page a sitemap names, or a feed a page names.
 type Link struct {
 	URL     string
 	LastMod *time.Time
+	// Adapter reads the linked page: "" (htmlpage) is a one-off page,
+	// another adapter (rss) a recurring source of its own.
+	Adapter AdapterName
 }
 
 // errParse marks a body the adapter cannot read.

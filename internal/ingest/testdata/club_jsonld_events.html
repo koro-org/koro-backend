@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- A club events page with schema.org Event JSON-LD, in the form WordPress' "The Events Calendar" plugin and
+     Yoast's @graph write it (BE-217; no pilot source carries JSON-LD yet, so this page is built from those
+     plugins' published output, not copied from a site). The host is example.org; the performer (a person) is
+     never read; the cancelled event is skipped. -->
+<html lang="tr">
+<head>
+<meta charset="utf-8"><title>Etkinlikler – Fotoğrafçılık Topluluğu</title>
+<script type="application/ld+json">
+[{"@context":"http://schema.org","@type":"Event","name":"Fotoğraf Yürüyüşü: Ulus","description":"&lt;p&gt;Ulus sokaklarında fotoğraf yürüyüşü.&lt;/p&gt;","url":"https://foto.example.org/etkinlik/fotograf-yurüyusu-ulus/","eventAttendanceMode":"https://schema.org/OfflineEventAttendanceMode","eventStatus":"https://schema.org/EventScheduled","startDate":"2026-12-12T10:00:00+03:00","endDate":"2026-12-12T14:00:00+03:00","location":{"@type":"Place","name":"Ulus Meydanı","address":{"@type":"PostalAddress","streetAddress":"Ulus","addressLocality":"Ankara"}},"organizer":{"@type":"Person","name":"Fotoğrafçılık Topluluğu","url":"https://foto.example.org/"},"performer":"Organization"},
+ {"@context":"http://schema.org","@type":"EducationEvent","name":"Karanlık Oda Atölyesi","url":"https://elsewhere.example.org/karanlik-oda/","startDate":"2026-12-19","endDate":"2026-12-20","location":"Kulüp Odası B-12","eventStatus":"https://schema.org/EventScheduled"},
+ {"@context":"http://schema.org","@type":"Event","name":"İptal Edilen Sergi","startDate":"2026-12-05T18:00:00+03:00","eventStatus":"https://schema.org/EventCancelled"}]
+</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://foto.example.org/etkinlikler/","name":"Etkinlikler"},{"@type":"Organization","name":"Fotoğrafçılık Topluluğu"},{"@type":["Event","ExhibitionEvent"],"name":"Yıl Sonu Sergisi","startDate":"2027-01-08T17:00:00Z","location":{"@type":"Place","name":"Kültür Kongre Merkezi"},"performer":{"@type":"Person","name":"Deneme Kişi"}}]}</script>
+<script type="application/ld+json">{ broken json </script>
+</head>
+<body>
+<main>
+<h1>Etkinlikler</h1>
+<article><h2>Fotoğraf Yürüyüşü: Ulus</h2><p>12 Aralık Cumartesi 10:00 – 14:00, Ulus Meydanı</p></article>
+<article><h2>Karanlık Oda Atölyesi</h2><p>19–20 Aralık, Kulüp Odası B-12</p></article>
+</main>
+</body></html>

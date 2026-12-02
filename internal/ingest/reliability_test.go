@@ -1,7 +1,6 @@
 package ingest_test
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -15,8 +14,16 @@ import (
 // ingest-saha-testi-2026-11-20 B-03, B-07) and the publication threshold
 // of Q-82.
 
+// plainList is a JSON list of no known shape (BE-217: İTÜ's list is read
+// field by field, without any extractor): its items go to the extractor.
+const (
+	plainList     = "https://liste.example.org/etkinlikler.json"
+	plainListBody = `{"Liste":[{"baslik":"Kış Konseri","aciklama":"15.12.2026 19:30 Kültür Merkezi Büyük Salon"},` +
+		`{"baslik":"Bahar Şenliği","aciklama":"12.05.2027 tüm gün kampüste"}]}`
+)
+
 // TestPipeline_FakeExtractorNeverPublishes (B-03): the development
-// extractor reads İTÜ's JSON list into garbage candidates (a field name as
+// extractor reads a JSON list into garbage candidates (a field name as
 // the title); the run counts them as withheld and stores none, so neither
 // the public list nor the admin list has one, and the page's conditional
 // GET state and hash are not kept (a real extractor reads it again).
@@ -25,9 +32,9 @@ func TestPipeline_FakeExtractorNeverPublishes(t *testing.T) {
 	e := newEnv(t, ingest.Config{}, func(d *ingest.Deps) { d.Extractor = ingest.FakeExtractor{} })
 	ctx := t.Context()
 	uni := e.university(t, "ITUF", "İstanbul Teknik Üniversitesi", "ituf.example.org")
-	src := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterJSONAPI, URL: ituEvents,
+	src := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterJSONAPI, URL: plainList,
 		UniversityID: uni.ID})
-	e.fixture(t, ituEvents, "itu_events.json", "application/json")
+	e.fetch.Set(plainList, ingest.Page{ContentType: "application/json", Body: []byte(plainListBody)})
 	e.run(t)
 	runs := e.runs(t, src.ID)
 	if len(runs) != 1 || runs[0].Outcome != ingest.OutcomeOK || runs[0].Found == 0 || runs[0].Created != 0 || runs[0].Updated != 0 {
@@ -48,11 +55,12 @@ func TestPipeline_FakeExtractorNeverPublishes(t *testing.T) {
 	}
 }
 
-// TestPipeline_NoLanguageModelFailsClosed (B-03): without a language model
-// (claude without a key) an events page is not fetched at all: its run is
-// extract_error/extractor_off, no failure is counted and the source never
-// pauses; a club list and a sitemap still run; the quick import answers 503
-// before any limit is spent. Nothing is published.
+// TestPipeline_NoLanguageModelFailsClosed (B-03, BE-217): without a
+// language model (claude without a key) a page that states no event field
+// by field is fetched but not read: its run is extract_error/extractor_off,
+// no failure is counted and the source never pauses; a structured page
+// (ODTÜ KİM) is still read and published; a club list and a sitemap still
+// run; the quick import answers 503 before any limit is spent.
 func TestPipeline_NoLanguageModelFailsClosed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, ingest.Config{FailLimit: 2}, func(d *ingest.Deps) { d.Extractor = nil })
@@ -60,7 +68,10 @@ func TestPipeline_NoLanguageModelFailsClosed(t *testing.T) {
 	uni := e.university(t, "ODTUN", "Orta Doğu Teknik Üniversitesi", "odtun.example.org")
 	page := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: metuEvents,
 		UniversityID: uni.ID})
-	e.fixture(t, metuEvents, "metu_events.html", "text/html")
+	e.fixture(t, metuEvents, "metu_announce.html", "text/html")
+	kim := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage,
+		URL: "https://kim2.example.org/tr/etkinlikler", UniversityID: uni.ID})
+	e.fixture(t, kim.URL, "metu_events.html", "text/html")
 	list := e.source(t, ingest.SourceInput{Kind: ingest.KindClubList, Adapter: ingest.AdapterClubListBOUN, URL: bounList,
 		UniversityID: uni.ID})
 	e.fixture(t, bounList, "boun_clubs.html", "text/html")
@@ -68,19 +79,19 @@ func TestPipeline_NoLanguageModelFailsClosed(t *testing.T) {
 		e.clk.Advance(7 * time.Hour)
 		e.run(t)
 	}
-	if slices.Contains(e.fetch.Fetched(), metuEvents) {
-		t.Fatal("an events page was fetched without a language model")
-	}
 	s, _ := e.svc.AdminGetSource(ctx, admin(t), page.ID)
 	if !s.Source.Enabled || s.Source.FailCount != 0 || len(s.Runs) != 3 || s.Runs[0].Outcome != ingest.OutcomeExtractError ||
-		s.Runs[0].ErrorCode == nil || *s.Runs[0].ErrorCode != "extractor_off" {
+		s.Runs[0].ErrorCode == nil || *s.Runs[0].ErrorCode != "extractor_off" || s.Source.ContentHash != nil {
 		t.Fatalf("events source without a model = %+v runs %+v", s.Source, s.Runs)
+	}
+	if r := e.runs(t, kim.ID); len(r) == 0 || r[len(r)-1].Outcome != ingest.OutcomeOK || r[len(r)-1].Created != 5 {
+		t.Fatalf("structured source without a model = %+v", r)
 	}
 	if l := e.runs(t, list.ID); len(l) == 0 || l[0].Outcome != ingest.OutcomeOK || l[0].Created == 0 {
 		t.Fatalf("club list without a model = %+v", l)
 	}
-	if p, _ := e.svc.AdminListImportedEvents(ctx, admin(t), ingest.AdminEventQuery{}); len(p.Items) != 0 {
-		t.Fatalf("events stored without a model = %d", len(p.Items))
+	if p, _ := e.svc.AdminListImportedEvents(ctx, admin(t), ingest.AdminEventQuery{}); len(p.Items) != 5 {
+		t.Fatalf("events stored without a model = %d, want the structured page's 5", len(p.Items))
 	}
 	club, ca := quickClub(t, e, "QIN", "Robotik Kulübü")
 	_, err := e.svc.QuickImport(ctx, ca, club, ingest.QuickImportInput{Text: quickPost})
@@ -115,7 +126,7 @@ func TestPipeline_UnsureEventsWaitForReview(t *testing.T) {
 	}
 	src := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: metuEvents,
 		UniversityID: uni.ID})
-	e.fixture(t, metuEvents, "metu_events.html", "text/html")
+	e.fixture(t, metuEvents, "metu_announce.html", "text/html")
 	e.run(t)
 	if r := e.runs(t, src.ID); len(r) != 1 || r[0].Created != 2 || r[0].Rejected != 2 {
 		t.Fatalf("run = %+v", r)

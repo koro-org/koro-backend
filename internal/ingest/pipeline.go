@@ -381,16 +381,16 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 
 // yieldWatch keeps the yield of a successful run and raises the "getiri
 // sıfırlandı" alarm when a source that yielded comes back empty
-// ZeroYieldAlarm times in a row (the site's structure changed).
+// ZeroYieldAlarm times in a row (the site's structure changed). A source
+// that never yielded does not raise it (B-14, yieldedBefore).
 func (s *service) yieldWatch(ctx context.Context, cur *Source, yield int) {
-	prev := cur.LastYield
 	cur.LastYield = &yield
 	if yield > 0 {
 		cur.ZeroYieldRuns = 0
 		return
 	}
 	cur.ZeroYieldRuns++
-	if cur.ZeroYieldRuns == s.d.Config.ZeroYieldAlarm && (prev == nil || *prev == 0) {
+	if cur.ZeroYieldRuns == s.d.Config.ZeroYieldAlarm && s.yieldedBefore(ctx, *cur) {
 		s.m.zeroYieldAlarms.Add(1)
 		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest source yields nothing anymore", slog.Bool("alarm", true),
 			slog.String("source_id", cur.ID.String()), slog.String("host", cur.Host),
@@ -743,6 +743,11 @@ func (s *service) importClub(ctx context.Context, src Source, c ClubCandidate) (
 				SocialLinks: social, Job: fetchJob,
 			}); err != nil {
 				return err
+			}
+			if created {
+				if review, err = s.similarClubReview(ctx, src, orgID, key, review); err != nil {
+					return err
+				}
 			}
 		default:
 			return err

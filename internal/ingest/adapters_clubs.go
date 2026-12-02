@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
+	"koro/internal/directory"
 	"koro/internal/platform/textx"
 )
 
@@ -30,21 +32,60 @@ func clubParse(p Page, read func(root *html.Node, base *url.URL) []ClubCandidate
 	}
 	clubs := read(root, pageURL(p))
 	out := make([]ClubCandidate, 0, len(clubs))
-	seen := map[string]int{}
 	for _, c := range clubs {
 		c.Name = strings.Join(strings.Fields(c.Name), " ")
+		c.Name, c.Abbr = dropStatusAbbr(c.Name, c.Abbr)
 		if len([]rune(c.Name)) < 2 {
 			continue
 		}
-		key := strings.ToLower(c.Name)
-		if i, ok := seen[key]; ok { // a name listed twice: keep what each copy adds
+		if i := sameClubIndex(out, c); i >= 0 { // a club listed twice: keep what each copy adds
 			out[i] = mergeClub(out[i], c)
 			continue
 		}
-		seen[key] = len(out)
 		out = append(out, c)
 	}
 	return Parsed{Clubs: out}, nil
+}
+
+// sameClubIndex returns the entry of out that is the same club as c, or
+// -1 (B-11: one page spells a club two ways): the same name key
+// (directory.ClubNameKey), the same abbreviation, or a key one or two
+// typos away (similarClubKeys).
+func sameClubIndex(out []ClubCandidate, c ClubCandidate) int {
+	key, abbr := directory.ClubNameKey(c.Name), abbrKey(c.Abbr)
+	for i, o := range out {
+		ok := directory.ClubNameKey(o.Name)
+		if ok == key || abbr != "" && abbr == abbrKey(o.Abbr) || similarClubKeys(ok, key) {
+			return i
+		}
+	}
+	return -1
+}
+
+// abbrKey folds an abbreviation for comparison ("" for none or one
+// letter).
+func abbrKey(abbr string) string {
+	k := textx.Slug(abbr, 0)
+	if len(k) < 2 {
+		return ""
+	}
+	return k
+}
+
+// statusWords are what a list writes where an abbreviation goes but that
+// is the club's status (B-13: Boğaziçi's "ADAY" is a candidate club).
+var statusWords = map[string]bool{"aday": true, "candidate": true}
+
+// dropStatusAbbr drops a status written as an abbreviation, apart or in
+// parentheses at the end of the name ("Bilim Kulübü (ADAY)").
+func dropStatusAbbr(name, abbr string) (string, string) {
+	if statusWords[textx.Slug(abbr, 0)] {
+		abbr = ""
+	}
+	if n, a := splitAbbr(name); a != "" && statusWords[textx.Slug(a, 0)] {
+		name = n
+	}
+	return name, abbr
 }
 
 func mergeClub(a, b ClubCandidate) ClubCandidate {
@@ -192,9 +233,15 @@ func (metuClubList) Parse(_ context.Context, _ Source, p Page) (Parsed, error) {
 	return clubParse(p, func(root *html.Node, base *url.URL) []ClubCandidate {
 		var out []ClubCandidate
 		cur := -1
-		for _, para := range findAll(mainNode(root), byAtom(atom.P)) {
+		paras := findAll(mainNode(root), byAtom(atom.P))
+		body := metuBodyNames(paras)
+		for i, para := range paras {
 			text := inlineText(para)
-			if isUpperName(text) && strings.Contains(text, "TOPLULU") {
+			if metuName(text) {
+				cur = -1
+				if !body[i] {
+					continue // the index at the top spells names its own way (B-11)
+				}
 				name, abbr := splitAbbr(text)
 				out = append(out, ClubCandidate{Name: titleCaseTR(name), Abbr: abbr})
 				cur = len(out) - 1
@@ -213,6 +260,32 @@ func (metuClubList) Parse(_ context.Context, _ Source, p Page) (Parsed, error) {
 		}
 		return out
 	})
+}
+
+// metuName reports whether a paragraph of the ODTÜ page is a club's name.
+func metuName(text string) bool { return isUpperName(text) && strings.Contains(text, "TOPLULU") }
+
+// metuBodyNames marks the name paragraphs of the page's body: a name
+// followed by a paragraph that is not a name (its aims, advisor, room or
+// web link). The index at the top is names in a row; when the page has no
+// body entry at all, every name counts.
+func metuBodyNames(paras []*html.Node) map[int]bool {
+	names := map[int]bool{}
+	for i, p := range paras {
+		if metuName(inlineText(p)) {
+			names[i] = true
+		}
+	}
+	body := map[int]bool{}
+	for i := range names {
+		if i+1 < len(paras) && !names[i+1] && strings.TrimSpace(inlineText(paras[i+1])) != "" {
+			body[i] = true
+		}
+	}
+	if len(body) == 0 {
+		return names
+	}
+	return body
 }
 
 // ituClubList: kulupler.itu.edu.tr answered 403 on 2026-11-11 (research §2):
@@ -321,30 +394,95 @@ func splitAbbr(s string) (string, string) {
 
 // keepUpper are the words a Turkish title case leaves in capitals.
 var keepUpper = map[string]bool{"IEEE": true, "ACM": true, "AIESEC": true, "IAESTE": true, "TEDX": true, "AR-GE": true,
-	"ODTÜ": true, "İTÜ": true, "YTÜ": true, "BÜ": true, "SU": true, "AEGEE": true, "ESN": true, "BEST": true, "UNICEF": true}
+	"ODTÜ": true, "İTÜ": true, "YTÜ": true, "BÜ": true, "SU": true, "AEGEE": true, "ESN": true, "BEST": true, "UNICEF": true,
+	"METU": true, "ITU": true, "YTU": true, "BOUN": true, "SIAM": true, "EESTEC": true, "IFMSA": true, "IAAS": true,
+	"AIAA": true, "ASME": true, "MUN": true, "UNESCO": true, "NATO": true, "AI": true, "IT": true, "UAV": true}
 
-// lowerWords are the Turkish conjunctions written in lower case.
-var lowerWords = map[string]bool{"ve": true, "ile": true, "ya": true, "da": true, "de": true, "için": true}
+// lowerWords are the conjunctions written in lower case.
+var lowerWords = map[string]bool{"ve": true, "ile": true, "ya": true, "da": true, "de": true, "için": true,
+	"and": true, "of": true, "the": true, "for": true}
+
+// englishClubWords mark a name in English (with no Turkish letter, it is
+// lowered the Latin way: "IEEE COMPUTER SOCIETY").
+var englishClubWords = map[string]bool{"CLUB": true, "SOCIETY": true, "COMMUNITY": true, "CHAPTER": true, "TEAM": true,
+	"STUDENT": true, "STUDENTS": true}
 
 // titleCaseTR turns an upper-case name into title case with the Turkish
-// rules ("BİLİM VE TEKNİK TOPLULUĞU" → "Bilim ve Teknik Topluluğu").
+// rules ("BİLİM VE TEKNİK TOPLULUĞU" → "Bilim ve Teknik Topluluğu"). B-12:
+// an acronym stays in capitals (a known one, or a word without a vowel:
+// "LC", "ÇDT"), and a word written the Latin way is lowered the Latin way
+// ("BLOCKCHAIN" → "Blockchain", not "Blockchaın"): a word with a sign
+// Turkish words do not have, or every word of an English name without a
+// Turkish letter.
 func titleCaseTR(s string) string {
 	if !isUpperName(s) {
 		return s
 	}
 	words := strings.Fields(s)
+	latinName := !strings.ContainsAny(s, "ÇĞİÖŞÜ") && slices.ContainsFunc(words, func(w string) bool {
+		return latinWord(w) || englishClubWords[w]
+	})
 	for i, w := range words {
-		if keepUpper[w] || strings.HasPrefix(w, "(") {
+		if keepUpper[w] || strings.HasPrefix(w, "(") || strings.HasPrefix(w, "TEDX") || acronym(w) {
 			continue
 		}
 		lw := textx.LowerTR(w)
+		if latinName || latinWord(w) {
+			lw = strings.ToLower(w)
+		}
 		if i > 0 && lowerWords[lw] {
 			words[i] = lw
 			continue
 		}
 		r := []rune(lw)
 		first := textx.UpperTR(string(r[0]))
+		if latinName || latinWord(w) {
+			first = strings.ToUpper(string(r[0]))
+		}
 		words[i] = first + string(r[1:])
 	}
 	return strings.Join(words, " ")
+}
+
+// acronym reports whether an upper-case word is an abbreviation: two or
+// more letters, none of them a vowel ("LC", "ÇDT", "BDT").
+func acronym(w string) bool {
+	letters := 0
+	for _, r := range w {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		if strings.ContainsRune("AEIİOÖUÜ", r) {
+			return false
+		}
+		letters++
+	}
+	return letters >= 2
+}
+
+// latinMarks are spellings a Turkish word does not have (letters, letter
+// pairs, an I next to another vowel, endings): such a word in capitals is
+// lowered the Latin way. Only a word with a dotless "I" differs.
+var (
+	latinMarks   = []string{"Q", "W", "X", "CK", "CH", "TH", "PH", "SH", "AI", "IA", "EI", "IE", "OI", "IO", "UI", "IU"}
+	latinEndings = []string{"TION", "ING", "ICS", "ITY"}
+)
+
+// latinWord reports whether an upper-case word without a Turkish letter
+// is spelled the Latin way.
+func latinWord(w string) bool {
+	if !strings.Contains(w, "I") || strings.ContainsAny(w, "ÇĞİÖŞÜ") {
+		return false
+	}
+	for _, m := range latinMarks {
+		if strings.Contains(w, m) {
+			return true
+		}
+	}
+	for _, e := range latinEndings {
+		if strings.HasSuffix(w, e) {
+			return true
+		}
+	}
+	return false
 }

@@ -173,6 +173,9 @@ func validateDraft(c DraftCandidate, maskedText string, hasImages bool, today ti
 // year is not written), its time in Europe/Istanbul, within [yesterday,
 // +365 days]. A date read from the pasted text must appear in the quote
 // (the model does not invent it); a poster's date is the club's to check.
+// A yearless date whose quoted weekday is not the date's has no start
+// (BE-218, the year rule's weekday check; the pasted text is the club's
+// current post, so its old years do not make it stale).
 func draftStart(c DraftCandidate, ev string, verified bool, today time.Time, loc *time.Location) (time.Time, bool, bool) {
 	start, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(c.StartDate), loc)
 	if err != nil {
@@ -180,7 +183,10 @@ func draftStart(c DraftCandidate, ev string, verified bool, today time.Time, loc
 	}
 	todayLocal := time.Date(today.In(loc).Year(), today.In(loc).Month(), today.In(loc).Day(), 0, 0, 0, 0, loc)
 	if !c.YearStated {
-		start = nearestFuture(start, todayLocal)
+		var verdict yearVerdict
+		if start, verdict = resolveYearless(start.Month(), start.Day(), ev, "", todayLocal); verdict == yearWeekday {
+			return time.Time{}, false, false
+		}
 	}
 	if verified && !dayInEvidence(start.Day(), ev) {
 		return time.Time{}, false, false

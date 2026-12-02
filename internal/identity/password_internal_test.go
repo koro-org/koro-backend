@@ -61,6 +61,14 @@ func TestCheckPassword_Policy(t *testing.T) {
 		{"word of the local part", "toprakci77", 6, ctx, ErrPasswordPersonal, "must not contain your e-mail address or name"},
 		{"the address", "zerrin.toprakci@example.com", 6, ctx, ErrPasswordPersonal, "must not contain your e-mail address or name"},
 		{"short name as the root", "Naz2024!", 6, short, ErrPasswordPersonal, "must not contain your e-mail address or name"},
+		// The local part's generic and short words are not the person's.
+		{"generic local word", "demo-parola-2026-koro", 8, passwordContext{Email: "demo.kvkk@example.test"}, nil, ""},
+		{"generic role address", "Admin-Mavi-Kayik", 8, passwordContext{Email: "admin@example.org"}, nil, ""},
+		{"short local word", "Ali-Mavi-Kayik", 8, passwordContext{Email: "ali.k@example.org"}, nil, ""},
+		{"meaningful word beside a generic one", "kvkk-Mavi-Kayik", 8, passwordContext{Email: "demo.kvkk@example.test"},
+			ErrPasswordPersonal, "must not contain your e-mail address or name"},
+		{"word split at a digit", "Mavi-Ozturk-x", 8, passwordContext{Email: "ozturk1990@example.org"},
+			ErrPasswordPersonal, "must not contain your e-mail address or name"},
 	}
 	for _, c := range cases {
 		err := checkPassword(c.pw, c.minLen, c.pc, "body.new_password")

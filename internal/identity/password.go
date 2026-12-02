@@ -244,30 +244,42 @@ func passwordRoot(lower string) string {
 	return strings.TrimLeftFunc(root, unicode.IsDigit)
 }
 
+// genericLocalWords are e-mail local-part words that name a role, a
+// service or a test account rather than the person ("demo.kvkk", "info",
+// "admin.koro"): a password may contain them. Folded forms.
+var genericLocalWords = map[string]bool{
+	"admin": true, "administrator": true, "root": true, "test": true, "tester": true, "user": true, "demo": true,
+	"info": true, "mail": true, "email": true, "contact": true, "iletisim": true, "hello": true, "merhaba": true,
+	"support": true, "destek": true, "help": true, "yardim": true, "noreply": true, "office": true, "team": true,
+	"ekip": true, "club": true, "kulup": true, "student": true, "ogrenci": true,
+}
+
 // contextParts returns the folded parts of the account a password must
-// not be built from: the e-mail address, its local part and the words of
-// the local part ("ayse.kaya" → "ayse", "kaya"), the names and their words;
-// each at least minShortPart characters.
+// not be built from: the e-mail address; the local part and its words
+// (split at ".", "-", "_", "+" and digits: "ayse.kaya" → "ayse", "kaya")
+// when they are at least minContextPart letters and not generic
+// (genericLocalWords: "demo.kvkk" gives "kvkk" only); the names and their
+// words, each at least minShortPart characters.
 func contextParts(ctx passwordContext) []string {
 	var out []string
-	add := func(s string) {
+	add := func(s string, least int) {
 		s = fold(norm.NFKC.String(strings.TrimSpace(s)))
-		if utf8.RuneCountInString(s) >= minShortPart && !slices.Contains(out, s) {
+		if utf8.RuneCountInString(s) >= least && !genericLocalWords[s] && !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}
-	words := func(s string) {
-		add(s)
+	words := func(s string, least int) {
+		add(s, least)
 		for _, w := range strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) }) {
-			add(w)
+			add(w, least)
 		}
 	}
 	email := textx.NormalizeEmail(ctx.Email)
 	if local, _, ok := strings.Cut(email, "@"); ok {
-		words(local)
+		words(local, minContextPart)
 	}
-	add(email)
-	words(ctx.FirstName)
-	words(ctx.LastName)
+	add(email, minShortPart)
+	words(ctx.FirstName, minShortPart)
+	words(ctx.LastName, minShortPart)
 	return out
 }

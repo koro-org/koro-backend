@@ -17,7 +17,7 @@ Bu repo Koro'nun Go backend'idir (tek modül `koro`, tek binary `cmd/koro`). Tic
   · `make tidy-check` · `make sec` · `make check` (PR öncesi tamamı) · `make test-integration` (Docker).
 - Araçlar (golangci-lint, govulncheck) **Go 1.27 ile derlenmiş** olarak repo içi `bin/` klasörüne kurulur (`make tools`;
   `bin/` gitignore'da). Global kurulum yapma.
-- `go.mod`: `go 1.27.4`; `GOTOOLCHAIN=auto` ile 1.27.4 kendiliğinden iner (OPS-002: govulncheck GO-2026-6599…6617; OPS-003: GO-2026-6809 crypto/x509; OPS-025: GO-2026-6859 net/http). Makefile `GO_TOOLCHAIN` (yalnız araç derlemesi) da go1.27.4 (OPS-001, OPS-003, OPS-025).
+- `go.mod`: `go 1.27.5`; `GOTOOLCHAIN=auto` ile 1.27.5 kendiliğinden iner (OPS-002: govulncheck GO-2026-6599…6617; OPS-003: GO-2026-6809 crypto/x509; OPS-025: GO-2026-6859 net/http; OPS-034: GO-2026-7052 net/http2). Makefile `GO_TOOLCHAIN` (yalnız araç derlemesi) da go1.27.5 (OPS-001, OPS-003, OPS-025, OPS-034).
 
 ## Demo verisi (BE-033; yalnız dev/staging)
 - `make seed-demo` hedefi yok (Makefile dondurulmuş, R9). `make dev` (bağımlılıklar + migration + api + worker) açıkken başka

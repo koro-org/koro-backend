@@ -144,7 +144,7 @@ func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, kind,
 			return ErrPhoneNotVerified // removed meanwhile
 		}
 		if !on {
-			if err := s.phones().CloseOpenSMSCodes(ctx, a.UserID, SMSPasswordReset, now); err != nil {
+			if err := s.closeResetProofs(ctx, a.UserID, now); err != nil {
 				return err
 			}
 		}
@@ -159,9 +159,19 @@ func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, kind,
 	return nil
 }
 
+// closeResetProofs closes the open reset code and the open reset grant
+// (BE-240) of userID in the transaction carried by ctx: the reset by SMS
+// ended.
+func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
+	if err := s.phones().CloseOpenSMSCodes(ctx, userID, SMSPasswordReset, at); err != nil {
+		return err
+	}
+	return s.closeResetGrants(ctx, userID, at)
+}
+
 // closeSMSReset closes the choice of p, when it is on, in the transaction
-// carried by ctx: the open reset code closes, the holder is told by e-mail,
-// the record names the cause. by is who caused it.
+// carried by ctx: the open reset code and grant close, the holder is told by
+// e-mail, the record names the cause. by is who caused it.
 func (s *service) closeSMSReset(ctx context.Context, p Phone, by authz.Actor, cause string) error {
 	if p.SMSResetEnabledAt == nil {
 		return nil
@@ -169,7 +179,7 @@ func (s *service) closeSMSReset(ctx context.Context, p Phone, by authz.Actor, ca
 	if _, err := s.phones().SetSMSReset(ctx, p.UserID, nil); err != nil {
 		return err
 	}
-	if err := s.phones().CloseOpenSMSCodes(ctx, p.UserID, SMSPasswordReset, s.now()); err != nil {
+	if err := s.closeResetProofs(ctx, p.UserID, s.now()); err != nil {
 		return err
 	}
 	hint := MaskPhone(p.Number)

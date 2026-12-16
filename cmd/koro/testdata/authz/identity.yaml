@@ -638,3 +638,31 @@ operations:
         body: bodies/identity/reset_confirm_sms_wrong.json
         note: identity.invalid_sms_code (an unknown address answers alike)
         expect: { "@all": 422 }
+
+  verifyPasswordResetSmsCode:
+    method: POST
+    path: /api/v1/auth/password-resets/sms/verify
+    action: identity.password.reset
+    public: true
+    body: bodies/identity/reset_verify_sms.json
+    note: the SMS code of user_phone_reset is the credential (P); it is spent for a reset grant (BE-240)
+    expect: { "@all": 200 }
+    variants:
+      - name: wrong_code
+        body: bodies/identity/reset_verify_sms_wrong.json
+        note: identity.invalid_sms_code (an unknown address answers alike); the tries of confirmPasswordResetSms
+        expect: { "@all": 422 }
+
+  completePasswordResetSms:
+    method: POST
+    path: /api/v1/auth/password-resets/sms/complete
+    action: identity.password.reset
+    public: true
+    body: bodies/identity/reset_complete_sms.json
+    note: the reset grant of user_phone_reset is the credential (P); every session of the account closes (BE-240)
+    expect: { "@all": 204 }
+    variants:
+      - name: unknown_token
+        body: bodies/identity/reset_complete_sms_unknown.json
+        note: identity.invalid_token (used and expired grants answer alike)
+        expect: { "@all": 422 }

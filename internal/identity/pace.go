@@ -7,8 +7,8 @@ import (
 
 // AnswerFloor is the least time an answer of the operations that look an
 // account up by an address takes, counted from that lookup:
-// requestPasswordReset (both channels) and confirmPasswordResetSms
-// (BE-195), resendEmailVerification, registerAccount and
+// requestPasswordReset (both channels), confirmPasswordResetSms
+// (BE-195) and verifyPasswordResetSmsCode (BE-240), resendEmailVerification, registerAccount and
 // startEduVerification (BE-200). The answer of these operations is the
 // same whatever the state of the account the address names; the floor
 // makes their duration independent of that state too. It covers the work

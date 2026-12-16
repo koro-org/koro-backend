@@ -16012,6 +16012,23 @@ components:
       required:
         - sensitive_reason
       type: object
+    ResetCompleteSMSInputBody:
+      additionalProperties: false
+      properties:
+        new_password:
+          description: The server requires its configured minimum length (8 unless the deployment sets 6–64; 422 identity.weak_password names it). Common, breached and predictable passwords (422 identity.password_too_common) and passwords containing the e-mail address or name (422 identity.password_contains_personal_info) are refused.
+          maxLength: 128
+          minLength: 6
+          type: string
+        reset_token:
+          description: The token of verifyPasswordResetSmsCode
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - reset_token
+        - new_password
+      type: object
     ResetConfirmInputBody:
       additionalProperties: false
       properties:
@@ -16049,6 +16066,20 @@ components:
         - code
         - new_password
       type: object
+    ResetGrantDTO:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: When reset_token stops working (10 minutes)
+          format: date-time
+          type: string
+        reset_token:
+          description: Sets the new password once with completePasswordResetSms; keep it in memory only
+          type: string
+      required:
+        - reset_token
+        - expires_at
+      type: object
     ResetMFAInputBody:
       additionalProperties: false
       properties:
@@ -16078,6 +16109,21 @@ components:
           type: string
       required:
         - email
+      type: object
+    ResetVerifySMSInputBody:
+      additionalProperties: false
+      properties:
+        code:
+          description: The 6-digit code of the SMS
+          maxLength: 16
+          minLength: 1
+          type: string
+        email:
+          maxLength: 254
+          type: string
+      required:
+        - email
+        - code
       type: object
     ResolveBody:
       additionalProperties: false
@@ -29679,7 +29725,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/password-resets:
     post:
-      description: "Always 202 (no account enumeration). channel email (default): a link valid for 30 minutes. channel sms (BE-172, BE-186): a 6-digit code by SMS (10 minutes; confirmPasswordResetSms) when the account's holder turned this on at least seven days ago (enableSmsPasswordReset; off by default), the account has a verified number, its SMS second step is off, it holds no org or platform role and the SMS limits, the platform's SMS budget and the account's daily ceiling allow it; otherwise the e-mail link, with the same answer. Past the address check and the rate limits, every answer takes at least 0.5 s (BE-195)."
+      description: "Always 202 (no account enumeration). channel email (default): a link valid for 30 minutes. channel sms (BE-172, BE-186): a 6-digit code by SMS (10 minutes; verifyPasswordResetSmsCode, then completePasswordResetSms, BE-240) when the account's holder turned this on at least seven days ago (enableSmsPasswordReset; off by default), the account has a verified number, its SMS second step is off, it holds no org or platform role and the SMS limits, the platform's SMS budget and the account's daily ceiling allow it; otherwise the e-mail link, with the same answer. Past the address check and the rate limits, every answer takes at least 0.5 s (BE-195)."
       operationId: requestPasswordReset
       requestBody:
         content:
@@ -29737,9 +29783,38 @@ paths:
       x-koro-idempotency: optional
       x-koro-rate-limit: auth_password_reset
       x-koro-surface: public
+  /api/v1/auth/password-resets/sms/complete:
+    post:
+      description: "The second step of the password reset by SMS (BE-240): reset_token of verifyPasswordResetSmsCode and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it expires. Every session of the account is closed."
+      operationId: completePasswordResetSms
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetCompleteSMSInputBody"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Set a new password with a verified SMS code
+      tags:
+        - identity
+      x-koro-action: identity.password.reset
+      x-koro-idempotency: optional
+      x-koro-rate-limit: token_confirm
+      x-koro-surface: public
   /api/v1/auth/password-resets/sms/confirm:
     post:
-      description: The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. Every session of the account is closed. Past the address check, every answer takes at least 0.5 s (BE-195).
+      deprecated: true
+      description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. Every session of the account is closed. Past the address check, every answer takes at least 0.5 s (BE-195)."
       operationId: confirmPasswordResetSms
       requestBody:
         content:
@@ -29758,7 +29833,39 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: Error
-      summary: Set a new password with an SMS code
+      summary: "Set a new password with an SMS code (deprecated: verifyPasswordResetSmsCode, completePasswordResetSms)"
+      tags:
+        - identity
+      x-koro-action: identity.password.reset
+      x-koro-idempotency: optional
+      x-koro-rate-limit: auth_password_reset
+      x-koro-surface: public
+  /api/v1/auth/password-resets/sms/verify:
+    post:
+      description: "The first step of the password reset by SMS (BE-240): the code of requestPasswordReset with channel sms. The right code is spent and the answer carries reset_token, which sets the new password once with completePasswordResetSms until expires_at (10 minutes); a newer token replaces it. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. A wrong code counts towards the code's five tries, the account's daily ceiling and the rate limit of the password resets, as with confirmPasswordResetSms. Past the address check, every answer takes at least 0.5 s (BE-195)."
+      operationId: verifyPasswordResetSmsCode
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetVerifySMSInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResetGrantDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Verify the SMS code of a password reset
       tags:
         - identity
       x-koro-action: identity.password.reset

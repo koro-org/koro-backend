@@ -31,14 +31,19 @@ const (
 	SMSLogin         SMSPurpose = "login"          // the second step of a sign-in
 	SMSPasswordReset SMSPurpose = "password_reset" // a password reset by SMS
 	SMSPhoneChange   SMSPurpose = "phone_change"   // the holder of the current number, for a change of the phone factor (BE-186)
+	// SMSResetGrant is not a code sent by SMS: the proof that a password_reset
+	// code was verified, the token of the second step of the reset (BE-240,
+	// 000198). Its CodeHash is the token's SHA-256.
+	SMSResetGrant SMSPurpose = "password_reset_grant"
 )
 
-// smsPurposes are all the purposes of a code.
-var smsPurposes = []SMSPurpose{SMSPhoneVerify, SMSLogin, SMSPasswordReset, SMSPhoneChange}
+// smsPurposes are all the purposes of a row.
+var smsPurposes = []SMSPurpose{SMSPhoneVerify, SMSLogin, SMSPasswordReset, SMSPhoneChange, SMSResetGrant}
 
 // SMSCode is one SMS code sent (sms_codes, 000177). The code itself is
 // derived from ID under KeyID and never stored; CodeHash is a keyed MAC of
-// it (SMSCodeMAC).
+// it (SMSCodeMAC). A reset grant (SMSResetGrant, BE-240) is a row of the
+// same table that no SMS carries: its CodeHash is the SHA-256 of its token.
 type SMSCode struct {
 	ID         uuid.UUID
 	UserID     uuid.UUID
@@ -70,8 +75,9 @@ func (c SMSCode) clone() SMSCode {
 
 // phoneStore is the user_phones and sms_codes rows (000177; BE-172): the
 // verified number of an account, its SMS second step, its choice of the
-// password reset by SMS (BE-186), and the one-time codes of phone
-// verification, SMS sign-in, SMS password reset and phone factor change.
+// password reset by SMS (BE-186), the one-time codes of phone
+// verification, SMS sign-in, SMS password reset and phone factor change, and
+// the grants of a verified reset code (BE-240).
 type phoneStore interface {
 	// Phone returns the verified number of userID; found=false when none.
 	Phone(ctx context.Context, userID uuid.UUID) (p Phone, found bool, err error)
@@ -95,13 +101,18 @@ type phoneStore interface {
 	DeletePhone(ctx context.Context, userID uuid.UUID) (int, error)
 
 	// InsertSMSCode writes a code row (created_at as given, like the
-	// e-mail tokens: the expiry CHECK compares the service's times).
+	// e-mail tokens: the expiry CHECK compares the service's times); a
+	// grant whose hash another grant has is refused.
 	InsertSMSCode(ctx context.Context, c SMSCode) error
 	// SMSCode returns a code row or ErrNotFound.
 	SMSCode(ctx context.Context, id uuid.UUID) (SMSCode, error)
 	// OpenSMSCode returns the newest unconsumed code of (userID, purpose);
 	// found=false when none.
 	OpenSMSCode(ctx context.Context, userID uuid.UUID, purpose SMSPurpose) (c SMSCode, found bool, err error)
+	// ResetGrantByHash returns the password reset grant (SMSResetGrant)
+	// whose token hashes to hash, consumed or not; found=false when none
+	// (sms_codes_reset_grant_hash_uq, 000199: a hash names one grant).
+	ResetGrantByHash(ctx context.Context, hash []byte) (c SMSCode, found bool, err error)
 	// CloseOpenSMSCodes consumes every open code of (userID, purpose) at at:
 	// a new code replaces the previous ones.
 	CloseOpenSMSCodes(ctx context.Context, userID uuid.UUID, purpose SMSPurpose, at time.Time) error

@@ -14,8 +14,8 @@ import (
 	"koro/internal/platform/problem"
 )
 
-// registerPhone adds the BE-172 and BE-186 operations: the caller's phone
-// number, the SMS second step of sign-in and the password reset by SMS.
+// registerPhone adds the BE-172, BE-186 and BE-240 operations: the caller's
+// phone number, the SMS second step of sign-in and the password reset by SMS.
 func registerPhone(api huma.API, h handler) {
 	const phoneCodeRule = "While the SMS second step is on and the proof is the password, phone_code must carry the code of " +
 		"sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used " +
@@ -111,17 +111,45 @@ func registerPhone(api huma.API, h handler) {
 	}, op.Meta{Action: string(authz.IdentitySessionCreate), Surface: op.SurfacePublic, RateLimit: op.RateAuthLogin,
 		Idempotency: op.IdempotencyOptional}, h.sendMFALoginSMS)
 
+	const smsCodeRefusals = "A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS " +
+		"(the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all " +
+		"answer 422 identity.invalid_sms_code."
+
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "confirmPasswordResetSms", Method: http.MethodPost, Path: "/auth/password-resets/sms/confirm",
-		DefaultStatus: http.StatusNoContent,
-		Summary:       "Set a new password with an SMS code",
-		Description: "The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown " +
-			"address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role " +
-			"arrived) and one above the daily ceiling of tries all answer 422 " +
-			"identity.invalid_sms_code. Every session of the account is closed. Past the address check, every answer " +
-			"takes at least 0.5 s (BE-195).",
+		DefaultStatus: http.StatusNoContent, Deprecated: true,
+		Summary: "Set a new password with an SMS code (deprecated: verifyPasswordResetSmsCode, completePasswordResetSms)",
+		Description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and " +
+			"code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays " +
+			"for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with " +
+			"channel sms. " + smsCodeRefusals + " Every session of the account is closed. Past the address check, every " +
+			"answer takes at least 0.5 s (BE-195).",
 	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateAuthPasswordReset,
 		Idempotency: op.IdempotencyOptional}, h.resetConfirmSMS)
+
+	op.Register(api, "identity", huma.Operation{
+		OperationID: "verifyPasswordResetSmsCode", Method: http.MethodPost, Path: "/auth/password-resets/sms/verify",
+		Summary: "Verify the SMS code of a password reset",
+		Description: "The first step of the password reset by SMS (BE-240): the code of requestPasswordReset with " +
+			"channel sms. The right code is spent and the answer carries reset_token, which sets the new password once " +
+			"with completePasswordResetSms until expires_at (10 minutes); a newer token replaces it. " + smsCodeRefusals +
+			" A wrong code counts towards the code's five tries, the account's daily ceiling and the rate limit of " +
+			"the password resets, as with confirmPasswordResetSms. Past the address check, every answer takes at least " +
+			"0.5 s (BE-195).",
+	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateAuthPasswordReset,
+		Idempotency: op.IdempotencyOptional}, h.resetVerifySMS)
+
+	op.Register(api, "identity", huma.Operation{
+		OperationID: "completePasswordResetSms", Method: http.MethodPost, Path: "/auth/password-resets/sms/complete",
+		DefaultStatus: http.StatusNoContent,
+		Summary:       "Set a new password with a verified SMS code",
+		Description: "The second step of the password reset by SMS (BE-240): reset_token of verifyPasswordResetSmsCode " +
+			"and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS " +
+			"(the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, " +
+			"are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it " +
+			"expires. Every session of the account is closed.",
+	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateTokenConfirm,
+		Idempotency: op.IdempotencyOptional}, h.resetCompleteSMS)
 }
 
 // SMSCodeSentDTO answers an operation that sent a code by SMS.
@@ -284,5 +312,45 @@ type resetConfirmSMSInput struct {
 func (h handler) resetConfirmSMS(ctx context.Context, in *resetConfirmSMSInput) (*struct{}, error) {
 	return nil, h.svc.ConfirmPasswordResetSMS(ctx, authz.ActorOrAnonymous(ctx), PasswordResetSMS{
 		Email: string(in.Body.Email), Code: in.Body.Code, NewPassword: string(in.Body.NewPassword),
+	})
+}
+
+type resetVerifySMSInput struct {
+	Body struct {
+		Email emailText `json:"email"`
+		Code  string    `json:"code" minLength:"1" maxLength:"16" doc:"The 6-digit code of the SMS"`
+	}
+}
+
+// ResetGrantDTO answers verifyPasswordResetSmsCode (BE-240).
+type ResetGrantDTO struct {
+	ResetToken string    `json:"reset_token" doc:"Sets the new password once with completePasswordResetSms; keep it in memory only"`
+	ExpiresAt  time.Time `json:"expires_at" doc:"When reset_token stops working (10 minutes)"`
+}
+
+type resetGrantOutput struct {
+	Body ResetGrantDTO
+}
+
+func (h handler) resetVerifySMS(ctx context.Context, in *resetVerifySMSInput) (*resetGrantOutput, error) {
+	g, err := h.svc.VerifyPasswordResetSMS(ctx, authz.ActorOrAnonymous(ctx), PasswordResetSMSCode{
+		Email: string(in.Body.Email), Code: in.Body.Code,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &resetGrantOutput{Body: ResetGrantDTO{ResetToken: g.Token, ExpiresAt: g.ExpiresAt}}, nil
+}
+
+type resetCompleteSMSInput struct {
+	Body struct {
+		ResetToken  string       `json:"reset_token" minLength:"1" maxLength:"128" doc:"The token of verifyPasswordResetSmsCode"`
+		NewPassword passwordText `json:"new_password"`
+	}
+}
+
+func (h handler) resetCompleteSMS(ctx context.Context, in *resetCompleteSMSInput) (*struct{}, error) {
+	return nil, h.svc.CompletePasswordResetSMS(ctx, authz.ActorOrAnonymous(ctx), PasswordResetSMSGrant{
+		Token: in.Body.ResetToken, NewPassword: string(in.Body.NewPassword),
 	})
 }

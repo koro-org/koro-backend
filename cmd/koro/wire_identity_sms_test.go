@@ -1,13 +1,24 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+	"uuid"
 
+	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/platform/config"
+	"koro/internal/platform/httpx"
+	"koro/internal/platform/httpx/op"
 	"koro/internal/platform/obs"
+	"koro/internal/platform/problem"
 	smsmailpit "koro/internal/platform/sms/mailpit"
+	"koro/internal/platform/token"
 )
 
 // TestWire_SMSMailpitBox (BE-178): SMS_PROVIDER=mailpit wires the
@@ -61,5 +72,91 @@ func TestWire_SMSMetrics(t *testing.T) {
 	}
 	if err := c.identity.metrics(nil); err != nil {
 		t.Fatalf("metrics off: %v", err)
+	}
+}
+
+// TestWire_IdentitySMSResetTwoSteps (BE-240): over HTTP, the SMS code of a
+// password reset is verified alone (200 with reset_token, never cached), the
+// token sets the new password once (204; the account's session closes) and a
+// second use is 422 identity.invalid_token. The document marks the single
+// step deprecated and gives both steps the action and the rate limit of a
+// reset.
+func TestWire_IdentitySMSResetTwoSteps(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := newActorEnv(t)
+	u := e.user(t, nil)
+	sess := e.session(t, u, identity.ClientMobile)
+	now := e.clk.Now().UTC().Truncate(time.Microsecond)
+	const number, code = "+905550000093", "135791"
+	on := now.Add(-identity.SMSResetWait)
+	if err := e.store.PutPhone(ctx, identity.Phone{UserID: u.ID, Number: number, VerifiedAt: now, SMSResetEnabledAt: &on}); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewV7()
+	mac, err := identity.SMSCodeMAC(testDeriver(), "test1", id, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.InsertSMSCode(ctx, identity.SMSCode{ID: id, UserID: u.ID, Purpose: identity.SMSPasswordReset, Number: number,
+		KeyID: "test1", CodeHash: mac, ExpiresAt: now.Add(10 * time.Minute), CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: e.c.actors})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.c.registerRoutes(app.V1)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/password-resets/sms/"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post("verify", `{"email":"`+u.Email+`","code":"`+code+`"}`)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("verify = %d %s (Cache-Control %q)", rec.Code, rec.Body, rec.Header().Get("Cache-Control"))
+	}
+	var grant struct {
+		ResetToken string    `json:"reset_token"`
+		ExpiresAt  time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &grant); err != nil || !token.WellFormed(grant.ResetToken) ||
+		!grant.ExpiresAt.Equal(e.clk.Now().Add(identity.SMSResetGrantTTL)) {
+		t.Fatalf("verify body %s: %v", rec.Body, err)
+	}
+	complete := `{"reset_token":"` + grant.ResetToken + `","new_password":"Yepyeni-Sifre-Matris-77"}`
+	if rec := post("complete", complete); rec.Code != http.StatusNoContent {
+		t.Fatalf("complete = %d %s", rec.Code, rec.Body)
+	}
+	if _, err := e.resolve(ctx, httpx.TransportBearer, sess); !errors.Is(err, problem.ErrUnauthenticated) {
+		t.Fatalf("the session after the reset: %v, want closed", err)
+	}
+	if rec := post("complete", complete); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "identity.invalid_token") {
+		t.Fatalf("second use = %d %s", rec.Code, rec.Body)
+	}
+
+	oapi := specApp(t)
+	for path, want := range map[string]struct {
+		id         string
+		deprecated bool
+		rate       op.RateLimit
+	}{
+		"/api/v1/auth/password-resets/sms/confirm":  {"confirmPasswordResetSms", true, op.RateAuthPasswordReset},
+		"/api/v1/auth/password-resets/sms/verify":   {"verifyPasswordResetSmsCode", false, op.RateAuthPasswordReset},
+		"/api/v1/auth/password-resets/sms/complete": {"completePasswordResetSms", false, op.RateTokenConfirm},
+	} {
+		item := oapi.Paths[path]
+		if item == nil || item.Post == nil {
+			t.Fatalf("no POST %s", path)
+		}
+		p := item.Post
+		if p.OperationID != want.id || p.Deprecated != want.deprecated || p.Extensions[op.ExtAction] != string(authz.IdentityPasswordReset) ||
+			p.Extensions[op.ExtRateLimit] != string(want.rate) {
+			t.Errorf("%s: %s deprecated %v action %v rate %v", path, p.OperationID, p.Deprecated, p.Extensions[op.ExtAction],
+				p.Extensions[op.ExtRateLimit])
+		}
 	}
 }

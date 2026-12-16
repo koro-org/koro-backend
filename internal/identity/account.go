@@ -211,6 +211,9 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 		if err := s.users().UpdateUser(ctx, cur); err != nil {
 			return err
 		}
+		if err := s.closeResetGrants(ctx, u.ID, s.now()); err != nil {
+			return err
+		}
 		n, err := s.sessions().RevokeUserSessions(ctx, u.ID, &keep, s.now(), RevokePasswordChange)
 		if err != nil {
 			return err
@@ -287,6 +290,9 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 			cur.Status, cur.EmailVerifiedAt = StatusActive, &now
 		}
 		if err := s.users().UpdateUser(ctx, cur); err != nil {
+			return err
+		}
+		if err := s.closeResetGrants(ctx, cur.ID, now); err != nil {
 			return err
 		}
 		n, err := s.sessions().RevokeUserSessions(ctx, cur.ID, nil, now, RevokePasswordChange)

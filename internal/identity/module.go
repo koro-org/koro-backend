@@ -264,8 +264,15 @@ type Service interface {
 	// RequestPasswordResetSMS is requestPasswordReset with channel sms (202,
 	// no enumeration; the e-mail link when the account may not reset by SMS).
 	RequestPasswordResetSMS(ctx context.Context, a authz.Actor, email string) error
-	// ConfirmPasswordResetSMS is confirmPasswordResetSms.
+	// ConfirmPasswordResetSMS is confirmPasswordResetSms (deprecated by
+	// BE-240: code and new password in one step).
 	ConfirmPasswordResetSMS(ctx context.Context, a authz.Actor, in PasswordResetSMS) error
+	// VerifyPasswordResetSMS is verifyPasswordResetSmsCode (BE-240): the SMS
+	// code is spent for a reset grant, valid SMSResetGrantTTL and once.
+	VerifyPasswordResetSMS(ctx context.Context, a authz.Actor, in PasswordResetSMSCode) (ResetGrant, error)
+	// CompletePasswordResetSMS is completePasswordResetSms (BE-240): the
+	// grant's token sets the new password; every session closes.
+	CompletePasswordResetSMS(ctx context.Context, a authz.Actor, in PasswordResetSMSGrant) error
 
 	// SearchUsers is adminQueryUsers (audited).
 	SearchUsers(ctx context.Context, a authz.Actor, q AdminUserQuery) (AdminUserPage, error)

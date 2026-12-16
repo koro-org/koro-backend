@@ -33,6 +33,8 @@ func TestOpenAPIFieldBounds_MatchServiceLimits(t *testing.T) {
 		{resetConfirmInput{}, "new_password", bounds{PasswordMinLenFloor, maxPasswordLen}},
 		{changePasswordInput{}, "new_password", bounds{PasswordMinLenFloor, maxPasswordLen}},
 		{resetConfirmSMSInput{}, "new_password", bounds{PasswordMinLenFloor, maxPasswordLen}},
+		{resetCompleteSMSInput{}, "new_password", bounds{PasswordMinLenFloor, maxPasswordLen}},
+		{resetVerifySMSInput{}, "email", email},
 		{reasonInput{}, "reason", reason},
 		{resetMFAInput{}, "reason", reason},
 		{grantRoleInput{}, "reason", reason},

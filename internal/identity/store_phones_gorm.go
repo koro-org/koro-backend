@@ -176,6 +176,21 @@ func (s gormStore) OpenSMSCode(ctx context.Context, userID uuid.UUID, purpose SM
 	return r.code(), true, nil
 }
 
+// ResetGrantByHash implements Store (sms_codes_reset_grant_hash_uq).
+//
+// cross-org: SMS codes belong to a user, not an org.
+func (s gormStore) ResetGrantByHash(ctx context.Context, hash []byte) (SMSCode, bool, error) {
+	var r smsCodeRow
+	err := db.Conn(ctx, s.orm).Where("purpose = ? AND code_hash = ?", string(SMSResetGrant), hash).Take(&r).Error
+	if err != nil {
+		if db.IsNotFound(err) {
+			return SMSCode{}, false, nil
+		}
+		return SMSCode{}, false, fmt.Errorf("identity: reset grant: %w", err)
+	}
+	return r.code(), true, nil
+}
+
 // CloseOpenSMSCodes implements Store (sms_codes_open_idx).
 //
 // cross-org: SMS codes belong to a user, not an org.

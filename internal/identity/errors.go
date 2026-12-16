@@ -21,8 +21,8 @@ var (
 	// ErrReauthFailed: a wrong proof. 403, not 401, so the client keeps
 	// its session (03 §6.2).
 	ErrReauthFailed = problem.New(problem.Forbidden, "identity.reauth_failed", "Re-authentication failed")
-	// ErrInvalidToken: an e-mail token that is unknown, used or expired
-	// (one answer for all three).
+	// ErrInvalidToken: an e-mail token, or the token of an SMS reset grant
+	// (BE-240), that is unknown, used or expired (one answer for all three).
 	ErrInvalidToken = problem.New(problem.Invalid, "identity.invalid_token", "Invalid or expired token")
 	// ErrWeakPassword: the password breaks the length or character rules
 	// of the policy (05 §14.1): shorter than PASSWORD_MIN_LENGTH (the field

@@ -152,6 +152,56 @@ func TestSchema_SMSResetPreference(t *testing.T) {
 	check(t)
 }
 
+// TestSchema_SMSResetGrant (BE-240, migrations 000198 and 000199): the grant
+// of a verified password reset code is an sms_codes row of its own purpose
+// whose hash names one grant (sms_codes_reset_grant_hash_uq, partial: a code
+// of another purpose may carry the same bytes). The down migration of 000198
+// deletes the grants and refuses the purpose again; the up one brings it
+// back.
+func TestSchema_SMSResetGrant(t *testing.T) {
+	t.Parallel()
+	w := newP1aWorld(t)
+	def := queryString(t, w.d, `SELECT indexdef FROM pg_indexes WHERE indexname = 'sms_codes_reset_grant_hash_uq'`)
+	if !strings.Contains(def, "UNIQUE") || !strings.Contains(def, "(code_hash)") || !strings.Contains(def, "'password_reset_grant'") {
+		t.Fatalf("indexdef = %q", def)
+	}
+	const row = `INSERT INTO sms_codes (id, user_id, purpose, phone_e164, key_id, code_hash, attempts, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, 'k1', $5, 0, now() + interval '10 minutes', now())`
+	check := func(t *testing.T) {
+		t.Helper()
+		u := w.user()
+		number := "+90555" + digits7(w.n())
+		a, b := uuid.NewV7(), uuid.NewV7()
+		hash := append(append([]byte{}, a[:]...), b[:]...)
+		expectOK(t, w.d.Pool, []p1aCase{
+			{name: "a grant", sql: row, args: []any{uuid.NewV7(), u, "password_reset_grant", number, hash}},
+			{name: "a code with the grant's bytes", sql: row, args: []any{uuid.NewV7(), u, "password_reset", number, hash}},
+		})
+		expectFail(t, w.d.Pool, []p1aCase{
+			{name: "a second grant of the hash", sql: row, args: []any{uuid.NewV7(), u, "password_reset_grant", number, hash},
+				state: db.CodeUniqueViolation, constraint: "sms_codes_reset_grant_hash_uq"},
+		})
+	}
+	check(t)
+
+	owner := testutil.OwnerConn(t, w.d)
+	if _, err := owner.Exec(t.Context(), mustRead(t, "000198_sms_reset_grant.down.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM sms_codes WHERE purpose = 'password_reset_grant'`); n != 0 {
+		t.Fatalf("down left %d grants", n)
+	}
+	u := w.user()
+	expectFail(t, w.d.Pool, []p1aCase{
+		{name: "a grant after down", sql: row, args: []any{uuid.NewV7(), u, "password_reset_grant", "+905559999975", make([]byte, 32)},
+			state: db.CodeCheckViolation, constraint: "sms_codes_purpose_chk"},
+	})
+	if _, err := owner.Exec(t.Context(), mustRead(t, "000198_sms_reset_grant.up.sql")); err != nil {
+		t.Fatal(err)
+	}
+	check(t)
+}
+
 // digits7 is seven digits of a counter value (unique numbers per run).
 func digits7(n string) string {
 	d := []byte("0000000" + n)

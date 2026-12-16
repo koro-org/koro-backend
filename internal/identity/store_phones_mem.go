@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -11,7 +13,8 @@ import (
 )
 
 // The phone and SMS code rows of the in-memory store (BE-172): the same
-// rules as 000177 (user_phones_phone_uq, the CHECKs, the users FK).
+// rules as 000177 (user_phones_phone_uq, the CHECKs, the users FK) and
+// 000199 (sms_codes_reset_grant_hash_uq).
 
 // Phone implements Store.
 func (m *MemStore) Phone(_ context.Context, userID uuid.UUID) (Phone, bool, error) {
@@ -125,6 +128,9 @@ func (m *MemStore) InsertSMSCode(_ context.Context, c SMSCode) error {
 	if _, dup := m.smsCodes[c.ID]; dup {
 		return fmt.Errorf("identity memstore: duplicate SMS code %s", c.ID)
 	}
+	if _, dup := m.resetGrantLocked(c.CodeHash); dup && c.Purpose == SMSResetGrant {
+		return errors.New("identity memstore: duplicate reset grant hash") // sms_codes_reset_grant_hash_uq
+	}
 	if !c.ExpiresAt.After(c.CreatedAt) {
 		return fmt.Errorf("%w: sms_codes_expiry_chk", errMemCheck)
 	}
@@ -159,6 +165,27 @@ func (m *MemStore) OpenSMSCode(_ context.Context, userID uuid.UUID, purpose SMSP
 		}
 	}
 	return best.clone(), found, nil
+}
+
+// ResetGrantByHash implements Store.
+func (m *MemStore) ResetGrantByHash(_ context.Context, hash []byte) (SMSCode, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, found := m.resetGrantLocked(hash)
+	if !found {
+		return SMSCode{}, false, nil
+	}
+	return c.clone(), true, nil
+}
+
+// resetGrantLocked is the grant of hash; m.mu is held.
+func (m *MemStore) resetGrantLocked(hash []byte) (SMSCode, bool) {
+	for _, c := range m.smsCodes {
+		if c.Purpose == SMSResetGrant && bytes.Equal(c.CodeHash, hash) {
+			return c, true
+		}
+	}
+	return SMSCode{}, false
 }
 
 // CloseOpenSMSCodes implements Store.

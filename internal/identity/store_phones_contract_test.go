@@ -11,10 +11,11 @@ import (
 )
 
 // phoneContract is the user_phones and sms_codes part of the store contract
-// (BE-172, 000177; BE-186, 000182): one number per account and one account per
-// number, the SMS second step, the password reset by SMS never next to it, the
-// open code of a purpose, the attempt counter, single use, the sent mark, the
-// retention cleanup and the erasure.
+// (BE-172, 000177; BE-186, 000182; BE-240, 000198/000199): one number per
+// account and one account per number, the SMS second step, the password reset
+// by SMS never next to it, the open code of a purpose, the reset grants by
+// hash, the attempt counter, single use, the sent mark, the retention cleanup
+// and the erasure.
 func phoneContract(t *testing.T, s identity.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -127,6 +128,42 @@ func phoneContract(t *testing.T, s identity.Store) {
 	bad.ID, bad.Purpose = uuid.NewV7(), "email"
 	if err := s.InsertSMSCode(ctx, bad); err == nil {
 		t.Fatal("an unknown purpose was stored")
+	}
+	// Reset grants (BE-240, 000198/000199): found by the token's hash, consumed
+	// or not; a hash names one grant; a code of another purpose may carry the
+	// same bytes and is never taken for a grant.
+	g1, g2 := uuid.NewV7(), uuid.NewV7()
+	grantHash := append(append([]byte{}, g1[:]...), g2[:]...)
+	if _, found, err := s.ResetGrantByHash(ctx, grantHash); err != nil || found {
+		t.Fatalf("ResetGrantByHash(none) = %v, %v", found, err)
+	}
+	grant := identity.SMSCode{ID: g1, UserID: v.ID, Purpose: identity.SMSResetGrant, Number: n1, KeyID: "k1",
+		CodeHash: grantHash, ExpiresAt: at.Add(24 * time.Hour), CreatedAt: at}
+	if err := s.InsertSMSCode(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	twin := grant
+	twin.ID = g2
+	if err := s.InsertSMSCode(ctx, twin); err == nil {
+		t.Fatal("two grants with one hash")
+	}
+	sameBytes := twin
+	sameBytes.Purpose = identity.SMSPasswordReset
+	if err := s.InsertSMSCode(ctx, sameBytes); err != nil {
+		t.Fatalf("a code with a grant's bytes: %v", err)
+	}
+	if got, found, err := s.ResetGrantByHash(ctx, grantHash); err != nil || !found || got.ID != g1 || got.UserID != v.ID ||
+		got.Number != n1 || !bytes.Equal(got.CodeHash, grantHash) || !got.ExpiresAt.Equal(grant.ExpiresAt) || got.ConsumedAt != nil {
+		t.Fatalf("ResetGrantByHash = %+v, %v, %v", got, found, err)
+	}
+	if _, found, err := s.ResetGrantByHash(ctx, change.CodeHash); err != nil || found {
+		t.Fatalf("a code's hash found a grant: %v, %v", found, err)
+	}
+	if ok, err := s.ConsumeSMSCode(ctx, g1, at); err != nil || !ok {
+		t.Fatalf("ConsumeSMSCode(grant) = %v, %v", ok, err)
+	}
+	if got, found, err := s.ResetGrantByHash(ctx, grantHash); err != nil || !found || got.ConsumedAt == nil {
+		t.Fatalf("a consumed grant = %+v, %v, %v", got, found, err)
 	}
 	old := code(identity.SMSLogin, at)
 	cur := code(identity.SMSLogin, at.Add(time.Minute))

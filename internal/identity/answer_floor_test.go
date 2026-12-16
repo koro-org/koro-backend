@@ -64,7 +64,8 @@ func heldAnswer(t *testing.T, e *env, f *smsfake.Fake, lead time.Duration, call 
 }
 
 // TestPasswordReset_AnswerFloorOnEveryPath: requestPasswordReset (both
-// channels) and confirmPasswordResetSms answer after exactly AnswerFloor
+// channels), confirmPasswordResetSms and verifyPasswordResetSmsCode (BE-240)
+// answer after exactly AnswerFloor
 // (the production timer, measured in a synctest bubble), with the same
 // answer whatever the state of the account the address names. While the
 // floor holds the answer the path's work is done (rows, audit record,
@@ -126,12 +127,31 @@ func TestPasswordReset_AnswerFloorOnEveryPath(t *testing.T) {
 		check("confirmation, wrong code", confirm("sms@example.com", wrong), identity.ErrInvalidSMSCode, answerTrace{audits: 1})
 		check("confirmation, right code", confirm("sms@example.com", code), nil, answerTrace{tasks: 1, audits: 1}) // the security notice
 
+		// The first of the two steps (BE-240) answers alike; the grant is a
+		// row and a record, nothing leaves.
+		verify := func(addr, code string) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := e.svc.VerifyPasswordResetSMS(ctx, anon, identity.PasswordResetSMSCode{Email: addr, Code: code})
+				return err
+			}
+		}
+		check("SMS, a second code", bySMS("sms@example.com"), nil, answerTrace{tasks: 1, audits: 1})
+		e.sendSMS(t)
+		code = lastSMSCode(t, f, testPhone)
+		wrong = string(rune('0'+(code[0]-'0'+1)%10)) + code[1:]
+		check("verification, no account", verify("nobody@example.com", code), identity.ErrInvalidSMSCode, answerTrace{})
+		check("verification, wrong code", verify("sms@example.com", wrong), identity.ErrInvalidSMSCode, answerTrace{audits: 1})
+		check("verification, right code", verify("sms@example.com", code), nil, answerTrace{audits: 1})
+
 		// Refused before the lookup: no floor.
 		start := time.Now()
 		if err := e.svc.RequestPasswordReset(ctx, anon, "not an address"); err == nil {
 			t.Fatal("a malformed address was accepted")
 		}
 		if err := e.svc.ConfirmPasswordResetSMS(ctx, anon, identity.PasswordResetSMS{Email: "not an address", Code: code}); err == nil {
+			t.Fatal("a malformed address was accepted")
+		}
+		if _, err := e.svc.VerifyPasswordResetSMS(ctx, anon, identity.PasswordResetSMSCode{Email: "not an address", Code: code}); err == nil {
 			t.Fatal("a malformed address was accepted")
 		}
 		if took := time.Since(start); took != 0 {

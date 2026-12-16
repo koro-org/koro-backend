@@ -468,6 +468,7 @@ func TestWire_ChangePasswordPastRequestBudget_503(t *testing.T) {
 // operations that look an account up by an address answer over HTTP after
 // exactly identity.AnswerFloor, for an unknown and a known address alike:
 // requestPasswordReset and confirmPasswordResetSms (BE-195),
+// verifyPasswordResetSmsCode (BE-240),
 // resendEmailVerification, registerAccount and startEduVerification
 // (BE-200). Measured in a synctest bubble: the floor costs no wall-clock
 // time (nor does the registration's hash).
@@ -527,6 +528,10 @@ func TestWire_IdentityAnswerFloor(t *testing.T) {
 			`{"email":"nobody@actor.koro.test","code":"000000","new_password":"` + newPW + `"}`, http.StatusUnprocessableEntity},
 		{"SMS reset, known address", "/api/v1/auth/password-resets/sms/confirm", "",
 			`{"email":"` + known.Email + `","code":"000000","new_password":"` + newPW + `"}`, http.StatusUnprocessableEntity},
+		{"SMS reset code, unknown address", "/api/v1/auth/password-resets/sms/verify", "",
+			`{"email":"nobody@actor.koro.test","code":"000000"}`, http.StatusUnprocessableEntity},
+		{"SMS reset code, known address", "/api/v1/auth/password-resets/sms/verify", "",
+			`{"email":"` + known.Email + `","code":"000000"}`, http.StatusUnprocessableEntity},
 		{"resend, unknown address", "/api/v1/auth/email-verifications/resend", "", `{"email":"nobody@actor.koro.test"}`, http.StatusAccepted},
 		{"resend, known address", "/api/v1/auth/email-verifications/resend", "", `{"email":"` + known.Email + `"}`, http.StatusAccepted},
 		{"register, new address", "/api/v1/auth/register", "", register("new@actor.koro.test"), http.StatusAccepted},

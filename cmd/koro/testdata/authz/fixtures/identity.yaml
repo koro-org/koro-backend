@@ -36,3 +36,5 @@ fixtures:
   user_phone_reset: { kind: user, email: phone.reset@matrix.koro.test, status: active }
   phone_reset: { kind: phone, user: user_phone_reset, number: "+905550000092", sms_mfa: false, sms_reset: true }
   sms_reset_phone: { kind: sms_code, user: user_phone_reset, purpose: password_reset, number: "+905550000092", code: "357913" }
+  # BE-240: a verified reset code's grant (the body holds its token).
+  sms_reset_grant_phone: { kind: sms_reset_grant, user: user_phone_reset, number: "+905550000092", token: bWF0cml4LXNtcy1yZXNldC1ncmFudC10b2tlbi0wMDE }

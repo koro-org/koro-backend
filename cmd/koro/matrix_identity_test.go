@@ -183,6 +183,18 @@ func (w *identityWiring) matrixFixtures(fx *matrixFixtures) error {
 			if err := w.matrixSMSCode(ctx, id, owner, identity.SMSPurpose(purpose), number, code); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
+		case "sms_reset_grant": // BE-240: the token of a verified reset code
+			owner, err := fx.Ref(f, "user")
+			if err != nil {
+				return err
+			}
+			number, _ := f.Fields["number"].(string)
+			raw, _ := f.Fields["token"].(string)
+			g := identity.SMSCode{ID: id, UserID: owner, Purpose: identity.SMSResetGrant, Number: number, KeyID: "test1",
+				CodeHash: token.Hash(raw), ExpiresAt: matrixClock.Add(365 * 24 * time.Hour), CreatedAt: matrixClock}
+			if err := w.store.InsertSMSCode(ctx, g); err != nil {
+				return fmt.Errorf("fixture %s: %w", f.Name, err)
+			}
 		case "edu_document_file":
 			if err := w.matrixEduFile(ctx, fx, f, id, now); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)

@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/hex"
 	"time"
 	"uuid"
 
@@ -126,6 +127,31 @@ func (s gormStore) OptedOut(ctx context.Context, p Platform, handles []string) (
 		out[h] = true
 	}
 	return out, nil
+}
+
+// AccountOptedOut implements Store: accountKey over the list, which is short.
+//
+// cross-org: the platform's opt-out list.
+func (s gormStore) AccountOptedOut(ctx context.Context, key []byte) (bool, error) {
+	var out bool
+	err := db.Conn(ctx, s.orm).Raw(`SELECT EXISTS (SELECT 1 FROM ingest_social_optouts
+		WHERE sha256(convert_to(platform || ':' || handle, 'UTF8')) = ?)`, key).Scan(&out).Error
+	if err != nil {
+		return false, wrap("account opted out", err)
+	}
+	return out, nil
+}
+
+// LockAccount implements Store with a transaction-scoped advisory lock.
+//
+// cross-org: an account of the platform's opt-out list.
+func (s gormStore) LockAccount(ctx context.Context, key []byte) error {
+	err := db.Conn(ctx, s.orm).Exec(`SELECT pg_advisory_xact_lock(hashtextextended( ?, 0))`,
+		"ingest.account:"+hex.EncodeToString(key)).Error
+	if err != nil {
+		return wrap("lock account", err)
+	}
+	return nil
 }
 
 // InsertOptOut implements Store.

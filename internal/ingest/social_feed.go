@@ -112,8 +112,13 @@ type FeedResult struct {
 // masked, to the extractor and are forgotten (R-006 §6); only its key, time,
 // caption hash and outcome are kept (ingest_social_posts).
 type SocialPost struct {
-	// Handle is the account that posted it (lower case).
+	// Handle is the account asked for on whose page it is (lower case).
 	Handle string
+	// Owner is the account the post belongs to, as the provider names it. A
+	// post two accounts share is on both pages (shared_posts.go). cleanPosts
+	// leaves it only when it is another account than Handle; "" also when the
+	// provider does not say.
+	Owner string
 	// ExternalID is the post's key on its platform, the same whichever
 	// provider read it: Instagram's shortcode (Graph and the scrapers
 	// agree on it, R-006 §4.9), X's tweet id.
@@ -191,8 +196,8 @@ func permalinkOK(p Platform, raw string) bool {
 
 // cleanPosts keeps the posts of a provider's answer that belong to an
 // account asked for, carry a key, an https permalink on the platform and a
-// time no later than now (plus a minute), one per key (the first),
-// captions cut to maxCaptionRunes, images only on the platform CDNs and at
+// time no later than now (plus a minute), one per key (the first), the
+// owner only when it is another account (accountName), captions cut to maxCaptionRunes, images only on the platform CDNs and at
 // most maxPostImages. It returns them by handle, oldest first (the cursor
 // moves with each processed post).
 func cleanPosts(p Platform, posts []SocialPost, asked map[string]bool, now time.Time) map[string][]SocialPost {
@@ -209,6 +214,9 @@ func cleanPosts(p Platform, posts []SocialPost, asked map[string]bool, now time.
 		seen[post.ExternalID] = true
 		post.PostedAt = post.PostedAt.UTC().Truncate(time.Microsecond)
 		post.Caption = clip(post.Caption, maxCaptionRunes)
+		if post.Owner = accountName(post.Owner); post.Owner == post.Handle || !handleRe.MatchString(post.Owner) {
+			post.Owner = ""
+		}
 		var imgs []string
 		for _, u := range post.ImageURLs {
 			if len(imgs) < maxPostImages && cdnImage(u) {

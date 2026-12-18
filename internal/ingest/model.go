@@ -407,6 +407,11 @@ type ImportedEvent struct {
 	RegistrationURL   *string    `gorm:"column:registration_url"`
 	ImageFileID       *uuid.UUID `gorm:"type:uuid;column:image_file_id"`
 	ImageSourceID     *uuid.UUID `gorm:"type:uuid;column:image_source_id"`
+	// BE-260 (000208): the account the post behind the event belongs to, and
+	// the one the poster was copied from, when it is not the source's own
+	// (accountKey, shared_posts.go). Never shown.
+	OwnerKey      []byte `gorm:"column:owner_key"`
+	ImageOwnerKey []byte `gorm:"column:image_owner_key"`
 }
 
 // TableName implements gorm's Tabler.

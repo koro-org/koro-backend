@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -122,13 +123,15 @@ func (f *fakeApify) start(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			n++
-			item := map[string]any{"shortCode": p.ExternalID, "caption": p.Caption,
+			owner := cmp.Or(p.Owner, h) // another one's: a collaboration on h's page (BE-260)
+			item := map[string]any{"shortCode": p.ExternalID, "caption": p.Caption, "inputUrl": "https://www.instagram.com/" + h,
 				"timestamp": p.PostedAt.UTC().Format("2006-01-02T15:04:05.000Z"), "url": p.Permalink,
-				"displayUrl": "https://scontent-ist1-1.cdninstagram.com/" + p.ExternalID + ".jpg", "ownerUsername": h,
+				"displayUrl": "https://scontent-ist1-1.cdninstagram.com/" + p.ExternalID + ".jpg", "ownerUsername": owner,
 				"type": "Image", "isPinned": p.Pinned, "likesCount": 41, "commentsCount": 2,
-				"ownerFullName":  "Örnek Kişi Adı",
-				"latestComments": []map[string]any{{"text": "YORUM_METNI", "ownerUsername": "yorumcu_kisi"}},
-				"taggedUsers":    []map[string]any{{"username": "etiketli_kisi", "full_name": "Etiketli Kişi"}},
+				"ownerFullName":     "Örnek Kişi Adı",
+				"latestComments":    []map[string]any{{"text": "YORUM_METNI", "ownerUsername": "yorumcu_kisi"}},
+				"taggedUsers":       []map[string]any{{"username": "etiketli_kisi", "full_name": "Etiketli Kişi"}},
+				"coauthorProducers": []map[string]any{{"username": "ortak_hesap"}},
 			}
 			if len(p.ImageURLs) > 0 {
 				item["images"] = p.ImageURLs
@@ -231,7 +234,7 @@ func TestApifyFeed_ReadsOnlyFactsAndBillsEveryResult(t *testing.T) {
 	}
 	for _, f := range srv.fields {
 		for _, personal := range []string{"latestComments", "taggedUsers", "likesCount", "ownerFullName", "mentions",
-			"firstComment", "commentsCount"} {
+			"firstComment", "commentsCount", "coauthorProducers"} {
 			if strings.Contains(f, personal) {
 				t.Errorf("dataset fields %q ask for %s", f, personal)
 			}
@@ -241,7 +244,7 @@ func TestApifyFeed_ReadsOnlyFactsAndBillsEveryResult(t *testing.T) {
 		}
 	}
 	dump := fmt.Sprintf("%+v", res)
-	for _, leak := range []string{"YORUM_METNI", "yorumcu_kisi", "etiketli_kisi", "Örnek Kişi Adı"} {
+	for _, leak := range []string{"YORUM_METNI", "yorumcu_kisi", "etiketli_kisi", "Örnek Kişi Adı", "ortak_hesap"} {
 		if strings.Contains(dump, leak) {
 			t.Fatalf("result carries %q: %s", leak, dump)
 		}

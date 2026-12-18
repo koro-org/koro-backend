@@ -167,7 +167,8 @@ refund_requests             personal  payments      provider:payments
 product_metrics_daily       none      kvkk          -
 # ingest (BE-210): the platform's collection of official pages. Sources, runs and the clubs' import records hold no
 # person (a club's group address on the university's domain only); the imported events are public event facts whose
-# page text is masked for persons before extraction, kept until shortly after the event (no user column, no subject)
+# page text is masked for persons before extraction, kept until shortly after the event (no user column, no subject).
+# BE-260: an event read from a post two accounts share keeps the key (SHA-256, not the name) of the post's owner
 ingest_sources              none      ingest        -
 ingest_runs                 none      ingest        -
 imported_clubs              none      ingest        -

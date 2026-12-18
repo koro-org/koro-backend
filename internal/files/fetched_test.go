@@ -72,7 +72,8 @@ func transparentPNG(t *testing.T, w, h int) []byte {
 // untrusted like an upload — it lands in quarantine with a pending scan and
 // file.uploaded, audited as the system job — and the scan rewrites it as a
 // JPEG whose longest side is at most 1080 pixels, upright, without EXIF/GPS
-// or comments, then copies it to public media under ingest_poster/….jpg.
+// or comments, then copies it to public media under ingest_poster/….jpg, where
+// caches keep it for an hour (it may be taken back; BE-260).
 func TestFiles_PutFetchedPoster(t *testing.T) {
 	t.Parallel()
 	event := uuid.NewV7()
@@ -143,7 +144,7 @@ func TestFiles_PutFetchedPoster(t *testing.T) {
 	if err != nil || !posterURLRe.MatchString(u) {
 		t.Fatalf("PublicURL = %q, %v", u, err)
 	}
-	if pub, cc, ok := e.publicObject(t, u); !ok || !bytes.Equal(pub, out) || cc != files.PublicCacheControl {
+	if pub, cc, ok := e.publicObject(t, u); !ok || !bytes.Equal(pub, out) || cc != files.GatedCacheControl {
 		t.Fatalf("public copy %d bytes (main %d), %q, %v", len(pub), len(out), cc, ok)
 	}
 	if evs := e.publishedEvents(t); len(evs) != 1 || evs[0].AttachedModule != "ingest" || evs[0].Purpose != "ingest_poster" {

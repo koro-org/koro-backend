@@ -38,8 +38,8 @@ type feedUnderTest struct {
 // account private and an unknown one not_found (or, for a provider that
 // cannot tell, its unreadable status, which falls through); only an ok
 // account's posts, published after its Since (a pinned one may be older),
-// at most MaxPosts, each with its handle; a usage entry per call under a
-// valid provider name.
+// at most MaxPosts, each with its handle and, when it is another account's,
+// its owner (BE-260); a usage entry per call under a valid provider name.
 func socialFeedContract(t *testing.T, mk func(t *testing.T) feedUnderTest) {
 	t.Run("answers", func(t *testing.T) {
 		t.Parallel()
@@ -57,9 +57,11 @@ func socialFeedContract(t *testing.T, mk func(t *testing.T) feedUnderTest) {
 			t.Fatalf("name %q", feed.Name())
 		}
 		since := t0.Add(-48 * time.Hour)
+		shared := igPost("NEW2", since.Add(2*time.Hour), "yeni 2")
+		shared.Owner = "ortak_kulup"
 		seed("kulup_a", ingest.AccountOK,
 			igPost("OLD1", since.Add(-time.Hour), "eski"), igPost("NEW1", since.Add(time.Hour), "yeni 1"),
-			igPost("NEW2", since.Add(2*time.Hour), "yeni 2"), igPost("NEW3", since.Add(3*time.Hour), "yeni 3"))
+			shared, igPost("NEW3", since.Add(3*time.Hour), "yeni 3"))
 		seed("kulup_b", ingest.AccountPrivate)
 		res, err := feed.Recent(t.Context(), ingest.FeedRequest{Platform: ingest.PlatformInstagram, MaxPosts: 2,
 			Accounts: []ingest.SocialAccount{{Handle: "kulup_a", Since: since}, {Handle: "kulup_b", Since: since},
@@ -77,6 +79,9 @@ func socialFeedContract(t *testing.T, mk func(t *testing.T) feedUnderTest) {
 		for _, p := range res.Posts {
 			if p.Handle != "kulup_a" || !p.PostedAt.After(since) {
 				t.Errorf("post %+v", p)
+			}
+			if other := p.Owner != "" && p.Owner != p.Handle; other != (p.ExternalID == "NEW2") || other && p.Owner != "ortak_kulup" {
+				t.Errorf("%s on the page of %s belongs to %q", p.ExternalID, p.Handle, p.Owner)
 			}
 			codes = append(codes, p.ExternalID)
 		}

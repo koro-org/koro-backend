@@ -32,7 +32,10 @@ import (
 //	               the scan, a new image is a new file and so a new URL; the
 //	               random file ID keeps one object per file (a deletion
 //	               never breaks another file's URL) and the URL unguessable
-//	Cache-Control  public, max-age=31536000, immutable
+//	Cache-Control  public, max-age=31536000, immutable; a gated purpose's
+//	               (Purpose.Gated) public, max-age=3600: its copy may be taken
+//	               back, and a browser or a CDN that has it asks again after
+//	               an hour (a 304 while the copy is there)
 //	Content-Type   the verified type; no Content-Disposition (an <img> or a
 //	               crawler shows it; only re-encoded JPEG/PNG/WebP qualify)
 //
@@ -60,8 +63,11 @@ const (
 	publishCron          = "2-59/10 * * * *"
 	publishUnique        = 9 * time.Minute
 
-	// PublicCacheControl is the Cache-Control of every public copy.
+	// PublicCacheControl is the Cache-Control of the public copies.
 	PublicCacheControl = "public, max-age=31536000, immutable"
+	// GatedCacheControl is the one of a gated purpose's (BE-260): a deleted
+	// copy leaves the caches within the hour, not within the year.
+	GatedCacheControl = "public, max-age=3600"
 
 	// auditPublish is the audit action of the public copy (system actor
 	// files.publish_public; T-161 lists the module-call actions for 03 §3.7).
@@ -87,6 +93,14 @@ func publishablePurposes() []Purpose {
 		}
 	}
 	return out
+}
+
+// cacheControl is the Cache-Control of p's public copies.
+func (p Purpose) cacheControl() string {
+	if p.Gated() {
+		return GatedCacheControl
+	}
+	return PublicCacheControl
 }
 
 // publicKey is the content-addressed key of f's public copy.
@@ -227,7 +241,7 @@ func (s *service) publish(ctx context.Context, id uuid.UUID) error {
 	key := publicKey(f)
 	err = s.d.Objects.Copy(ctx, storage.CopyInput{
 		SrcBucket: f.Bucket, SrcKey: f.StorageKey, DstBucket: s.d.Public.Bucket, DstKey: key,
-		ContentType: f.meta().MIME, CacheControl: PublicCacheControl,
+		ContentType: f.meta().MIME, CacheControl: f.Purpose.cacheControl(),
 	})
 	if err != nil {
 		return fmt.Errorf("files: copy %s to public media: %w", f.ID, err)

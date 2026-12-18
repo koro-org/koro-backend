@@ -9,8 +9,8 @@ import (
 // TestSocial_CleanPostsKeepsOnlyWhatWasAsked (BE-221): a provider's answer
 // is untrusted: posts of other accounts, without a key, with a link off the
 // platform, from the future or twice are dropped; captions are cut; images
-// stay only on the platform CDNs, at most three; each account's posts come
-// oldest first.
+// stay only on the platform CDNs, at most three; a post names its owner only
+// when that is another account (BE-260); each account's posts come oldest first.
 func TestSocial_CleanPostsKeepsOnlyWhatWasAsked(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
@@ -22,6 +22,8 @@ func TestSocial_CleanPostsKeepsOnlyWhatWasAsked(t *testing.T) {
 	b.ImageURLs = []string{"https://scontent-ist1-1.cdninstagram.com/v/a.jpg", "https://evil.example.org/a.jpg",
 		"http://scontent.cdninstagram.com/b.jpg", "https://x.fbcdn.net/c.jpg", "https://cdninstagram.com.evil.example/d.jpg",
 		"https://y.fbcdn.net/e.jpg", "https://z.fbcdn.net/f.jpg"}
+	a := ok("A", now.Add(-2*time.Hour))
+	b.Owner, a.Owner = "@Ortak.Klb", " KULUP"
 	other := ok("C", now)
 	other.Handle = "baska"
 	offsite := ok("D", now)
@@ -29,11 +31,14 @@ func TestSocial_CleanPostsKeepsOnlyWhatWasAsked(t *testing.T) {
 	future := ok("E", now.Add(time.Hour))
 	noKey := ok("", now)
 	badKey := ok("../etc", now)
-	got := cleanPosts(PlatformInstagram, []SocialPost{b, ok("A", now.Add(-2*time.Hour)), ok("B", now), other, offsite, future,
+	got := cleanPosts(PlatformInstagram, []SocialPost{b, a, ok("B", now), other, offsite, future,
 		noKey, badKey}, map[string]bool{"kulup": true}, now)
 	posts := got["kulup"]
 	if len(got) != 1 || len(posts) != 2 || posts[0].ExternalID != "A" || posts[1].ExternalID != "B" {
 		t.Fatalf("clean = %+v", got)
+	}
+	if posts[0].Owner != "" || posts[1].Owner != "ortak.klb" {
+		t.Errorf("owners = %q, %q, want none (its own) and the other account's name", posts[0].Owner, posts[1].Owner)
 	}
 	if n := len([]rune(posts[1].Caption)); n != maxCaptionRunes {
 		t.Fatalf("caption runes = %d", n)

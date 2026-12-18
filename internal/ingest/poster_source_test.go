@@ -135,7 +135,7 @@ func (p *posterEnv) poster(t *testing.T, e ingest.ImportedEvent, source *uuid.UU
 	if err := p.files.Attach(t.Context(), a, id, files.Owner{Module: "ingest", EntityID: e.ID, Purpose: files.PurposeIngestPoster}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.store.SetEventImage(t.Context(), e.ID, &id, source); err != nil {
+	if err := p.store.SetEventImage(t.Context(), e.ID, &id, source, nil); err != nil {
 		t.Fatal(err)
 	}
 	return id

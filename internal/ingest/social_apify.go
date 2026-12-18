@@ -202,7 +202,7 @@ type apifyItem struct {
 }
 
 // apifyFields are the only dataset fields fetched (KVKK: no comments,
-// likers, tagged users, mentions, counts or owner names).
+// likers, tagged users, co-authors, mentions, counts or owners' full names).
 const apifyFields = "shortCode,caption,timestamp,url,displayUrl,images,ownerUsername,isPinned,inputUrl,username," +
 	"error,errorDescription"
 
@@ -315,7 +315,7 @@ func apifyAccounts(accounts []SocialAccount, items []apifyItem, limit int, succe
 		if len(imgs) == 0 && it.DisplayURL != "" {
 			imgs = []string{it.DisplayURL}
 		}
-		posts[h] = append(posts[h], SocialPost{Handle: h, ExternalID: it.ShortCode, Permalink: it.URL, PostedAt: at,
+		posts[h] = append(posts[h], SocialPost{Handle: h, Owner: it.OwnerUsername, ExternalID: it.ShortCode, Permalink: it.URL, PostedAt: at,
 			Caption: it.Caption, ImageURLs: slices.Clone(imgs[:min(len(imgs), maxPostImages)]), Pinned: it.IsPinned})
 	}
 	for _, a := range accounts {
@@ -338,8 +338,8 @@ func apifyAccounts(accounts []SocialAccount, items []apifyItem, limit int, succe
 }
 
 // apifyHandle is the asked account an item belongs to: its owner, else
-// the account its input names (a collaboration post on the club's grid);
-// "" for none asked.
+// the account its input names (a collaboration on the club's page: the post
+// is its owner's, SocialPost.Owner); "" for none asked.
 func apifyHandle(it apifyItem, asked map[string]SocialAccount) string {
 	for _, c := range []string{it.OwnerUsername, it.Username} {
 		if h := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c)), "@"); h != "" {

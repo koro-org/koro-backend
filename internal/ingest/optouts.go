@@ -25,10 +25,15 @@ import (
 //   - a platform admin cannot publish one of its events, from any state
 //     (lockToPublish);
 //   - its source cannot bring an event back: what it had withdrawn itself is
-//     hidden by the request from then on (hideSourceEvents);
+//     hidden by the request from then on (hideEvents);
 //   - the posters copied from it are deleted, also from another source's event,
 //     which stays (dropSourcePosters), and a copy under way is dropped
-//     (copyPoster; BE-257).
+//     (copyPoster; BE-257);
+//   - its posts are not read on another account's page either, and what they
+//     left there goes the same way (shared_posts.go; BE-260).
+//
+// Who writes about an account locks in one order: the account (LockAccount),
+// the sources by ID, the events.
 //
 // The club's own acts are not the collection's and are never held: its quick
 // import, and making a listed event its own draft. An event hidden by an
@@ -140,9 +145,13 @@ func (s *service) sourceOptedOut(ctx context.Context, src Source) (bool, error) 
 
 // stillRead locks a source in the caller's transaction, the one that stores
 // what a run read, and reports whether it may: not once its account opted out
-// while the run was under way. The opt-out locks the source too: it waits for
-// this transaction and hides what it stored, or this one waits and sees it.
-func (s *service) stillRead(ctx context.Context, src Source) (bool, error) {
+// while the run was under way, nor the owner of the post it read (nil: the
+// source's own, shared_posts.go). The opt-out locks the source too: it waits
+// for this transaction and hides what it stored, or this one waits and sees it.
+func (s *service) stillRead(ctx context.Context, src Source, owner []byte) (bool, error) {
+	if stays, err := s.ownerStays(ctx, owner); err != nil || !stays {
+		return false, err
+	}
 	if p, _ := accountOf(src); p == "" {
 		return true, nil // a site of its own has no account to leave
 	}
@@ -158,12 +167,18 @@ func (s *service) stillRead(ctx context.Context, src Source) (bool, error) {
 }
 
 // lockToPublish locks an event that an admin is about to make public and
-// reports whether its account opted out. Its source is locked first, in the
-// opt-out's order, so that one of the two sees the other's work.
+// reports whether its account opted out. The owner of its post and its source
+// are locked first, in the opt-out's order, so that one of the two sees the
+// other's work.
 func (s *service) lockToPublish(ctx context.Context, id uuid.UUID) (e ImportedEvent, optedOut bool, err error) {
 	seen, err := s.d.Store.GetEvent(ctx, id)
 	if err != nil {
 		return seen, false, err
+	}
+	if seen.OwnerKey != nil {
+		if err := s.d.Store.LockAccount(ctx, seen.OwnerKey); err != nil {
+			return seen, false, err
+		}
 	}
 	if seen.SourceID != nil {
 		if _, err := s.d.Store.LockSource(ctx, *seen.SourceID); err != nil && !errors.Is(err, errNotFound) {
@@ -178,9 +193,12 @@ func (s *service) lockToPublish(ctx context.Context, id uuid.UUID) (e ImportedEv
 }
 
 // eventOptedOut reports whether the account an event was read from opted out:
-// its source's; for an event whose source is gone (a one-off page), the one
-// its link names.
+// the owner of its post or its source's; for an event whose source is gone (a
+// one-off page), the one its link names.
 func (s *service) eventOptedOut(ctx context.Context, e ImportedEvent) (bool, error) {
+	if left, err := s.ownerLeft(ctx, e.OwnerKey); err != nil || left {
+		return left, err
+	}
 	if e.SourceID != nil {
 		src, err := s.d.Store.GetSource(ctx, *e.SourceID)
 		if err == nil {

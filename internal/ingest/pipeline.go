@@ -765,13 +765,14 @@ type sunk struct {
 // how.near, the same event of the club is completed and the sighting kept, a
 // near one waits (possible_duplicate). An event a source moved is still found
 // by its former day. A new event is stored as built (e), held when its text
-// speaks of a change. Nothing is stored once the source's account opted out.
+// speaks of a change. Nothing is stored once the source's account, or the
+// post's owner, opted out.
 func (s *service) sinkEvent(ctx context.Context, src Source, e ImportedEvent, ref recordRef, b *recordBook, how dedupe) (sunk, error) {
 	var out sunk
 	var rec EventRecord
 	recorded := false
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		if ok, err := s.stillRead(ctx, src); err != nil || !ok {
+		if ok, err := s.stillRead(ctx, src, e.OwnerKey); err != nil || !ok {
 			return err
 		}
 		follow := func(old ImportedEvent, prev EventRecord) error {
@@ -816,8 +817,7 @@ func (s *service) sinkEvent(ctx context.Context, src Source, e ImportedEvent, re
 			return err
 		}
 		if how.near && (old.SourceID == nil || *old.SourceID != src.ID) {
-			if err := s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: old.ID, SourceID: src.ID,
-				URL: e.SourceURL, SeenAt: e.LastSeenAt}); err != nil {
+			if err := s.sighting(ctx, old.ID, e); err != nil {
 				return err
 			}
 		}

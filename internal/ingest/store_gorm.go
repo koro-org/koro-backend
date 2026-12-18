@@ -36,7 +36,7 @@ const (
 	eventCols = `id, source_id, university_id, club_org_id, status, hidden_reason, title, starts_at, ends_at, all_day,
 		location_text, category, source_url, evidence, confidence, fingerprint, promoted_event_id, expires_at,
 		last_seen_at, review_reasons, reject_reason, created_at, updated_at, source_kind, source_handle,
-		source_published_at, registration_url, image_file_id, image_source_id`
+		source_published_at, registration_url, image_file_id, image_source_id, owner_key, image_owner_key`
 )
 
 // constraints maps the named constraints of 000187 onto module errors.
@@ -443,9 +443,9 @@ func (s gormStore) SetEventStatus(ctx context.Context, id uuid.UUID, st Status, 
 // SetEventImage implements Store.
 //
 // cross-org: public imported events.
-func (s gormStore) SetEventImage(ctx context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID) error {
-	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET image_file_id = ?, image_source_id = ? WHERE id = ?`,
-		fileID, sourceID, id)
+func (s gormStore) SetEventImage(ctx context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID, ownerKey []byte) error {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET image_file_id = ?, image_source_id = ?, image_owner_key = ?
+		WHERE id = ?`, fileID, sourceID, ownerKey, id)
 	if res.Error != nil {
 		return wrap("set imported event image", res.Error)
 	}
@@ -467,9 +467,23 @@ func (s gormStore) StaleEventImages(ctx context.Context, now time.Time, limit in
 // left out would outlive the opt-out.
 //
 // cross-org: an opted-out account's posters.
-func (s gormStore) SourceEventImages(ctx context.Context, ids []uuid.UUID, limit int) ([]EventImage, error) {
-	return s.eventImages(ctx, "imported event images of sources", `(image_source_id IN ? OR image_source_id IS NULL)
-		ORDER BY starts_at, id LIMIT ? FOR UPDATE`, ids, limit)
+func (s gormStore) SourceEventImages(ctx context.Context, ids []uuid.UUID, ownerKey []byte, limit int) ([]EventImage, error) {
+	return s.eventImages(ctx, "imported event images of sources", `(image_source_id IN ? OR image_owner_key = ?
+		OR image_source_id IS NULL) ORDER BY starts_at, id LIMIT ? FOR UPDATE`, ids, ownerKey, limit)
+}
+
+// SharedEventSources implements Store.
+//
+// cross-org: the sources that read an account's shared posts.
+func (s gormStore) SharedEventSources(ctx context.Context, ownerKey []byte) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	err := db.Conn(ctx, s.orm).Raw(`SELECT source_id FROM imported_events WHERE owner_key = ? AND source_id IS NOT NULL
+		UNION SELECT image_source_id FROM imported_events WHERE image_owner_key = ? AND image_source_id IS NOT NULL
+		ORDER BY 1`, ownerKey, ownerKey).Scan(&out).Error
+	if err != nil {
+		return nil, wrap("sources of shared posts", err)
+	}
+	return out, nil
 }
 
 // eventImages returns the posters that rest (conditions, order, lock) selects.
@@ -581,6 +595,9 @@ func eventWhere(q *gorm.DB, f EventFilter) *gorm.DB {
 	}
 	if f.SourceID != nil {
 		q = q.Where("source_id = ?", *f.SourceID)
+	}
+	if f.OwnerKey != nil {
+		q = q.Where("owner_key = ?", f.OwnerKey)
 	}
 	if f.From != nil {
 		q = q.Where("starts_at >= ?", *f.From)

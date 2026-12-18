@@ -217,7 +217,7 @@ func applied(old ImportedEvent, prev EventRecord, seen ImportedEvent, changed fa
 		next.RegistrationURL = seen.RegistrationURL
 	}
 	next.SourceID, next.SourceURL, next.SourceKind = seen.SourceID, seen.SourceURL, seen.SourceKind
-	next.SourceHandle, next.SourcePublishedAt = seen.SourceHandle, seen.SourcePublishedAt
+	next.SourceHandle, next.SourcePublishedAt, next.OwnerKey = seen.SourceHandle, seen.SourcePublishedAt, seen.OwnerKey
 	next.Evidence, next.Confidence, next.LastSeenAt = seen.Evidence, seen.Confidence, seen.LastSeenAt
 	next.ExpiresAt = next.End().Add(seen.ExpiresAt.Sub(seen.End())) // the retention
 	return next
@@ -237,8 +237,7 @@ func (s *service) rewrite(ctx context.Context, src Source, old, next ImportedEve
 		if twin != nil {
 			rec.ImportedEventID = twin.ID
 			if twin.SourceID == nil || *twin.SourceID != src.ID {
-				if err := s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: twin.ID, SourceID: src.ID,
-					URL: next.SourceURL, SeenAt: next.LastSeenAt}); err != nil {
+				if err := s.sighting(ctx, twin.ID, next); err != nil {
 					return changeNone, err
 				}
 			}
@@ -283,8 +282,7 @@ func (s *service) rewrite(ctx context.Context, src Source, old, next ImportedEve
 		}
 	}
 	if old.SourceID != nil && *old.SourceID != src.ID {
-		if err := s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: old.ID, SourceID: *old.SourceID,
-			URL: old.SourceURL, SeenAt: old.LastSeenAt}); err != nil {
+		if err := s.sighting(ctx, old.ID, old); err != nil {
 			return changeNone, err
 		}
 	}

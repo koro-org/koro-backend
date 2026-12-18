@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -99,7 +100,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		if i == limit {
 			break
 		}
-		data = append(data, map[string]any{"caption": p.Caption, "timestamp": p.PostedAt.UTC().Format("2006-01-02T15:04:05-0700"),
+		data = append(data, map[string]any{"username": cmp.Or(p.Owner, m[1]), "caption": p.Caption, "timestamp": p.PostedAt.UTC().Format("2006-01-02T15:04:05-0700"),
 			"permalink": p.Permalink, "shortcode": p.ExternalID, "media_type": "CAROUSEL_ALBUM",
 			"media_url": "https://scontent.cdninstagram.com/" + p.ExternalID + ".jpg",
 			"children": map[string]any{"data": []map[string]any{

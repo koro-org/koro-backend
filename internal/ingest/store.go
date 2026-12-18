@@ -162,6 +162,9 @@ type EventFilter struct {
 	// characters, checked by the service).
 	Category   *Category
 	TitleQuery string
+	// OwnerKey keeps the events read from the posts of an account on another
+	// one's page (BE-260).
+	OwnerKey []byte
 }
 
 // EventStore persists imported_events.
@@ -174,8 +177,8 @@ type EventStore interface {
 	// location_text, category, expires_at) and last_seen_at.
 	RefreshEvent(ctx context.Context, e ImportedEvent) error
 	// UpdateEvent writes what a source's change touches (BE-250): the source
-	// columns, the facts, the fingerprint, the evidence, expires_at,
-	// last_seen_at, the status with its hidden_reason and the review reasons;
+	// columns with the post's owner, the facts, the fingerprint, the evidence,
+	// expires_at, last_seen_at, the status with its hidden_reason and the review reasons;
 	// never the poster with its source, the reject reason or the promoted event.
 	UpdateEvent(ctx context.Context, e ImportedEvent) error
 	// GetEvent returns an event or errNotFound.
@@ -197,19 +200,24 @@ type EventStore interface {
 	// summary). The review queue's size is CountReviewQueue.
 	CountEvents(ctx context.Context, f EventFilter) (int, error)
 	ReviewQueueStore
-	// SetEventImage writes the poster (image_file_id) and the source it was
-	// copied from (image_source_id, BE-257), nil and nil to clear them (BE-238),
-	// or returns errNotFound.
-	SetEventImage(ctx context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID) error
+	// SetEventImage writes the poster (image_file_id), the source it was
+	// copied from (image_source_id, BE-257) and the owner of the post when that
+	// is another account (image_owner_key, BE-260), all nil to clear them
+	// (BE-238), or returns errNotFound.
+	SetEventImage(ctx context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID, ownerKey []byte) error
 	// StaleEventImages returns up to limit posters that are not kept, locked in
 	// the transaction: those of the events whose expires_at is at or before now
 	// (BE-238: the purge drops the posters before the events) and those whose
 	// source is not known (BE-257).
 	StaleEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error)
 	// SourceEventImages returns up to limit posters copied from the sources of
-	// ids, or from one that is not known, whatever the event's own source and
-	// status, locked in the transaction (BE-257: an opt-out).
-	SourceEventImages(ctx context.Context, ids []uuid.UUID, limit int) ([]EventImage, error)
+	// ids, from the posts of the account ownerKey wherever they were read, or
+	// from a source that is not known, whatever the event's own source and
+	// status, locked in the transaction (BE-257, BE-260: an opt-out).
+	SourceEventImages(ctx context.Context, ids []uuid.UUID, ownerKey []byte, limit int) ([]EventImage, error)
+	// SharedEventSources returns the sources that brought an event or a poster
+	// from the posts of the account ownerKey, by ID (BE-260).
+	SharedEventSources(ctx context.Context, ownerKey []byte) ([]uuid.UUID, error)
 }
 
 // RecordStore persists imported_event_records (BE-250): what each source last
@@ -294,6 +302,13 @@ type SocialStore interface {
 type OptOutStore interface {
 	// OptedOut returns the handles of p among handles that opted out.
 	OptedOut(ctx context.Context, p Platform, handles []string) (map[string]bool, error)
+	// AccountOptedOut reports whether the account of key (accountKey) opted out
+	// (BE-260).
+	AccountOptedOut(ctx context.Context, key []byte) (bool, error)
+	// LockAccount makes the transactions about the account of key wait for each
+	// other: its opt-out, and one that stores something of its posts (an
+	// advisory lock: no row is created; BE-260).
+	LockAccount(ctx context.Context, key []byte) error
 	// InsertOptOut records an opt-out; created is false when it existed.
 	InsertOptOut(ctx context.Context, o SocialOptOut) (created bool, err error)
 	// ListOptOuts returns the opt-outs matching f after after, newest first

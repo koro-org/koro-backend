@@ -40,7 +40,8 @@ import (
 //     show the fallback cover): the copy is never worth losing the event;
 //   - the event remembers the source the poster came from (image_source_id,
 //     BE-257), which need not be its own: a club's site lists the event, its
-//     Instagram account gave the image;
+//     Instagram account gave the image; and whose post it was when that is a
+//     third account (image_owner_key, BE-260);
 //   - the poster is deleted with its reference: at the end of the event's
 //     retention (ingest.purge_expired), on an admin's delete, on a removal
 //     request and on the opt-out of the account it came from, also when
@@ -157,9 +158,9 @@ func (s *service) poster(ctx context.Context, src Source, post SocialPost, read 
 // copyPoster stores the post's poster for the event eventID and links it,
 // with the source it came from. It runs outside a transaction (files writes
 // object storage first); an unused or unlinked copy is deleted at once. The
-// account may opt out while its image is copied, and the event may be another
-// source's, so the list is read again before the link (stillRead: the source
-// is locked before the event, in the opt-out's order).
+// account, or the post's owner, may opt out while its image is copied, and the
+// event may be another source's, so the list is read again before the link
+// (stillRead: the source is locked before the event, in the opt-out's order).
 func (s *service) copyPoster(ctx context.Context, src Source, post SocialPost, read []DraftImage, c *posterCache,
 	eventID uuid.UUID) {
 	if s.d.Posters == nil {
@@ -176,9 +177,9 @@ func (s *service) copyPoster(ctx context.Context, src Source, post SocialPost, r
 			slog.String("err", err.Error()))
 		return
 	}
-	linked := false
+	linked, owner := false, ownerKey(src, post)
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		if ok, err := s.stillRead(ctx, src); err != nil || !ok {
+		if ok, err := s.stillRead(ctx, src, owner); err != nil || !ok {
 			return err
 		}
 		e, err := s.d.Store.LockEvent(ctx, eventID)
@@ -194,7 +195,7 @@ func (s *service) copyPoster(ctx context.Context, src Source, post SocialPost, r
 			Purpose: files.PurposeIngestPoster}); err != nil {
 			return err
 		}
-		if err := s.d.Store.SetEventImage(ctx, eventID, &id, &src.ID); err != nil {
+		if err := s.d.Store.SetEventImage(ctx, eventID, &id, &src.ID, owner); err != nil {
 			return err
 		}
 		linked = true
@@ -223,7 +224,7 @@ func (s *service) dropPoster(ctx context.Context, a authz.Actor, e ImportedEvent
 	if e.ImageFileID == nil {
 		return nil
 	}
-	if err := s.d.Store.SetEventImage(ctx, e.ID, nil, nil); err != nil && !errors.Is(err, errNotFound) {
+	if err := s.d.Store.SetEventImage(ctx, e.ID, nil, nil, nil); err != nil && !errors.Is(err, errNotFound) {
 		return err
 	}
 	if s.d.Posters == nil {
@@ -249,14 +250,14 @@ func (s *service) dropStalePosters(ctx context.Context, a authz.Actor, now time.
 	return len(refs), errors.Join(err, s.dropPosters(ctx, a, refs))
 }
 
-// dropSourcePosters deletes every poster copied from the sources of ids
-// (locked by the caller, so that no run links another one), or from one that
-// is not known, whoever's event shows it and whatever became of the event: an
-// opt-out takes the account's copies, not the events (BE-257). It returns how
-// many, in the caller's transaction.
-func (s *service) dropSourcePosters(ctx context.Context, a authz.Actor, ids []uuid.UUID) (int, error) {
+// dropSourcePosters deletes every poster copied from the sources of ids or
+// from the posts of owner elsewhere (both locked by the caller, so that no run
+// links another one), or from a source that is not known, whoever's event shows
+// it and whatever became of the event: an opt-out takes the account's copies,
+// not the events (BE-257). It returns how many, in the caller's transaction.
+func (s *service) dropSourcePosters(ctx context.Context, a authz.Actor, ids []uuid.UUID, owner []byte) (int, error) {
 	return db.Drain(ctx, purgeBatch, func(ctx context.Context) (int, error) {
-		refs, err := s.d.Store.SourceEventImages(ctx, ids, purgeBatch)
+		refs, err := s.d.Store.SourceEventImages(ctx, ids, owner, purgeBatch)
 		return len(refs), errors.Join(err, s.dropPosters(ctx, a, refs))
 	})
 }

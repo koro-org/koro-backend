@@ -410,7 +410,8 @@ func checkEvent(e ImportedEvent) error {
 		kind != SourceKindWeb && kind != SourceKindInstagram,
 		e.SourceHandle != nil && !instagramAccountRe.MatchString(*e.SourceHandle),
 		kind == SourceKindWeb && e.SourceHandle != nil, kind == SourceKindInstagram && e.SourceHandle == nil,
-		e.RegistrationURL != nil && !publicHTTPURL(*e.RegistrationURL):
+		e.RegistrationURL != nil && !publicHTTPURL(*e.RegistrationURL),
+		badKey(e.OwnerKey), badKey(e.ImageOwnerKey):
 		return errCheck
 	}
 	for _, r := range e.ReviewReasons {
@@ -420,6 +421,9 @@ func checkEvent(e ImportedEvent) error {
 	}
 	return nil
 }
+
+// badKey: the CHECKs of owner_key and image_owner_key.
+func badKey(key []byte) bool { return key != nil && len(key) != 32 }
 
 // EventByFingerprint implements Store.
 func (s *MemStore) EventByFingerprint(_ context.Context, fp []byte) (ImportedEvent, error) {
@@ -504,14 +508,17 @@ func (s *MemStore) SetEventStatus(_ context.Context, id uuid.UUID, st Status, re
 }
 
 // SetEventImage implements Store.
-func (s *MemStore) SetEventImage(_ context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID) error {
+func (s *MemStore) SetEventImage(_ context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID, ownerKey []byte) error {
+	if badKey(ownerKey) {
+		return errCheck
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, ok := s.events[id]
 	if !ok {
 		return errNotFound
 	}
-	e.ImageFileID, e.ImageSourceID = nil, nil
+	e.ImageFileID, e.ImageSourceID, e.ImageOwnerKey = nil, nil, slices.Clone(ownerKey)
 	if fileID != nil {
 		e.ImageFileID = ptr(*fileID)
 	}
@@ -533,9 +540,30 @@ func (s *MemStore) StaleEventImages(_ context.Context, now time.Time, limit int)
 }
 
 // SourceEventImages implements Store.
-func (s *MemStore) SourceEventImages(_ context.Context, ids []uuid.UUID, limit int) ([]EventImage, error) {
-	return s.eventImages(limit, func(e ImportedEvent) time.Time { return e.StartsAt },
-		func(e ImportedEvent) bool { return e.ImageSourceID == nil || slices.Contains(ids, *e.ImageSourceID) }), nil
+func (s *MemStore) SourceEventImages(_ context.Context, ids []uuid.UUID, ownerKey []byte, limit int) ([]EventImage, error) {
+	return s.eventImages(limit, func(e ImportedEvent) time.Time { return e.StartsAt }, func(e ImportedEvent) bool {
+		return e.ImageSourceID == nil || slices.Contains(ids, *e.ImageSourceID) || sameKey(e.ImageOwnerKey, ownerKey)
+	}), nil
+}
+
+// sameKey is SQL's comparison: NULL equals nothing.
+func sameKey(a, b []byte) bool { return a != nil && bytes.Equal(a, b) }
+
+// SharedEventSources implements Store.
+func (s *MemStore) SharedEventSources(_ context.Context, ownerKey []byte) ([]uuid.UUID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []uuid.UUID
+	for _, e := range s.events {
+		if e.SourceID != nil && sameKey(e.OwnerKey, ownerKey) {
+			out = append(out, *e.SourceID)
+		}
+		if e.ImageSourceID != nil && sameKey(e.ImageOwnerKey, ownerKey) {
+			out = append(out, *e.ImageSourceID)
+		}
+	}
+	slices.SortFunc(out, uuid.UUID.Compare)
+	return slices.Compact(out), nil
 }
 
 // eventImages returns the posters of the events that match, by (at, id).
@@ -573,6 +601,7 @@ func matchEvent(e ImportedEvent, f EventFilter) bool {
 		f.UniversityID != nil && e.UniversityID != *f.UniversityID,
 		f.ClubOrgID != nil && (e.ClubOrgID == nil || *e.ClubOrgID != *f.ClubOrgID),
 		f.SourceID != nil && (e.SourceID == nil || *e.SourceID != *f.SourceID),
+		f.OwnerKey != nil && !sameKey(e.OwnerKey, f.OwnerKey),
 		f.From != nil && e.StartsAt.Before(*f.From), f.To != nil && !e.StartsAt.Before(*f.To),
 		f.EndsAfter != nil && !e.End().After(*f.EndsAfter),
 		f.Category != nil && e.Category != *f.Category,

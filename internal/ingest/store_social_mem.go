@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"slices"
@@ -165,6 +166,21 @@ func (s *MemStore) OptedOut(_ context.Context, p Platform, handles []string) (ma
 	}
 	return out, nil
 }
+
+// AccountOptedOut implements Store.
+func (s *MemStore) AccountOptedOut(_ context.Context, key []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.social.optouts {
+		if bytes.Equal(accountKey(k.platform, k.id), key) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// LockAccount implements Store (nothing to wait for in memory).
+func (*MemStore) LockAccount(context.Context, []byte) error { return nil }
 
 // InsertOptOut implements Store.
 func (s *MemStore) InsertOptOut(_ context.Context, o SocialOptOut) (bool, error) {

@@ -34,8 +34,8 @@ type GraphDiscoveryConfig struct {
 // GraphDiscoveryFeed is the SocialFeed of Meta's Business Discovery (R-006
 // §2.1, the first link: official and free, professional accounts only):
 // one GET /{ig-user-id}?fields=business_discovery.username(x){…} per
-// account, asking only for the posts' public facts (caption, time, link,
-// shortcode, images). Its answers:
+// account, asking only for the posts' public facts (owner, caption, time,
+// link, shortcode, images). Its answers:
 //   - the account's media: ok (posts after Since, at most MaxPosts);
 //   - "cannot find user" (code 110 / subcode 2207013), which is what a
 //     personal account, a private one and a missing one all give:
@@ -104,6 +104,7 @@ type graphAnswer struct {
 }
 
 type graphMedia struct {
+	Username     string `json:"username"` // who created it: another account for a collaboration
 	Caption      string `json:"caption"`
 	Timestamp    string `json:"timestamp"`
 	Permalink    string `json:"permalink"`
@@ -134,7 +135,7 @@ var (
 )
 
 // graphMediaFields are the post fields asked for (public facts only).
-const graphMediaFields = "caption,timestamp,permalink,shortcode,media_type,media_url,thumbnail_url,children{media_type,media_url}"
+const graphMediaFields = "username,caption,timestamp,permalink,shortcode,media_type,media_url,thumbnail_url,children{media_type,media_url}"
 
 // graphTimeLayout is the Graph API's timestamp ("2026-11-20T10:00:00+0000").
 const graphTimeLayout = "2006-01-02T15:04:05-0700"
@@ -206,7 +207,7 @@ func (f *GraphDiscoveryFeed) account(ctx context.Context, a SocialAccount, limit
 		if code == "" {
 			code = shortcodeOf(m.Permalink)
 		}
-		posts = append(posts, SocialPost{Handle: a.Handle, ExternalID: code, Permalink: m.Permalink, PostedAt: at,
+		posts = append(posts, SocialPost{Handle: a.Handle, Owner: m.Username, ExternalID: code, Permalink: m.Permalink, PostedAt: at,
 			Caption: m.Caption, ImageURLs: graphImages(m)})
 	}
 	slices.SortStableFunc(posts, func(x, y SocialPost) int { return y.PostedAt.Compare(x.PostedAt) })

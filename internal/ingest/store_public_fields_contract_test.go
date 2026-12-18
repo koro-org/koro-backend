@@ -1,7 +1,9 @@
 package ingest_test
 
 import (
+	"bytes"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -117,7 +119,7 @@ func publicFieldsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, pub
 				t.Fatal(err)
 			}
 			if i != 3 {
-				if err := st.SetEventImage(ctx, e.ID, new(w.file(t)), source); err != nil {
+				if err := st.SetEventImage(ctx, e.ID, new(w.file(t)), source, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -136,7 +138,7 @@ func publicFieldsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, pub
 			}
 		}
 		of := func(limit int, ids ...uuid.UUID) ([]ingest.EventImage, error) {
-			return st.SourceEventImages(ctx, ids, limit)
+			return st.SourceEventImages(ctx, ids, nil, limit)
 		}
 		got, err := of(10, account.ID)
 		want("the account's and the unknown", got, err, 0, 2, 4)
@@ -172,17 +174,108 @@ func publicFieldsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, pub
 		got, err = st.StaleEventImages(ctx, t0, 10)
 		want("stale with the page's", got, err, 1, 2)
 
-		if err := st.SetEventImage(ctx, evs[0].ID, nil, nil); err != nil {
+		if err := st.SetEventImage(ctx, evs[0].ID, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if e, _ = st.GetEvent(ctx, evs[0].ID); e.ImageFileID != nil || e.ImageSourceID != nil {
 			t.Fatalf("cleared = %v of %v", e.ImageFileID, e.ImageSourceID)
 		}
-		if err := st.SetEventImage(ctx, evs[0].ID, new(w.file(t)), new(uuid.NewV7())); err == nil {
+		if err := st.SetEventImage(ctx, evs[0].ID, new(w.file(t)), new(uuid.NewV7()), nil); err == nil {
 			t.Fatal("a poster of a source that does not exist was stored")
 		}
-		if err := st.SetEventImage(ctx, uuid.NewV7(), nil, nil); !errors.Is(err, ingest.ErrNoRow) {
+		if err := st.SetEventImage(ctx, uuid.NewV7(), nil, nil, nil); !errors.Is(err, ingest.ErrNoRow) {
 			t.Fatalf("no such event = %v", err)
+		}
+	})
+
+	t.Run("owners of shared posts", func(t *testing.T) { // BE-260, 000208
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		club := w.club(t, uni)
+		account, other := socialSource(uni, club, "okunan_"+next()), socialSource(uni, club, "baska_"+next())
+		for _, r := range []ingest.Source{account, other} {
+			if _, _, err := st.InsertSource(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		owner := "ortak_" + next()
+		key, stranger := ingest.AccountKeyForTest(ingest.PlatformInstagram, owner), fp("stranger")
+
+		// By start: read from the owner's post; another's event with the owner's
+		// poster; a stranger's post and poster; the account's own.
+		var evs []ingest.ImportedEvent
+		for i, c := range []struct {
+			source      uuid.UUID
+			owner, from []byte
+		}{{account.ID, key, nil}, {account.ID, nil, key}, {account.ID, stranger, stranger}, {account.ID, nil, nil}} {
+			e := importedEvent(uni, &club, t0.Add(time.Duration(i+1)*time.Hour).Truncate(time.Microsecond))
+			e.SourceID, e.OwnerKey = &c.source, c.owner
+			if err := st.InsertEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			if i > 0 {
+				if err := st.SetEventImage(ctx, e.ID, new(w.file(t)), &other.ID, c.from); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := st.GetEvent(ctx, e.ID)
+			if err != nil || !bytes.Equal(got.OwnerKey, c.owner) || !bytes.Equal(got.ImageOwnerKey, c.from) {
+				t.Fatalf("event %d = %x %x %v", i, got.OwnerKey, got.ImageOwnerKey, err)
+			}
+			evs = append(evs, got)
+		}
+		if got, err := st.ListEvents(ctx, ingest.EventFilter{OwnerKey: key}, nil, 10); err != nil || len(got) != 1 || got[0].ID != evs[0].ID {
+			t.Errorf("events of the owner = %+v %v", got, err)
+		}
+		if got, err := st.SourceEventImages(ctx, nil, key, 10); err != nil || len(got) != 1 || got[0].EventID != evs[1].ID {
+			t.Errorf("posters of the owner = %+v %v", got, err)
+		}
+		if got, err := st.SharedEventSources(ctx, key); err != nil || !slices.Equal(got, sourceIDs(account.ID, other.ID)) {
+			t.Errorf("sources = %v %v", got, err)
+		}
+		if got, err := st.SharedEventSources(ctx, fp("nobody")); err != nil || len(got) != 0 {
+			t.Errorf("sources of nobody = %v %v", got, err)
+		}
+
+		// A change writes the owner of the post it came from; the poster keeps its own.
+		e := evs[1]
+		e.Title, e.OwnerKey, e.ImageOwnerKey = "Başka ad", stranger, nil
+		if err := st.UpdateEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if e, _ = st.GetEvent(ctx, e.ID); !bytes.Equal(e.OwnerKey, stranger) || !bytes.Equal(e.ImageOwnerKey, key) {
+			t.Errorf("after a change = %x %x", e.OwnerKey, e.ImageOwnerKey)
+		}
+		e.OwnerKey = nil
+		if err := st.UpdateEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetEventImage(ctx, e.ID, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if e, _ = st.GetEvent(ctx, e.ID); e.OwnerKey != nil || e.ImageOwnerKey != nil {
+			t.Errorf("cleared = %x %x", e.OwnerKey, e.ImageOwnerKey)
+		}
+		bad := importedEvent(uni, &club, t0.Add(time.Hour))
+		bad.OwnerKey = []byte(owner)
+		wantStatus(t, st.InsertEvent(ctx, bad), 422)
+
+		// The opt-out list answers for a key as for a name, and the lock needs no row.
+		if err := st.LockAccount(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			platform ingest.Platform
+			want     bool
+		}{{ingest.PlatformX, false}, {ingest.PlatformInstagram, true}} {
+			if _, err := st.InsertOptOut(ctx, ingest.SocialOptOut{Platform: c.platform, Handle: owner}); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := st.AccountOptedOut(ctx, key); err != nil || out != c.want {
+				t.Errorf("after the opt-out on %s = %v %v, want %v", c.platform, out, err, c.want)
+			}
 		}
 	})
 

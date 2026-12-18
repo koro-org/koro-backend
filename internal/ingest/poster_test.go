@@ -82,7 +82,7 @@ func posterJPEG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func newPosterEnv(t *testing.T, cfg ingest.Config) *posterEnv {
+func newPosterEnv(t *testing.T, cfg ingest.Config, opts ...func(*ingest.Deps)) *posterEnv {
 	t.Helper()
 	clk := clock.NewFake(t0)
 	fs := files.NewMemStore(clk.Now)
@@ -97,7 +97,7 @@ func newPosterEnv(t *testing.T, cfg ingest.Config) *posterEnv {
 		t.Fatal(err)
 	}
 	p.fileMod, p.files = fm, fm.Service
-	p.socialEnv = newSocialEnv(t, cfg, "robotik", func(d *ingest.Deps) { d.Posters = p })
+	p.socialEnv = newSocialEnv(t, cfg, "robotik", append(opts, func(d *ingest.Deps) { d.Posters = p })...)
 	p.fetch.Set(p.img, ingest.Page{ContentType: "image/jpeg", Body: posterJPEG(t)})
 	p.setScript(func(ingest.DraftRequest) ([]ingest.DraftCandidate, error) {
 		return []ingest.DraftCandidate{workshop(0.95)}, nil

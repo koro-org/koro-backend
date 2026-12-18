@@ -165,10 +165,12 @@ type OptOutResult struct {
 // pause (optout), their events that are public or waiting are hidden
 // (removal_request) and what they left elsewhere (the processed posts, the
 // sightings of other sources' events, the posters those events show: BE-257)
-// is deleted, in one transaction with the audit records (one per
-// paused source; the opt-out's own record names the platform only). The
-// request's contact details are never stored here. A name the platform does
-// not give (a YouTube @name) would stop nothing: 422 on the field.
+// is deleted. What its posts left on another account's page goes the same way,
+// though that account's source runs on (shared_posts.go, BE-260). All in one
+// transaction with the audit records (one per paused source; the opt-out's own
+// record names the platform only). The request's contact details are never
+// stored here. A name the platform does not give (a YouTube @name) would stop
+// nothing: 422 on the field.
 func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, in OptOutInput) (OptOutResult, error) {
 	if err := authz.Can(ctx, a, authz.IngestSourceUpdate, adminSurface); err != nil {
 		return OptOutResult{}, err
@@ -187,28 +189,27 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 			return err
 		}
 		out.Created = created
+		key := accountKey(in.Platform, handle)
+		if err := s.d.Store.LockAccount(ctx, key); err != nil {
+			return err
+		}
 		srcs, err := s.accountSources(ctx, in.Platform, handle)
 		if err != nil {
 			return err
 		}
-		// Every source before any event: the order of the runs (stillRead).
 		ids := make([]uuid.UUID, len(srcs))
 		for i, src := range srcs {
-			paused, err := s.pauseOptedOut(ctx, src.ID)
-			if err != nil {
-				return err
-			}
-			if paused {
-				out.SourcesPaused++
-			}
 			ids[i] = src.ID
 		}
-		posters, err := s.dropSourcePosters(ctx, a, ids)
+		if out.SourcesPaused, err = s.lockOptedOut(ctx, ids, key); err != nil {
+			return err
+		}
+		posters, err := s.dropSourcePosters(ctx, a, ids, key)
 		if err != nil {
 			return err
 		}
 		for _, src := range srcs {
-			n, err := s.hideSourceEvents(ctx, a, src.ID)
+			n, err := s.hideEvents(ctx, a, EventFilter{SourceID: &src.ID})
 			if err != nil {
 				return err
 			}
@@ -221,10 +222,15 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 				return err
 			}
 		}
+		shared, err := s.hideEvents(ctx, a, EventFilter{OwnerKey: key})
+		if err != nil {
+			return err
+		}
+		out.EventsHidden += shared
 		return s.d.Audit.Log(ctx, audit.Event{
 			Action: string(authz.IngestSourceUpdate), Outcome: audit.Success, ResourceType: resourceOptOut,
 			Metadata: map[string]any{"platform": string(in.Platform), "created": created, "sources_paused": out.SourcesPaused,
-				"posters_deleted": posters},
+				"posters_deleted": posters, "shared_events_hidden": shared},
 		}.By(a))
 	})
 	if err != nil {
@@ -238,6 +244,36 @@ const resourceOptOut = "ingest_social_optout"
 
 // maxAccountSources bounds the sources of one account (one per adapter).
 const maxAccountSources = 20
+
+// lockOptedOut locks every source an opt-out touches before any event, the
+// order of the runs (stillRead), and by ID, the order of another opt-out: the
+// account's own (ids), which it pauses, and those that read its posts on
+// another account's page (key), which run on. It returns how many it paused.
+func (s *service) lockOptedOut(ctx context.Context, ids []uuid.UUID, key []byte) (int, error) {
+	shared, err := s.d.Store.SharedEventSources(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	all := slices.Concat(ids, shared)
+	slices.SortFunc(all, uuid.UUID.Compare)
+	n := 0
+	for _, id := range slices.Compact(all) {
+		if !slices.Contains(ids, id) {
+			if _, err := s.d.Store.LockSource(ctx, id); err != nil && !errors.Is(err, errNotFound) {
+				return n, err
+			}
+			continue
+		}
+		paused, err := s.pauseOptedOut(ctx, id)
+		if err != nil {
+			return n, err
+		}
+		if paused {
+			n++
+		}
+	}
+	return n, nil
+}
 
 // pauseOptedOut pauses a source while its opt-out holds (optout).
 func (s *service) pauseOptedOut(ctx context.Context, id uuid.UUID) (bool, error) {
@@ -256,19 +292,20 @@ func (s *service) pauseOptedOut(ctx context.Context, id uuid.UUID) (bool, error)
 	return true, s.d.Store.UpdateSource(ctx, src)
 }
 
-// hideSourceEvents hides a source's events that are public or waiting for
-// review (removal_request: the account's owner asked) and returns how many.
-// One the source had withdrawn is hidden by the request too, or another source
-// that states it could bring it back (BE-253). A poster another account gave
-// them goes too (BE-238; a acts; the account's own are gone already,
+// hideEvents hides the events of an account that opted out, a source's or the
+// ones read from its shared posts (of), that are public or waiting for review
+// (removal_request: the account's owner asked) and returns how many. One the
+// source had withdrawn is hidden by the request too, or another source that
+// states it could bring it back (BE-253). A poster another account gave them
+// goes too (BE-238; a acts; the account's own are gone already,
 // dropSourcePosters); an event the club made its own is the club's.
-func (s *service) hideSourceEvents(ctx context.Context, a authz.Actor, id uuid.UUID) (int, error) {
+func (s *service) hideEvents(ctx context.Context, a authz.Actor, of EventFilter) (int, error) {
 	n := 0
 	var after *EventAfter
 	reason := HiddenByRequest
+	of.Statuses = []Status{StatusImported, StatusPendingReview, StatusHidden, StatusRejected}
 	for {
-		evs, err := s.d.Store.ListEvents(ctx, EventFilter{SourceID: &id,
-			Statuses: []Status{StatusImported, StatusPendingReview, StatusHidden, StatusRejected}}, after, purgeBatch)
+		evs, err := s.d.Store.ListEvents(ctx, of, after, purgeBatch)
 		if err != nil {
 			return n, err
 		}

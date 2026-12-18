@@ -85,7 +85,11 @@ func trustOf(provider string) float64 {
 
 // postCount is a social post metric label (koro_ingest_social_posts_total).
 var allPostCounts = [...]string{"unchanged", string(PostFiltered), string(PostNoEvent), string(PostImported),
-	string(PostQueued), string(PostMerged), string(PostRejected), "failed"}
+	string(PostQueued), string(PostMerged), string(PostRejected), "failed", postOptedOut}
+
+// postOptedOut counts the posts not read because their owner opted out
+// (shared_posts.go): no outcome, nothing of them is kept.
+const postOptedOut = "opted_out"
 
 func (c *counters) post(label string) {
 	for i, x := range allPostCounts {
@@ -100,9 +104,9 @@ func (c *counters) post(label string) {
 var errPostExtract = errors.New("ingest: social post extraction failed")
 
 // accountPosts processes an account's posts, oldest first, and returns the
-// cursor (the newest post processed) and whether the spend cap stopped the
-// poll. A failed extractor call stops the account (extract_error, not its
-// fault); a store error stops the poll.
+// cursor (the newest post processed, or left out because its owner opted out)
+// and whether the spend cap stopped the poll. A failed extractor call stops the
+// account (extract_error, not its fault); a store error stops the poll.
 func (s *service) accountPosts(ctx context.Context, p Platform, src Source, posts []SocialPost, st *runState,
 	res *SocialResult) (*time.Time, string, error) {
 	var cursor *time.Time
@@ -127,6 +131,17 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 	}
 	for _, post := range posts {
 		st.run.Found++
+		owner := ownerKey(src, post)
+		left, err := s.ownerLeft(ctx, owner)
+		if err != nil {
+			return cursor, "", err
+		}
+		if left {
+			s.m.post(postOptedOut)
+			t := post.PostedAt
+			cursor = &t
+			continue
+		}
 		sum := sha256.Sum256([]byte(post.Caption))
 		if h, ok := seen[post.ExternalID]; ok && bytes.Equal(h, sum[:]) {
 			s.m.post("unchanged")
@@ -152,8 +167,12 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 		res.Posts++
 		read := false
 		if err := s.d.Tx.WithTx(ctx, func(ctx context.Context) (err error) {
-			if read, err = s.stillRead(ctx, src); err != nil || !read {
+			stays, err := s.ownerStays(ctx, owner)
+			if err != nil {
 				return err
+			}
+			if read, err = s.stillRead(ctx, src, nil); err != nil || !read || !stays {
+				return err // !stays: the post's owner left meanwhile, the account's other posts are read
 			}
 			return s.d.Store.UpsertSocialPost(ctx, SocialPostRow{Platform: p, ExternalID: post.ExternalID, SourceID: src.ID,
 				PostedAt: post.PostedAt, CaptionSHA256: sum[:], ProcessedAt: s.now(), Outcome: outcome})
@@ -396,6 +415,7 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 		Title: ev.Title, StartsAt: ev.StartsAt.UTC(), EndsAt: db.UTCPtr(ev.EndsAt), AllDay: ev.AllDay, Category: ev.Category,
 		SourceURL: clip(post.Permalink, 2048), Evidence: ev.Evidence, Confidence: round2(ev.Confidence),
 		Fingerprint: fingerprint(src.UniversityID, club, ev.StartsAt, ev.Title), LastSeenAt: s.now(),
+		OwnerKey: ownerKey(src, post),
 	}
 	if ev.Location != "" {
 		e.LocationText = &ev.Location

@@ -29,6 +29,9 @@ import (
 //	       (its own org and its clubs). directory (L6) builds after orgs
 //	       and sets it in wire_directory.go (BE-020). Read at call time;
 //	       nil → the filter matches nothing.
+//	clubUniversities  the university of each club of listMyMemberships.
+//	       directory (L6) sets it in wire_directory.go (BE-248). Read at
+//	       call time; nil → no university.
 //	graduatedUsers  the graduated students among a list of users, for
 //	       orgs.admin_sweep. students (L7) sets it in wire_students.go
 //	       (BE-023). Read at call time; nil → the sweep checks the student
@@ -64,10 +67,11 @@ type orgsWiring struct {
 	tx      db.TxManager
 	deriver *crypto.Deriver
 
-	universityOrgs func(ctx context.Context, universityID uuid.UUID) ([]uuid.UUID, error)
-	graduatedUsers func(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]bool, error)
-	avatarURLs     func(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error)
-	logoKeeper     orgs.LogoKeeper
+	universityOrgs   func(ctx context.Context, universityID uuid.UUID) ([]uuid.UUID, error)
+	graduatedUsers   func(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]bool, error)
+	clubUniversities orgs.ClubUniversities
+	avatarURLs       func(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	logoKeeper       orgs.LogoKeeper
 
 	students orgs.Students
 
@@ -128,6 +132,12 @@ func (w *orgsWiring) build(c *container) error {
 				return nil, nil
 			}
 			return w.universityOrgs(ctx, universityID)
+		},
+		ClubUniversities: func(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]orgs.ClubUniversity, error) {
+			if w.clubUniversities == nil {
+				return map[uuid.UUID]orgs.ClubUniversity{}, nil
+			}
+			return w.clubUniversities(ctx, orgIDs)
 		},
 		Graduated: func(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
 			if w.graduatedUsers == nil {

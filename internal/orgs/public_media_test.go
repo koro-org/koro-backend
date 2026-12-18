@@ -3,7 +3,9 @@ package orgs_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -228,5 +230,69 @@ func TestOrgs_OrgCards(t *testing.T) {
 	noFiles.withLogo(t, c, orgs.StatusActive)
 	if got, err := noFiles.svc.OrgCards(t.Context(), []uuid.UUID{c}); err != nil || got[c].Name != "Dosyasız Kulüp" || got[c].LogoURL != "" {
 		t.Fatalf("without files = %+v, %v", got, err)
+	}
+}
+
+// TestListMyMemberships_ClubUniversity (BE-248): my clubs name their
+// university, read in one call per page; a company and a club the directory
+// does not know have none; a directory that cannot answer, or is not wired,
+// leaves the label out and the list stands.
+func TestListMyMemberships_ClubUniversity(t *testing.T) {
+	t.Parallel()
+	var (
+		asked [][]uuid.UUID
+		fail  error
+		unis  = map[uuid.UUID]orgs.ClubUniversity{}
+	)
+	e := newEnv(t, func(d *orgs.Deps) {
+		d.ClubUniversities = func(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.ClubUniversity, error) {
+			asked = append(asked, ids)
+			return unis, fail
+		}
+	})
+	ctx := t.Context()
+	robotics, chess := e.club(t, "Robotik Kulübü", "open", false), e.club(t, "Satranç Kulübü", "open", false)
+	unknown := e.club(t, "Yeni Kulüp", "open", false)
+	uni := orgs.ClubUniversity{ID: uuid.NewV7(), Name: "Örnek Üniversitesi", ShortName: "ÖÜ"}
+	unis[robotics], unis[chess] = uni, orgs.ClubUniversity{ID: uuid.NewV7(), Name: "Kısa Adsız Üniversite"}
+	company, me := e.company(t, "Örnek Şirket")
+	for _, club := range []uuid.UUID{robotics, chess, unknown} {
+		now := e.clk.Now()
+		if _, err := e.store.InsertMember(ctx, orgs.Membership{ID: uuid.NewV7(), OrgID: club, UserID: me.UserID,
+			Role: authz.MemberMember, Status: orgs.MemberActive, Source: orgs.SourceJoinRequest, JoinedAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() map[string]*orgs.MembershipUniversityDTO {
+		t.Helper()
+		p, err := e.svc.ListMyMemberships(ctx, me, orgs.MyMembershipQuery{})
+		if err != nil || len(p.Items) != 4 {
+			t.Fatalf("ListMyMemberships = %+v, %v", p, err)
+		}
+		out := map[string]*orgs.MembershipUniversityDTO{}
+		for _, x := range p.Items {
+			d := orgs.ToMyMembershipDTO(x)
+			out[d.Org.OrgID] = d.Org.University
+		}
+		return out
+	}
+	got := list()
+	if len(asked) != 1 || len(asked[0]) != 3 || slices.Contains(asked[0], company.Org.ID) {
+		t.Fatalf("asked = %v, want the three clubs in one call", asked)
+	}
+	if u := got[robotics.String()]; u == nil || *u != (orgs.MembershipUniversityDTO{UniversityID: uni.ID.String(), Name: uni.Name, ShortName: "ÖÜ"}) {
+		t.Fatalf("university = %+v", u)
+	}
+	if u := got[chess.String()]; u == nil || u.Name != "Kısa Adsız Üniversite" || u.ShortName != "" {
+		t.Fatalf("university without a short name = %+v", u)
+	}
+	if got[unknown.String()] != nil || got[company.Org.ID.String()] != nil {
+		t.Fatalf("a company or an unknown club names a university: %+v", got)
+	}
+	unis, fail = nil, errors.New("directory is down")
+	for id, u := range list() {
+		if u != nil {
+			t.Fatalf("%s names %+v without the directory", id, u)
+		}
 	}
 }

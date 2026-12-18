@@ -35,7 +35,8 @@ func (w *directoryWiring) useMemStore() {
 
 // TestWire_DirectoryFillsHooks pins what directory binds in build (BE-001
 // R4): hooks.domainResolver (identity), hooks.clubInfo (orgs joinClub) and
-// orgs' universityOrgs (searchOrgs?university_id), all answering from the
+// orgs' universityOrgs (searchOrgs?university_id) and clubUniversities
+// (listMyMemberships), all answering from the
 // directory store; the sensitivity request task is registered.
 func TestWire_DirectoryFillsHooks(t *testing.T) {
 	t.Parallel()
@@ -93,5 +94,9 @@ func TestWire_DirectoryFillsHooks(t *testing.T) {
 	ids, err := c.orgs.universityOrgs(ctx, uniID)
 	if err != nil || !slices.Equal(ids, []uuid.UUID{u.OrgID, clubOrg}) {
 		t.Fatalf("universityOrgs = %v, %v", ids, err)
+	}
+	unis, err := c.orgs.clubUniversities(ctx, []uuid.UUID{clubOrg, u.OrgID})
+	if err != nil || len(unis) != 1 || unis[clubOrg] != (orgs.ClubUniversity{ID: uniID, Name: "Kanca Üniversitesi"}) {
+		t.Fatalf("clubUniversities = %+v, %v", unis, err)
 	}
 }

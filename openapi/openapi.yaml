@@ -10512,9 +10512,25 @@ components:
           type: string
         org_id:
           type: string
+        university:
+          $ref: "#/components/schemas/MembershipUniversityDTO"
+          description: A club's university (name, short name); absent for another org. Carried by listMyMemberships only (BE-248)
       required:
         - org_id
         - kind
+        - name
+      type: object
+    MembershipUniversityDTO:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        short_name:
+          type: string
+        university_id:
+          type: string
+      required:
+        - university_id
         - name
       type: object
     MessageDTO:
@@ -26155,7 +26171,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/payouts/{payout_id}:
     get:
-      description: "The payout with its eyes, its items and, once paid, the receipt URL. The IBAN snapshot is masked (BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban."
+      description: "The payout with its eyes, its items and, once paid, the receipt URL. The IBAN snapshot is masked (BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban. Platform staff who belong to the payee's organization, or to the organization the money is paid to (the platform organization aside), read the payout without receipt_url and receipt_url_expires_at: the receipt may show the IBAN (BE-248)."
       operationId: adminGetPayout
       parameters:
         - in: path
@@ -34869,7 +34885,7 @@ paths:
       x-koro-surface: self
   /api/v1/me/memberships:
     get:
-      description: "Sensitive club memberships included (only for their owner). Default: pending and active."
+      description: "Sensitive club memberships included (only for their owner). Default: pending and active. A club names its university (org.university)."
       operationId: listMyMemberships
       parameters:
         - description: Page size
@@ -39938,7 +39954,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: org
     patch:
-      description: "If-Match with the ETag of getOrgLegalParty is required: missing → 428, stale → 412. A change to a verified (or rejected) party sends it back to pending_verification; orders keep their own snapshot."
+      description: "If-Match with the ETag of getOrgLegalParty is required: missing → 428, stale → 412. A change to a verified (or rejected) party sends it back to pending_verification; orders keep their own snapshot. Finance and platform admins who belong to this organization act with that membership only; those who belong to another organization of the party (its own, or one that is paid through it) are refused as platform staff: 403 forbidden, before any re-authentication proof and recorded in the audit log (another admin does it). The platform organization does not count."
       operationId: updateLegalParty
       parameters:
         - description: Organization ID (an unknown or malformed ID is 404)
@@ -40000,7 +40016,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/legal-parties/{party_id}/documents:
     post:
-      description: file_id is a party_document upload (createUpload, then completeUpload) of the caller or of this organization; any other file is 422. Finance verifies the document later.
+      description: "file_id is a party_document upload (createUpload, then completeUpload) of the caller or of this organization; any other file is 422. Finance verifies the document later. Finance and platform admins who belong to this organization act with that membership only; those who belong to another organization of the party (its own, or one that is paid through it) are refused as platform staff: 403 forbidden, before any re-authentication proof and recorded in the audit log (another admin does it). The platform organization does not count."
       operationId: uploadLegalPartyDocument
       parameters:
         - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
@@ -40119,7 +40135,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/legal-parties/{party_id}/documents/{document_id}/replace-file:
     post:
-      description: "The people and checks of uploadLegalPartyDocument; file_id is a party_document upload of the caller or of this organization (422 otherwise). The caller becomes the document's uploader and a verification is reset (another finance admin verifies the new file; 06 H-60). A document of another party is 404. Only when the file was rejected after its upload (found infected or not processable: its state is rejected; 409 files.not_rejected otherwise); 409 files.rejected, files.not_clean or files.already_attached for the new file. The rejected file stays on record (audit operation replace_rejected_file with both file IDs). Idempotency-Key optional."
+      description: "The people and checks of uploadLegalPartyDocument; file_id is a party_document upload of the caller or of this organization (422 otherwise). The caller becomes the document's uploader and a verification is reset (another finance admin verifies the new file; 06 H-60). A document of another party is 404. Only when the file was rejected after its upload (found infected or not processable: its state is rejected; 409 files.not_rejected otherwise); 409 files.rejected, files.not_clean or files.already_attached for the new file. The rejected file stays on record (audit operation replace_rejected_file with both file IDs). Idempotency-Key optional. Finance and platform admins who belong to this organization act with that membership only; those who belong to another organization of the party (its own, or one that is paid through it) are refused as platform staff: 403 forbidden, before any re-authentication proof and recorded in the audit log (another admin does it). The platform organization does not count."
       operationId: replaceLegalPartyDocumentFile
       parameters:
         - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
@@ -41359,7 +41375,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: org
     post:
-      description: "Requires re-authentication (reauth). The account waits for four eyes (pending_verification: a finance or platform admin checks the evidence and the holder, a different one approves); no money goes to it before. An invalid IBAN is 422 parties.iban_invalid, a pending submission of the payee 409 parties.bank_account_pending. Every admin of the organization and every finance admin is notified."
+      description: "Requires re-authentication (reauth). The account waits for four eyes (pending_verification: a finance or platform admin checks the evidence and the holder, a different one approves); no money goes to it before. An invalid IBAN is 422 parties.iban_invalid, a pending submission of the payee 409 parties.bank_account_pending. Every admin of the organization and every finance admin is notified. Finance and platform admins who belong to this organization act with that membership only; those who belong to the organization that is the payee's legal party are refused as platform staff: 403 forbidden, before any re-authentication proof and recorded in the audit log (another admin does it). The platform organization does not count."
       operationId: submitPayeeBankAccount
       parameters:
         - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
@@ -41426,7 +41442,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/payees/{payee_id}/bank-accounts/{bank_account_id}/replace-evidence:
     post:
-      description: "Requires re-authentication; the people of submitPayeeBankAccount. Only while the account waits for an eye (409 parties.invalid_state; an approved account is submitted again), and an admin submission only by finance or platform admins (409). evidence_file_id is a bank_account_evidence upload of this organization or of the caller (422). An org submission waiting for the second eye goes back to pending_verification; the IBAN, the holder and the submitter do not change, and whoever uploaded the evidence may not verify or approve the account (403 authz.four_eyes_violation). An account of another payee is 404. Only when the file was rejected after its upload (found infected or not processable: its state is rejected; 409 files.not_rejected otherwise); 409 files.rejected, files.not_clean or files.already_attached for the new file. The rejected file stays on record (audit operation replace_rejected_file with both file IDs). Idempotency-Key optional."
+      description: "Requires re-authentication; the people of submitPayeeBankAccount. Only while the account waits for an eye (409 parties.invalid_state; an approved account is submitted again), and an admin submission only by finance or platform admins (409). evidence_file_id is a bank_account_evidence upload of this organization or of the caller (422). An org submission waiting for the second eye goes back to pending_verification; the IBAN, the holder and the submitter do not change, and whoever uploaded the evidence may not verify or approve the account (403 authz.four_eyes_violation). An account of another payee is 404. Only when the file was rejected after its upload (found infected or not processable: its state is rejected; 409 files.not_rejected otherwise); 409 files.rejected, files.not_clean or files.already_attached for the new file. The rejected file stays on record (audit operation replace_rejected_file with both file IDs). Idempotency-Key optional. Finance and platform admins who belong to this organization act with that membership only; those who belong to the organization that is the payee's legal party are refused as platform staff: 403 forbidden, before any re-authentication proof and recorded in the audit log (another admin does it). The platform organization does not count."
       operationId: replacePayeeBankAccountEvidence
       parameters:
         - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"

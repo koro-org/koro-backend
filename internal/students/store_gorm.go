@@ -274,13 +274,25 @@ func (s gormStore) DeleteProfile(ctx context.Context, userID uuid.UUID) (bool, e
 //
 // cross-org: privacy settings belong to no org (02 §9.2).
 func (s gormStore) GetPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error) {
+	return takePrivacy("get privacy", db.Conn(ctx, s.orm).Where("user_id = ?", userID))
+}
+
+// LockStoredPrivacy implements Store.
+//
+// cross-org: privacy settings belong to no org (02 §9.2).
+func (s gormStore) LockStoredPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error) {
+	q := db.Conn(ctx, s.orm).Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).Where("user_id = ?", userID)
+	return takePrivacy("lock stored privacy", q)
+}
+
+func takePrivacy(op string, q *gorm.DB) (Privacy, error) {
 	var p Privacy
-	err := db.Conn(ctx, s.orm).Select(privacyCols).Where("user_id = ?", userID).Take(&p).Error
+	err := q.Select(privacyCols).Take(&p).Error
 	switch {
 	case db.IsNotFound(err):
 		return Privacy{}, ErrNotFound
 	case err != nil:
-		return Privacy{}, wrap("get privacy", err)
+		return Privacy{}, wrap(op, err)
 	}
 	return p, nil
 }

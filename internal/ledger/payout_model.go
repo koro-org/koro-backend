@@ -144,8 +144,9 @@ type PayoutItemView struct {
 	Amount      int64
 }
 
-// PayoutView is a payout with its items. ReceiptURL is set on the org
-// surface for a paid payout (a 5-minute download URL of the receipt);
+// PayoutView is a payout with its items. ReceiptURL is set for a paid payout
+// (a 5-minute download URL of the receipt), not for a party of it on the
+// admin surface (AdminGetPayout);
 // ReceiptState is the state of its receipt file (BE-154: rejected → the
 // receipt is uploaded again, adminReplacePayoutReceipt).
 type PayoutView struct {

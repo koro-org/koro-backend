@@ -31,7 +31,7 @@ func registerEvidence(api huma.API, h handler) {
 		Summary: "Upload a legal party document's file again",
 		Description: "The people and checks of uploadLegalPartyDocument; file_id is a party_document upload of the caller or " +
 			"of this organization (422 otherwise). The caller becomes the document's uploader and a verification is reset " +
-			"(another finance admin verifies the new file; 06 H-60). A document of another party is 404." + replaceNote,
+			"(another finance admin verifies the new file; 06 H-60). A document of another party is 404." + replaceNote + " " + orgPartyNote,
 	}, op.Meta{Action: string(authz.PartiesDocumentUpload), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyOptional},
 		h.replaceDocumentFile)
 
@@ -53,7 +53,7 @@ func registerEvidence(api huma.API, h handler) {
 			"finance or platform admins (409). evidence_file_id is a bank_account_evidence upload of this organization or " +
 			"of the caller (422). An org submission waiting for the second eye goes back to pending_verification; the " +
 			"IBAN, the holder and the submitter do not change, and whoever uploaded the evidence may not verify or approve " +
-			"the account (403 authz.four_eyes_violation). An account of another payee is 404." + replaceNote,
+			"the account (403 authz.four_eyes_violation). An account of another payee is 404." + replaceNote + " " + orgPayeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountSubmit), Surface: op.SurfaceOrg, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.replaceAccountEvidence)
 }

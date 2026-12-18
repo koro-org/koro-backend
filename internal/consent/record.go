@@ -296,7 +296,8 @@ func recordEvent(c Consent, by authz.Actor) audit.Event {
 // transaction (ADR-0009, O) for every purpose (BE-104, T-355: its
 // consumers filter by purpose — consent.submit_iys delivers the
 // submission of a requires_iys purpose and does nothing for the others,
-// students.clear_contact_shares acts on a contact_info_share withdrawal).
+// students.clear_contact_shares acts on a withdrawal of contact_info_share,
+// the shares and the setting, or of discovery_profile, the setting; BE-246).
 // A requires_iys purpose also gets its pending İYS submission, in the
 // same transaction.
 func (s *service) emitRecorded(ctx context.Context, p PurposeDef, c Consent) error {

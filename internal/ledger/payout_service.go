@@ -137,6 +137,20 @@ func (s *service) payeeOrgs(ctx context.Context, py parties.Payee) ([]uuid.UUID,
 	return parties.StakeholderOrgs(py, lp), nil
 }
 
+// payoutOrgs returns the orgs with a stake in payout p: the payeeOrgs of
+// its payee and the org it was made for.
+func (s *service) payoutOrgs(ctx context.Context, p Payout) ([]uuid.UUID, error) {
+	py, err := s.d.Payees.Get(ctx, p.PayeeID)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: payee of payout %s: %w", p.ID, err)
+	}
+	orgs, err := s.payeeOrgs(ctx, py)
+	if err != nil {
+		return nil, err
+	}
+	return append(orgs, p.OrgID), nil
+}
+
 // payoutDenied is the denied record of act on payout p, refused for its
 // proof (reauth) or by the party rule; op names the operation of an action
 // that has more than one ("" otherwise).
@@ -157,17 +171,13 @@ func (s *service) decided(ctx context.Context, a authz.Actor, act authz.Action, 
 	if err != nil {
 		return Payout{}, err
 	}
-	py, err := s.d.Payees.Get(ctx, p.PayeeID)
-	if err != nil {
-		return Payout{}, fmt.Errorf("ledger: payee of payout %s: %w", p.ID, err)
-	}
-	orgs, err := s.payeeOrgs(ctx, py)
+	orgs, err := s.payoutOrgs(ctx, p)
 	if err != nil {
 		return Payout{}, err
 	}
-	r := payoutResource(p, orgs...)
-	if act != authz.LedgerPayoutApprove { // the other actions live on the admin surface
-		r = authz.DecisionResource(p.ID, append(orgs, p.OrgID)...)
+	r := authz.DecisionResource(p.ID, orgs...) // the other actions live on the admin surface
+	if act == authz.LedgerPayoutApprove {
+		r = payoutResource(p, orgs...)
 	}
 	return p, audit.CanDecide(ctx, s.d.Audit, a, act, r, payoutDenied(act, p, op))
 }
@@ -427,7 +437,11 @@ func (s *service) listPayouts(ctx context.Context, f PayoutFilter, q PayoutQuery
 	return out, nil
 }
 
-// AdminGetPayout implements PayoutService.
+// AdminGetPayout implements PayoutService. The detail stays readable to a
+// staff member who belongs to an org with a stake in the payout (BE-208),
+// without the link to its receipt (BE-248): the bank's document may show
+// the IBAN adminRevealPayoutIban refuses them (BE-229). It is a read: no
+// 403 and no denied record.
 func (s *service) AdminGetPayout(ctx context.Context, a authz.Actor, payoutID uuid.UUID) (PayoutView, error) {
 	if err := s.adminGate(ctx, a, authz.LedgerPayoutRead); err != nil {
 		return PayoutView{}, err
@@ -436,13 +450,36 @@ func (s *service) AdminGetPayout(ctx context.Context, a authz.Actor, payoutID uu
 	if err != nil {
 		return PayoutView{}, err
 	}
-	return s.view(ctx, p)
+	v, err := s.detail(ctx, p)
+	if err != nil || !hasReceipt(p) {
+		return v, err
+	}
+	orgs, err := s.payoutOrgs(ctx, p)
+	if err != nil {
+		return PayoutView{}, err
+	}
+	if _, party := authz.PartyOf(a, authz.DecisionResource(p.ID, orgs...)); party {
+		return v, nil
+	}
+	return s.withReceipt(ctx, v)
 }
 
-// view adds the items (with their order references) and, for a paid
-// payout, a short-lived URL of its receipt. A failed or cancelled payout
-// has no items any more (its lines were released).
+// hasReceipt reports whether p shows a link to its receipt.
+func hasReceipt(p Payout) bool { return p.Status == StatusPaid && p.ReceiptFileID != nil }
+
+// view is detail and, for a paid payout, a short-lived URL of its receipt.
 func (s *service) view(ctx context.Context, p Payout) (PayoutView, error) {
+	v, err := s.detail(ctx, p)
+	if err != nil || !hasReceipt(p) {
+		return v, err
+	}
+	return s.withReceipt(ctx, v)
+}
+
+// detail adds the items (with their order references) and the state of the
+// receipt file. A failed or cancelled payout has no items any more (its
+// lines were released).
+func (s *service) detail(ctx context.Context, p Payout) (PayoutView, error) {
 	items, err := s.d.Payouts.PayoutItems(ctx, p.ID)
 	if err != nil {
 		return PayoutView{}, err
@@ -463,22 +500,25 @@ func (s *service) view(ctx context.Context, p Payout) (PayoutView, error) {
 		}
 		v.ReceiptState = files.StateOf(states, p.ReceiptFileID)
 	}
-	if p.Status == StatusPaid && p.ReceiptFileID != nil {
-		d, err := s.d.Files.PresignGet(ctx, *p.ReceiptFileID, receiptURLTTL)
-		switch {
-		case errors.Is(err, files.ErrNotClean), errors.Is(err, files.ErrRejected):
-			// Not scanned clean (yet), or taken out of use after its upload
-			// (file.rejected: the payout keeps its receipt reference as a
-			// financial record, T-176, BE-151): the payout is shown without
-			// the link; the receipt download answers 409.
-			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "payout receipt not served: file not clean or rejected",
-				slog.String("payout_id", p.ID.String()))
-		case err != nil:
-			return PayoutView{}, err
-		default:
-			exp := d.ExpiresAt.UTC()
-			v.ReceiptURL, v.ReceiptExp = d.URL, &exp
-		}
+	return v, nil
+}
+
+// withReceipt adds a short-lived URL of the receipt of v (hasReceipt).
+func (s *service) withReceipt(ctx context.Context, v PayoutView) (PayoutView, error) {
+	d, err := s.d.Files.PresignGet(ctx, *v.ReceiptFileID, receiptURLTTL)
+	switch {
+	case errors.Is(err, files.ErrNotClean), errors.Is(err, files.ErrRejected):
+		// Not scanned clean (yet), or taken out of use after its upload
+		// (file.rejected: the payout keeps its receipt reference as a
+		// financial record, T-176, BE-151): the payout is shown without
+		// the link; the receipt download answers 409.
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "payout receipt not served: file not clean or rejected",
+			slog.String("payout_id", v.ID.String()))
+	case err != nil:
+		return PayoutView{}, err
+	default:
+		exp := d.ExpiresAt.UTC()
+		v.ReceiptURL, v.ReceiptExp = d.URL, &exp
 	}
 	return v, nil
 }

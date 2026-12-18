@@ -182,3 +182,54 @@ func TestConsentWithdrawn_WritesNoSettingsRow(t *testing.T) {
 		t.Fatalf("audit = %+v, want none", ev)
 	}
 }
+
+// TestReconcilePrivacy_ReadsTheConsentUnderTheLock (BE-248): the nightly
+// refresh decides on the consent in force once it holds the settings row. A
+// student who withdrew and turned the setting on again while it waited for
+// the row keeps it, shares included; another student of the same batch
+// whose consent is gone loses the setting.
+func TestReconcilePrivacy_ReadsTheConsentUnderTheLock(t *testing.T) {
+	t.Parallel()
+	for _, purpose := range []consent.Purpose{consent.PurposeDiscoveryProfile, consent.PurposeContactInfoShare} {
+		t.Run(string(purpose), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			back, gone := e.profiled(t), e.profiled(t)
+			for _, s := range []authz.Actor{back, gone} {
+				e.mirrored(t, s)
+				e.ledger(t, s, purpose, consent.Withdrawn)
+			}
+			e.store.beforeLock = func() { e.ledger(t, back, purpose, consent.Granted) }
+			e.job(t, students.AudienceRefreshJobName)
+			if e.store.beforeLock != nil {
+				t.Fatal("the job locked no settings row")
+			}
+			e.wantFlags(t, "given again", back, true, true)
+			e.wantFlags(t, "withdrawn", gone, purpose != consent.PurposeDiscoveryProfile, purpose != consent.PurposeContactInfoShare)
+			if ev := e.audit.Of(auditReconcile); len(ev) != 1 || *ev[0].ResourceID != gone.UserID {
+				t.Fatalf("audit = %+v, want one record of the withdrawn consent", ev)
+			}
+		})
+	}
+}
+
+// TestReconcilePrivacy_ErasedMeanwhile (BE-248, KVKK): a student erased
+// between the nightly refresh's read and its lock gets no settings row back.
+func TestReconcilePrivacy_ErasedMeanwhile(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := e.profiled(t)
+	e.mirrored(t, s)
+	e.store.beforeLock = func() {
+		if _, err := e.mod.Privacy.Erase(t.Context(), s.UserID); err != nil {
+			t.Error(err)
+		}
+	}
+	e.job(t, students.AudienceRefreshJobName)
+	if p, err := e.store.GetPrivacy(t.Context(), s.UserID); !errors.Is(err, students.ErrNotFound) {
+		t.Fatalf("settings row = %+v, %v; want none", p, err)
+	}
+	if ev := e.audit.Of(auditReconcile); len(ev) != 0 {
+		t.Fatalf("audit = %+v, want none", ev)
+	}
+}

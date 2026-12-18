@@ -15,6 +15,9 @@ type privacyStore interface {
 	// LockPrivacy returns the settings row of userID locked for the rest of
 	// the transaction, inserting the default row first when there is none.
 	LockPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error)
+	// LockStoredPrivacy is LockPrivacy without the insert: ErrNotFound when
+	// userID has no row (never changed a setting, or erased).
+	LockStoredPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error)
 	// UpdatePrivacy writes the five settings of p and returns the stored
 	// row, or ErrNotFound.
 	UpdatePrivacy(ctx context.Context, p Privacy) (Privacy, error)

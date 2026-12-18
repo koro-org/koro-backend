@@ -54,11 +54,66 @@ func (s *spyOutbox) Add(ctx context.Context, e domainevent.Envelope) error {
 	return s.Mem.Add(ctx, e)
 }
 
-// spyStore records the transaction of each UpdateEvent.
+// spyStore records the transaction of each UpdateEvent and counts the reads
+// listMyRegistrations makes, by method.
 type spyStore struct {
 	*events.MemStore
 	mu      sync.Mutex
 	updates []int
+	reads   map[string]int
+}
+
+func (s *spyStore) count(method string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reads == nil {
+		s.reads = map[string]int{}
+	}
+	s.reads[method]++
+}
+
+// takeReads returns the counts since the last call.
+func (s *spyStore) takeReads() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.reads
+	s.reads = nil
+	return out
+}
+
+func (s *spyStore) ListUserRegistrations(ctx context.Context, userID uuid.UUID, f events.MyRegFilter, after *events.After, limit int) ([]events.Registration, error) {
+	s.count("ListUserRegistrations")
+	return s.MemStore.ListUserRegistrations(ctx, userID, f, after, limit)
+}
+
+func (s *spyStore) GetEvents(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]events.Event, error) {
+	s.count("GetEvents")
+	return s.MemStore.GetEvents(ctx, ids)
+}
+
+func (s *spyStore) GetEvent(ctx context.Context, id uuid.UUID) (events.Event, error) {
+	s.count("GetEvent")
+	return s.MemStore.GetEvent(ctx, id)
+}
+
+func (s *spyStore) WaitlistPosition(ctx context.Context, orgID, eventID, id uuid.UUID) (int, error) {
+	s.count("WaitlistPosition")
+	return s.MemStore.WaitlistPosition(ctx, orgID, eventID, id)
+}
+
+func (s *spyStore) WaitlistPositions(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int, error) {
+	s.count("WaitlistPositions")
+	return s.MemStore.WaitlistPositions(ctx, userID, ids)
+}
+
+func (s *spyStore) ActiveTicket(ctx context.Context, orgID, registrationID uuid.UUID) (events.Ticket, bool, error) {
+	s.count("ActiveTicket")
+	return s.MemStore.ActiveTicket(ctx, orgID, registrationID)
+}
+
+func (s *spyStore) Ticketed(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	s.count("Ticketed")
+	return s.MemStore.Ticketed(ctx, userID, ids)
 }
 
 func (s *spyStore) UpdateEvent(ctx context.Context, e events.Event) (events.Event, error) {

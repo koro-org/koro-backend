@@ -291,6 +291,12 @@ func (s *MemStore) LockPrivacy(_ context.Context, userID uuid.UUID) (Privacy, er
 	return p, nil
 }
 
+// LockStoredPrivacy implements Store (one mutex serialises every MemStore
+// call).
+func (s *MemStore) LockStoredPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error) {
+	return s.GetPrivacy(ctx, userID)
+}
+
 // UpdatePrivacy implements Store.
 func (s *MemStore) UpdatePrivacy(_ context.Context, p Privacy) (Privacy, error) {
 	s.mu.Lock()

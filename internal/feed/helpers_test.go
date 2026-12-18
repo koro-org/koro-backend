@@ -208,7 +208,9 @@ type fakeFiles struct {
 	attached map[uuid.UUID]uuid.UUID // file → post
 	deleted  []uuid.UUID
 	retired  []uuid.UUID       // Retire calls (BE-180)
-	signed   map[uuid.UUID]int // PresignGet calls per file
+	signed   map[uuid.UUID]int // times each file was asked to be signed
+	batches  int               // PresignGetMany calls
+	failMany error             // PresignGetMany answers it
 }
 
 func (f *fakeFiles) Retire(_ context.Context, _ authz.Actor, id uuid.UUID) error {
@@ -250,6 +252,27 @@ func (f *fakeFiles) Attach(_ context.Context, _ authz.Actor, id uuid.UUID, o fil
 func (f *fakeFiles) PresignGet(_ context.Context, id uuid.UUID, _ time.Duration) (files.Download, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.sign(id)
+}
+
+func (f *fakeFiles) PresignGetMany(_ context.Context, ids []uuid.UUID, _ time.Duration) (map[uuid.UUID]files.Download, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.batches++
+	if f.failMany != nil {
+		return nil, f.failMany
+	}
+	out := map[uuid.UUID]files.Download{}
+	for _, id := range ids {
+		if dl, err := f.sign(id); err == nil {
+			out[id] = dl
+		}
+	}
+	return out, nil
+}
+
+// sign is called under f.mu.
+func (f *fakeFiles) sign(id uuid.UUID) (files.Download, error) {
 	if f.signed == nil {
 		f.signed = map[uuid.UUID]int{}
 	}
@@ -270,7 +293,7 @@ func (f *fakeFiles) upload(org uuid.UUID, scan files.ScanStatus) uuid.UUID {
 	return id
 }
 
-// presigns counts the PresignGet calls per file.
+// presigns counts how often id was asked to be signed.
 func (f *fakeFiles) presigns(id uuid.UUID) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

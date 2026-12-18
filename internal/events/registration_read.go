@@ -18,7 +18,8 @@ import (
 
 // ListMyRegistrations implements Service: the caller's own registrations
 // (any org), by the event's start; upcoming keeps events that have not
-// ended. No answers in the list.
+// ended. No answers in the list. The number of reads does not grow with
+// the page (TestListMyRegistrations_BatchReads).
 func (s *service) ListMyRegistrations(ctx context.Context, a authz.Actor, q MyRegistrationQuery) (RegistrationPage, error) {
 	if !a.IsUser() {
 		return RegistrationPage{}, authz.ErrForbidden
@@ -47,17 +48,17 @@ func (s *service) ListMyRegistrations(ctx context.Context, a authz.Actor, q MyRe
 	if err != nil {
 		return RegistrationPage{}, err
 	}
+	st, err := s.standingOf(ctx, me, rows)
+	if err != nil {
+		return RegistrationPage{}, err
+	}
 	out := RegistrationPage{Items: make([]RegistrationView, 0, len(rows))}
 	for _, r := range rows {
 		e, ok := evs[r.EventID]
 		if !ok {
 			continue // an event row never disappears once it has registrations
 		}
-		v, err := s.selfView(ctx, r, e, cards)
-		if err != nil {
-			return RegistrationPage{}, err
-		}
-		out.Items = append(out.Items, v)
+		out.Items = append(out.Items, selfView(r, e, cards, st))
 	}
 	if more && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -131,9 +132,13 @@ func (s *service) ownView(ctx context.Context, userID, id uuid.UUID, withAnswers
 	if err != nil {
 		return RegistrationView{}, err
 	}
-	v, err := s.selfView(ctx, r, e, cards)
-	if err != nil || !withAnswers {
-		return v, err
+	st, err := s.standingOf(ctx, userID, []Registration{r})
+	if err != nil {
+		return RegistrationView{}, err
+	}
+	v := selfView(r, e, cards, st)
+	if !withAnswers {
+		return v, nil
 	}
 	v.Answers = decodeAnswers(r.Answers)
 	if v.AnswersSensitive, err = s.openSensitive(ctx, r); err != nil {
@@ -142,27 +147,54 @@ func (s *service) ownView(ctx context.Context, userID, id uuid.UUID, withAnswers
 	return v, nil
 }
 
+// standing is where the registrant's own registrations are now: the places
+// of the waiting ones and which of the counted ones have a ticket.
+type standing struct {
+	positions map[uuid.UUID]int
+	ticketed  map[uuid.UUID]bool
+}
+
+// standingOf reads the standing of rows, all userID's own: at most one
+// statement for the places and one for the tickets, whatever len(rows).
+func (s *service) standingOf(ctx context.Context, userID uuid.UUID, rows []Registration) (standing, error) {
+	var waiting, counted []uuid.UUID
+	for _, r := range rows {
+		switch {
+		case r.Status == RegWaitlisted:
+			waiting = append(waiting, r.ID)
+		case r.Status.Counted():
+			counted = append(counted, r.ID)
+		}
+	}
+	var (
+		out standing
+		err error
+	)
+	if len(waiting) > 0 {
+		if out.positions, err = s.d.Store.WaitlistPositions(ctx, userID, waiting); err != nil {
+			return standing{}, err
+		}
+	}
+	if len(counted) > 0 {
+		if out.ticketed, err = s.d.Store.Ticketed(ctx, userID, counted); err != nil {
+			return standing{}, err
+		}
+	}
+	return out, nil
+}
+
 // selfView is the registrant's view of r (no answers): the organiser (of
-// cards), the waiting list place and whether a ticket is ready.
-func (s *service) selfView(ctx context.Context, r Registration, e Event, cards map[uuid.UUID]orgs.OrgCard) (RegistrationView, error) {
-	v := RegistrationView{Registration: r, Event: e, ConsentSnapshot: decodeSnapshot(r.ConsentSnapshot)}
+// cards), the waiting list place (none when r left the list since it was
+// read) and whether a ticket is ready (of st).
+func selfView(r Registration, e Event, cards map[uuid.UUID]orgs.OrgCard, st standing) RegistrationView {
+	v := RegistrationView{Registration: r, Event: e, ConsentSnapshot: decodeSnapshot(r.ConsentSnapshot), TicketAvailable: st.ticketed[r.ID]}
 	if c, ok := cards[r.OrgID]; ok {
 		v.Organizer = &c
 	}
-	switch {
-	case r.Status == RegWaitlisted:
-		var err error
-		if v.WaitlistPosition, err = s.waitlistPosition(ctx, r); err != nil {
-			return RegistrationView{}, err
-		}
-	case r.Status.Counted():
-		_, ok, err := s.d.Store.ActiveTicket(ctx, r.OrgID, r.ID)
-		if err != nil {
-			return RegistrationView{}, err
-		}
-		v.TicketAvailable = ok
+	if n, ok := st.positions[r.ID]; ok {
+		v.WaitlistPosition = &n
 	}
-	return v, nil
+	return v
 }
 
 // waitlistPosition is r's place on the waiting list now (1 is next); nil

@@ -94,6 +94,9 @@ type Files interface {
 	Attach(ctx context.Context, a authz.Actor, fileID uuid.UUID, owner files.Owner) error
 	// PresignGet returns a short-lived download URL of a clean file.
 	PresignGet(ctx context.Context, fileID uuid.UUID, ttl time.Duration) (files.Download, error)
+	// PresignGetMany is PresignGet for the logos of a page (one read); a
+	// file that may not be served has no entry.
+	PresignGetMany(ctx context.Context, ids []uuid.UUID, ttl time.Duration) (map[uuid.UUID]files.Download, error)
 	// Delete removes an image in the caller's transaction once feed has
 	// dropped its media row: the end of a removed post's retention
 	// (post_removed; BE-057, T-247) or of a dropped image's

@@ -60,8 +60,9 @@ func registerMembers(api huma.API, h handler) {
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "listMyMemberships", Method: http.MethodGet, Path: "/me/memberships",
-		Summary:     "List my memberships",
-		Description: "Sensitive club memberships included (only for their owner). Default: pending and active.",
+		Summary: "List my memberships",
+		Description: "Sensitive club memberships included (only for their owner). Default: pending and active. A club " +
+			"names its university (org.university).",
 	}, op.Meta{Action: string(authz.OrgsMembershipListOwn), Surface: op.SurfaceSelf}, h.listMine)
 
 	op.Register(api, "orgs", huma.Operation{
@@ -309,11 +310,7 @@ func (h handler) listMine(ctx context.Context, in *listMineInput) (*myListOutput
 	}
 	out := &myListOutput{Body: MyMembershipList{Items: make([]MyMembershipDTO, len(p.Items))}}
 	for i, x := range p.Items {
-		m := x.Membership
-		out.Body.Items[i] = MyMembershipDTO{
-			MembershipID: m.ID.String(), Role: string(m.Role), Status: string(m.Status), JoinedAt: utc(m.JoinedAt),
-			Org: toMembershipOrgDTO(x.Org, x.LogoURL),
-		}
+		out.Body.Items[i] = toMyMembershipDTO(x)
 	}
 	out.Body.NextCursor = nextID(p.Next, fp)
 	return out, nil

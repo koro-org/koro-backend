@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -1238,5 +1239,74 @@ func TestMyRegistrations_Organizer(t *testing.T) {
 	}
 	if asked := e.orgs.cards[before:]; len(asked) != 1 || len(asked[0]) != 1 {
 		t.Fatalf("organisers asked = %v, want one call with one org", asked)
+	}
+}
+
+// TestListMyRegistrations_BatchReads (BE-248): a page reads the places and
+// the tickets of its rows in one statement each, whatever its length, and
+// each row says what getMyRegistration says of it: the place of a waiting
+// one, a ticket for a confirmed one, neither for a cancelled one.
+func TestListMyRegistrations_BatchReads(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	s := newStudent()
+	var confirmed, waiting, cancelled []uuid.UUID
+	for i := range 3 {
+		confirmed = append(confirmed, e.mustRegister(t, s, e.regEvent(t, nil, motivationField).Event.ID, motivation).Registration.ID)
+		full := e.regEvent(t, capacity(1, true), motivationField)
+		for range i + 1 { // one seat, then i others waiting before s
+			e.clk.Advance(time.Second)
+			e.mustRegister(t, newStudent(), full.Event.ID, motivation)
+		}
+		e.clk.Advance(time.Second)
+		waiting = append(waiting, e.mustRegister(t, s, full.Event.ID, motivation).Registration.ID)
+	}
+	gone := e.mustRegister(t, s, e.regEvent(t, nil, motivationField).Event.ID, motivation).Registration.ID
+	if _, err := e.svc.CancelMyRegistration(ctx, s, gone, ""); err != nil {
+		t.Fatal(err)
+	}
+	cancelled = append(cancelled, gone)
+
+	for _, limit := range []int{2, 7} {
+		e.store.takeReads()
+		p, err := e.svc.ListMyRegistrations(ctx, s, events.MyRegistrationQuery{Limit: limit})
+		if err != nil || len(p.Items) != limit {
+			t.Fatalf("limit %d = %d items, %v", limit, len(p.Items), err)
+		}
+		want := map[string]int{"ListUserRegistrations": 1, "GetEvents": 1, "WaitlistPositions": 1, "Ticketed": 1}
+		if got := e.store.takeReads(); !maps.Equal(got, want) {
+			t.Fatalf("limit %d reads = %v, want %v", limit, got, want)
+		}
+	}
+	p, err := e.svc.ListMyRegistrations(ctx, s, events.MyRegistrationQuery{})
+	if err != nil || len(p.Items) != 7 {
+		t.Fatalf("list = %d items, %v", len(p.Items), err)
+	}
+	for _, v := range p.Items {
+		id := v.Registration.ID
+		place := slices.Index(waiting, id) + 1 // 0: not waiting
+		if (place == 0) != (v.WaitlistPosition == nil) || (place > 0 && *v.WaitlistPosition != place) {
+			t.Errorf("%s registration: position = %v, want %d", v.Registration.Status, v.WaitlistPosition, place)
+		}
+		if v.TicketAvailable != slices.Contains(confirmed, id) {
+			t.Errorf("%s registration: ticket_available = %v", v.Registration.Status, v.TicketAvailable)
+		}
+		if slices.Contains(cancelled, id) != (v.Registration.Status == events.RegCancelled) {
+			t.Errorf("registration %s is %s", id, v.Registration.Status)
+		}
+		one := e.reg(t, s, id)
+		if one.TicketAvailable != v.TicketAvailable || (one.WaitlistPosition == nil) != (v.WaitlistPosition == nil) ||
+			(one.WaitlistPosition != nil && *one.WaitlistPosition != *v.WaitlistPosition) {
+			t.Errorf("getMyRegistration differs from the list: %+v, %+v", one, v)
+		}
+	}
+	// Nothing waits and nothing is confirmed: neither statement runs.
+	e.store.takeReads()
+	if _, err := e.svc.ListMyRegistrations(ctx, newStudent(), events.MyRegistrationQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.store.takeReads(); got["WaitlistPositions"] != 0 || got["Ticketed"] != 0 {
+		t.Fatalf("an empty page reads %v", got)
 	}
 }

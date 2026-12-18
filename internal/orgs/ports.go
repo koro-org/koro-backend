@@ -80,6 +80,12 @@ type OpenCommerceCheck func(ctx context.Context, orgID uuid.UUID) (open bool, er
 // directory binds it late (BE-020). nil → the filter matches nothing.
 type UniversityOrgs func(ctx context.Context, universityID uuid.UUID) ([]uuid.UUID, error)
 
+// ClubUniversities names the university of each club among orgIDs, read at
+// once; an org that is no club has no key. listMyMemberships shows it
+// (BE-248). directory (L6) binds it late. nil, or an error (logged: a label
+// never fails a read) → no university.
+type ClubUniversities func(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]ClubUniversity, error)
+
 // Users is what orgs needs from identity's user directory (L4; 01 §4.6):
 // member names for the member list, the account's address for an
 // invitation's e-mail match, the age of a club_admin candidate and the

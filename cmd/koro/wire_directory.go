@@ -9,6 +9,7 @@ import (
 
 	"koro/internal/directory"
 	"koro/internal/notify"
+	"koro/internal/orgs"
 	"koro/internal/platform/db"
 )
 
@@ -39,7 +40,8 @@ import (
 // hooks.domainResolver (identity's student e-mail resolution, BE-018:
 // StudentUniversityByEmailDomain, exact student or mixed rows; BE-228),
 // hooks.clubInfo (orgs joinClub, BE-019), c.orgs.universityOrgs
-// (searchOrgs?university_id, T-180) and c.identity.universityNames (the
+// (searchOrgs?university_id, T-180), c.orgs.clubUniversities (the university
+// of a club in listMyMemberships, BE-248) and c.identity.universityNames (the
 // university of student verification answers, T-223).
 type directoryWiring struct {
 	store    directory.Store
@@ -124,6 +126,17 @@ func (w *directoryWiring) build(c *container) error {
 		return hookClub{UniversityID: club.UniversityID, JoinPolicy: string(club.JoinPolicy), Sensitive: club.IsSensitive}, true, nil
 	}
 	c.orgs.universityOrgs = svc.UniversityOrgs
+	c.orgs.clubUniversities = func(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]orgs.ClubUniversity, error) {
+		unis, err := svc.ClubUniversities(ctx, orgIDs)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[uuid.UUID]orgs.ClubUniversity, len(unis))
+		for id, u := range unis {
+			out[id] = orgs.ClubUniversity{ID: u.ID, Name: u.Name, ShortName: directory.UniversityRefOf(u).ShortName}
+		}
+		return out, nil
+	}
 	c.identity.universityNames = svc.UniversityNames
 	return nil
 }

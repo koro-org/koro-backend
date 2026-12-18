@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -187,9 +188,10 @@ func registrationContract(t *testing.T, newStore func(t *testing.T) (events.Stor
 		ctx := t.Context()
 		org, by := w.org(t), w.user(t)
 		e := event(t, s, org, by, new(1))
-		var ids []uuid.UUID
+		var ids, users []uuid.UUID
 		for i := range 3 {
 			r := newReg(e, w.user(t), events.RegWaitlisted)
+			users = append(users, r.UserID)
 			at := t0.Add(time.Duration(i) * time.Minute)
 			r.WaitlistedAt = &at
 			ids = append(ids, insert(t, s, r).ID)
@@ -202,6 +204,24 @@ func registrationContract(t *testing.T, newStore func(t *testing.T) (events.Stor
 			if n, err := s.WaitlistPosition(ctx, org, e.ID, id); err != nil || n != i+1 {
 				t.Fatalf("position of %d = %d, %v", i, n, err)
 			}
+		}
+		// The batch read (BE-248): the caller's own rows over several events
+		// and orgs; another user's, a confirmed and an unknown one have no key.
+		org2 := w.org(t)
+		e2 := event(t, s, org2, by, nil)
+		second := newReg(e2, users[2], events.RegWaitlisted)
+		second.WaitlistedAt = new(t0)
+		second = insert(t, s, second)
+		sure := insert(t, s, newReg(event(t, s, org2, by, nil), users[2], events.RegConfirmed))
+		pos, err := s.WaitlistPositions(ctx, users[2], []uuid.UUID{ids[0], ids[2], second.ID, sure.ID, uuid.NewV7()})
+		if err != nil || !maps.Equal(pos, map[uuid.UUID]int{ids[2]: 3, second.ID: 1}) {
+			t.Fatalf("WaitlistPositions = %v, %v", pos, err)
+		}
+		if pos, err := s.WaitlistPositions(ctx, users[2], nil); err != nil || len(pos) != 0 {
+			t.Fatalf("WaitlistPositions(nil) = %v, %v", pos, err)
+		}
+		if err := s.DeleteRegistration(ctx, org2, second.ID); err != nil { // the expiry below counts e's rows alone
+			t.Fatal(err)
 		}
 		if _, ok, err := s.NextWaitlisted(ctx, w.org(t), e.ID); err != nil || ok {
 			t.Fatalf("NextWaitlisted(other org) = %v, %v", ok, err)
@@ -342,6 +362,16 @@ func registrationContract(t *testing.T, newStore func(t *testing.T) (events.Stor
 		if _, ok, err := s.ActiveTicket(ctx, other, r.ID); err != nil || ok {
 			t.Fatalf("ActiveTicket(other org) = %v, %v", ok, err)
 		}
+		// The batch read (BE-248): the caller's own rows with an active ticket.
+		if got, err := s.Ticketed(ctx, r.UserID, []uuid.UUID{r.ID, r2.ID, uuid.NewV7()}); err != nil || !maps.Equal(got, map[uuid.UUID]bool{r.ID: true}) {
+			t.Fatalf("Ticketed = %v, %v", got, err)
+		}
+		if got, err := s.Ticketed(ctx, r2.UserID, []uuid.UUID{r.ID, r2.ID}); err != nil || len(got) != 0 {
+			t.Fatalf("Ticketed(another user, no ticket) = %v, %v", got, err)
+		}
+		if got, err := s.Ticketed(ctx, r.UserID, nil); err != nil || len(got) != 0 {
+			t.Fatalf("Ticketed(nil) = %v, %v", got, err)
+		}
 		if n, err := s.RevokeTickets(ctx, other, r.ID, events.RevokeRegistrationCancelled, t0); err != nil || n != 0 {
 			t.Fatalf("RevokeTickets(other org) = %d, %v", n, err)
 		}
@@ -350,6 +380,9 @@ func registrationContract(t *testing.T, newStore func(t *testing.T) (events.Stor
 		}
 		if _, ok, _ := s.ActiveTicket(ctx, org, r.ID); ok {
 			t.Fatal("a revoked ticket is active")
+		}
+		if got, err := s.Ticketed(ctx, r.UserID, []uuid.UUID{r.ID}); err != nil || len(got) != 0 {
+			t.Fatalf("Ticketed with a revoked ticket = %v, %v", got, err)
 		}
 		if _, ok, err := s.InsertTicket(ctx, org, newTicket(r, 2, "AB12CD34")); err != nil || !ok {
 			t.Fatalf("version 2 = %v, %v", ok, err)

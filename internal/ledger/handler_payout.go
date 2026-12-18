@@ -73,7 +73,9 @@ func registerPayouts(api huma.API, h handler) {
 		OperationID: "adminGetPayout", Method: http.MethodGet, Path: "/admin/payouts/{payout_id}",
 		Summary: "Get a payout",
 		Description: "The payout with its eyes, its items and, once paid, the receipt URL. The IBAN snapshot is masked " +
-			"(BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban.",
+			"(BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban. Platform staff who belong " +
+			"to the payee's organization, or to the organization the money is paid to (the platform organization aside), read " +
+			"the payout without receipt_url and receipt_url_expires_at: the receipt may show the IBAN (BE-248).",
 	}, op.Meta{Action: string(authz.LedgerPayoutRead), Surface: op.SurfaceAdmin}, h.adminGet)
 
 	op.Register(api, "ledger", huma.Operation{

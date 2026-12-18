@@ -9,3 +9,6 @@ var (
 	ToOrgDTO   = toOrgDTO
 	ToAdminDTO = toAdminDTO
 )
+
+// ToMyMembershipDTO is a row of listMyMemberships (BE-248 tests).
+var ToMyMembershipDTO = toMyMembershipDTO

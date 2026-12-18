@@ -278,6 +278,9 @@ type Deps struct {
 	// UniversityOrgs resolves searchOrgs?university_id. nil → the filter
 	// matches nothing.
 	UniversityOrgs UniversityOrgs
+	// ClubUniversities names the clubs' universities in listMyMemberships.
+	// nil → no university.
+	ClubUniversities ClubUniversities
 
 	// Users is identity's user directory (member names, the e-mail match of
 	// acceptOrgInvitation, the age of a club_admin candidate). nil → names

@@ -51,14 +51,15 @@ func Register(api huma.API, svc Service) {
 		OperationID: "updateLegalParty", Method: http.MethodPatch, Path: "/orgs/{org_id}/legal-parties/{party_id}",
 		Summary: "Update the invoice title of a company",
 		Description: "If-Match with the ETag of getOrgLegalParty is required: missing → 428, stale → 412. A change to a " +
-			"verified (or rejected) party sends it back to pending_verification; orders keep their own snapshot.",
+			"verified (or rejected) party sends it back to pending_verification; orders keep their own snapshot. " +
+			orgPartyNote,
 	}, op.Meta{Action: string(authz.PartiesLegalPartyUpdate), Surface: op.SurfaceOrg}, h.update)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "uploadLegalPartyDocument", Method: http.MethodPost, Path: "/orgs/{org_id}/legal-parties/{party_id}/documents",
 		Summary: "Add a document to a legal party", DefaultStatus: http.StatusCreated,
 		Description: "file_id is a party_document upload (createUpload, then completeUpload) of the caller or of this " +
-			"organization; any other file is 422. Finance verifies the document later.",
+			"organization; any other file is 422. Finance verifies the document later. " + orgPartyNote,
 	}, op.Meta{Action: string(authz.PartiesDocumentUpload), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyOptional}, h.upload)
 
 	op.Register(api, "parties", huma.Operation{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -406,10 +407,9 @@ func (s *service) managedView(ctx context.Context, a authz.Actor, id uuid.UUID) 
 
 // views builds the views of rows with a constant number of feed store
 // statements whatever the page size (TestFeedQuery_NoNPlusOne): the
-// author orgs (one GetMany), the media (one MediaOf) and the reader's
-// state (one ViewerState). A shared event, a medium URL and an author
-// logo URL are read per distinct event, medium and org (events and files
-// have no batch read yet).
+// author orgs (one GetMany) and their logos (one PresignGetMany), the media
+// (one MediaOf) and the reader's state (one ViewerState). A shared event and
+// a medium URL are read per distinct event and medium.
 func (s *service) views(ctx context.Context, a authz.Actor, rows []Post, manage bool) ([]PostView, error) {
 	out := make([]PostView, 0, len(rows))
 	if len(rows) == 0 {
@@ -552,19 +552,34 @@ func (s *service) dispatchIDs(ctx context.Context, rows []Post, manage bool) (ma
 	return out, nil
 }
 
-// logoURLs signs the logo of each author org once per page (T-251). A logo
-// that cannot be signed (not clean, gone, files not wired) is left out: a
-// missing logo never fails a read.
+// logoURLs signs the logos of the author orgs of a page (T-251), read at
+// once. A logo that cannot be signed (not clean, gone, files not wired) is
+// left out and a failed read is logged: a missing logo never fails a read.
 func (s *service) logoURLs(ctx context.Context, os map[uuid.UUID]orgs.OrgSummary) map[uuid.UUID]string {
 	out := map[uuid.UUID]string{}
 	if s.d.Files == nil {
+		return out
+	}
+	var logos []uuid.UUID
+	for _, o := range os {
+		if o.LogoFileID != nil {
+			logos = append(logos, *o.LogoFileID)
+		}
+	}
+	if len(logos) == 0 {
+		return out
+	}
+	signed, err := s.d.Files.PresignGetMany(ctx, logos, mediaTTL)
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "author logo URLs not signed", slog.Int("logos", len(logos)),
+			slog.String("err", err.Error()))
 		return out
 	}
 	for id, o := range os {
 		if o.LogoFileID == nil {
 			continue
 		}
-		if dl, err := s.d.Files.PresignGet(ctx, *o.LogoFileID, mediaTTL); err == nil {
+		if dl, ok := signed[*o.LogoFileID]; ok {
 			out[id] = dl.URL
 		}
 	}

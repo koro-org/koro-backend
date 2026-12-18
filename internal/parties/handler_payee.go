@@ -48,7 +48,8 @@ func registerPayees(api huma.API, h handler) {
 		Description: "Requires re-authentication (reauth). The account waits for four eyes (pending_verification: a " +
 			"finance or platform admin checks the evidence and the holder, a different one approves); no money goes to it " +
 			"before. An invalid IBAN is 422 parties.iban_invalid, a pending submission of the payee 409 " +
-			"parties.bank_account_pending. Every admin of the organization and every finance admin is notified.",
+			"parties.bank_account_pending. Every admin of the organization and every finance admin is notified. " +
+			orgPayeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountSubmit), Surface: op.SurfaceOrg, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.submitAccount)
 

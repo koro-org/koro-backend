@@ -62,6 +62,14 @@ type MyMembership struct {
 	Membership Membership
 	Org        OrgSummary
 	LogoURL    string
+	University *ClubUniversity // a club's; nil for another org or when not read
+}
+
+// ClubUniversity names the university of a club (ClubUniversities).
+type ClubUniversity struct {
+	ID        uuid.UUID
+	Name      string
+	ShortName string // "" when the university has none
 }
 
 // MyMembershipPage is a page of the caller's memberships.
@@ -611,16 +619,41 @@ func (s *service) ListMyMemberships(ctx context.Context, a authz.Actor, q MyMemb
 	for _, o := range orgs {
 		byID[o.ID] = o
 	}
+	unis := s.clubUniversities(ctx, orgs)
 	out := MyMembershipPage{Items: make([]MyMembership, len(rows))}
 	for i, m := range rows {
 		o := byID[m.OrgID]
 		out.Items[i] = MyMembership{Membership: m, Org: o.Summary(), LogoURL: s.logoURL(ctx, o)}
+		if u, ok := unis[m.OrgID]; ok {
+			out.Items[i].University = &u
+		}
 	}
 	if more {
 		last := rows[len(rows)-1].ID
 		out.Next = &last
 	}
 	return out, nil
+}
+
+// clubUniversities names the universities of the clubs among os, read at
+// once. It is a label: a failed read is logged, never an error.
+func (s *service) clubUniversities(ctx context.Context, os []Org) map[uuid.UUID]ClubUniversity {
+	var clubs []uuid.UUID
+	for _, o := range os {
+		if o.Kind == KindClub {
+			clubs = append(clubs, o.ID)
+		}
+	}
+	if len(clubs) == 0 || s.d.ClubUniversities == nil {
+		return nil
+	}
+	unis, err := s.d.ClubUniversities(ctx, clubs)
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "club universities not read", slog.Int("clubs", len(clubs)),
+			slog.String("err", err.Error()))
+		return nil
+	}
+	return unis
 }
 
 // LeaveMembership implements Service: the caller's pending request is

@@ -39,6 +39,29 @@ type spyStore struct {
 	*students.MemStore
 	mu        sync.Mutex
 	privacyTx []int
+	// beforeLock runs once, before the next lock of a settings row is
+	// granted: what another transaction committed while this one waited.
+	beforeLock func()
+}
+
+func (s *spyStore) waited() {
+	s.mu.Lock()
+	f := s.beforeLock
+	s.beforeLock = nil
+	s.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
+func (s *spyStore) LockPrivacy(ctx context.Context, userID uuid.UUID) (students.Privacy, error) {
+	s.waited()
+	return s.MemStore.LockPrivacy(ctx, userID)
+}
+
+func (s *spyStore) LockStoredPrivacy(ctx context.Context, userID uuid.UUID) (students.Privacy, error) {
+	s.waited()
+	return s.MemStore.LockStoredPrivacy(ctx, userID)
 }
 
 func (s *spyStore) UpdatePrivacy(ctx context.Context, p students.Privacy) (students.Privacy, error) {

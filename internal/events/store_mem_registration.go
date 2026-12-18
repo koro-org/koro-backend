@@ -231,6 +231,25 @@ func (s *MemStore) WaitlistPosition(_ context.Context, orgID, eventID, id uuid.U
 	return 0, nil
 }
 
+// WaitlistPositions implements Store.
+func (s *MemStore) WaitlistPositions(_ context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[uuid.UUID]int{}
+	for _, id := range ids {
+		own, ok := s.regs[id]
+		if !ok || own.UserID != userID {
+			continue
+		}
+		for i, r := range s.waitlistOf(own.OrgID, own.EventID) {
+			if r.ID == id {
+				out[id] = i + 1
+			}
+		}
+	}
+	return out, nil
+}
+
 func sortRegs(rs []Registration, desc bool) {
 	slices.SortFunc(rs, func(a, b Registration) int {
 		c := cmp.Or(a.CreatedAt.Compare(b.CreatedAt), compareUUID(a.ID, b.ID))
@@ -480,6 +499,22 @@ func (s *MemStore) ActiveTicket(_ context.Context, orgID, registrationID uuid.UU
 		}
 	}
 	return Ticket{}, false, nil
+}
+
+// Ticketed implements Store.
+func (s *MemStore) Ticketed(_ context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[uuid.UUID]bool{}
+	for _, t := range s.tickets {
+		if t.Status != TicketActive || !slices.Contains(ids, t.RegistrationID) {
+			continue
+		}
+		if r, ok := s.regs[t.RegistrationID]; ok && r.UserID == userID {
+			out[r.ID] = true
+		}
+	}
+	return out, nil
 }
 
 // MaxTicketVersion implements Store.

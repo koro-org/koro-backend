@@ -622,18 +622,19 @@ func (s *service) reconcilePrivacy(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// reconcilePrivacyBatch reconciles the settings rows of rows in one
+// transaction and returns how many it changed. The rows are locked first
+// and the consents read after, in two reads for the batch: a student who
+// turned a setting on again since rows was read is seen with the new
+// consent, or waits for this transaction. A row erased meanwhile is skipped,
+// never written back. It takes the settings rows' locks and then, in
+// turnOffMirrors, the grant rows', never the grant lock (LockGrants): the
+// consent.recorded consumer, which holds that one first, waits for nothing
+// this job could wait for in turn.
 func (s *service) reconcilePrivacyBatch(ctx context.Context, rows []Privacy) (int, error) {
 	ids := make([]uuid.UUID, len(rows))
 	for i, p := range rows {
 		ids[i] = p.UserID
-	}
-	disc, err := s.d.Consents.FilterActive(ctx, ids, consent.PurposeDiscoveryProfile)
-	if err != nil {
-		return 0, err
-	}
-	contact, err := s.d.Consents.FilterActive(ctx, ids, consent.PurposeContactInfoShare)
-	if err != nil {
-		return 0, err
 	}
 	users, err := s.d.Users.GetMany(ctx, ids)
 	if err != nil {
@@ -641,20 +642,35 @@ func (s *service) reconcilePrivacyBatch(ctx context.Context, rows []Privacy) (in
 	}
 	n := 0
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		locked := make([]Privacy, 0, len(ids))
 		for _, id := range ids {
-			u, known := users[id]
-			minor := !known || u.IsMinor
-			cur, err := s.privacy().LockPrivacy(ctx, id)
-			if err != nil {
+			cur, err := s.privacy().LockStoredPrivacy(ctx, id)
+			switch {
+			case errors.Is(err, ErrNotFound):
+				continue // erased meanwhile
+			case err != nil:
 				return err
 			}
+			locked = append(locked, cur)
+		}
+		disc, err := s.d.Consents.FilterActive(ctx, ids, consent.PurposeDiscoveryProfile)
+		if err != nil {
+			return err
+		}
+		contact, err := s.d.Consents.FilterActive(ctx, ids, consent.PurposeContactInfoShare)
+		if err != nil {
+			return err
+		}
+		for _, cur := range locked {
+			u, known := users[cur.UserID]
+			minor := !known || u.IsMinor
 			reason := "consent_not_in_force"
 			if minor {
 				reason = "minor"
 			}
 			off, err := s.turnOffMirrors(ctx, AudienceRefreshJobName, reason, cur, mirrorFlags{
-				discoverable: minor || !slices.Contains(disc, id),
-				contact:      minor || !slices.Contains(contact, id),
+				discoverable: minor || !slices.Contains(disc, cur.UserID),
+				contact:      minor || !slices.Contains(contact, cur.UserID),
 			})
 			if err != nil {
 				return err
@@ -677,7 +693,7 @@ type mirrorFlags struct{ discoverable, contact bool }
 // show_contact_on_grant, every contact share of the student, as the
 // student's own switch does (no share outlives the consent; BE-104). It
 // reports whether a flag was on; when none was, nothing is written. The
-// caller holds cur's row lock (LockPrivacy) in its transaction. Shared by
+// caller holds cur's row lock (LockStoredPrivacy) in its transaction. Shared by
 // the nightly reconciliation and the consent.recorded consumer (BE-246).
 func (s *service) turnOffMirrors(ctx context.Context, job, reason string, cur Privacy, which mirrorFlags) (bool, error) {
 	next := cur

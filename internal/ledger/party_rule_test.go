@@ -124,3 +124,56 @@ func TestPayout_PartyOfTheMoneysDestination(t *testing.T) {
 	_, err := e.svc.AdminApprovePayout(ctxOf(t, party), party, uuid.NewV7(), identity.ReauthProof{})
 	problemtest.WantErr(t, err, ledger.ErrNotFound)
 }
+
+// TestAdminGetPayout_PartyReadsNoReceipt (BE-248): a finance or platform
+// admin who belongs to an org with a stake in a paid payout (the seller
+// club, or the university whose account the money lands in; any role) reads
+// its detail, the receipt's state included, without the link to the receipt
+// (the bank's document may show the IBAN): no 403, no denied record, no URL
+// signed. One of another org, or of the platform org, gets the link, and so
+// does the club's admin on the org surface.
+func TestAdminGetPayout_PartyReadsNoReceipt(t *testing.T) {
+	t.Parallel()
+	e := newPayoutEnv(t)
+	uni, payee := authztest.ID("uni_a"), e.seller(t, "club_a")
+	e.payees.mu.Lock()
+	lp := e.payees.parties[e.payees.payees[payee].LegalPartyID]
+	lp.OrgID = &uni
+	e.payees.parties[lp.ID] = lp
+	e.payees.mu.Unlock()
+	e.payable(t, payee)
+	p := e.create(t, "finance_admin_2", payee)
+	e.approve(t, "finance_admin", p.ID)
+	e.markPaid(t, "finance_admin", p.ID)
+
+	fin, pad := actor(t, "finance_admin"), actor(t, "platform_admin")
+	for _, tc := range []struct {
+		name string
+		a    authz.Actor
+		link bool
+	}{
+		{"finance admin of no org", fin, true},
+		{"platform admin of no org", pad, true},
+		{"member of another club", authztest.Join(fin, "club_b", authz.MemberClubAdmin), true},
+		{"member of the platform org", authztest.Join(pad, "platform_org", authz.MemberMember), true},
+		{"member of the club", authztest.Join(fin, "club_a", authz.MemberMember), false},
+		{"platform admin of the club", authztest.Join(pad, "club_a", authz.MemberClubAdmin), false},
+		{"staff of the university paid", authztest.Join(fin, "uni_a", authz.MemberCareerStaff), false},
+	} {
+		records := len(e.audit.All())
+		v, err := e.svc.AdminGetPayout(ctxOf(t, tc.a), tc.a, p.ID)
+		if err != nil || v.Status != ledger.StatusPaid || len(v.Items) == 0 || v.ReceiptFileID == nil || v.ReceiptState != files.StateClean {
+			t.Fatalf("%s: payout = %+v, %v", tc.name, v, err)
+		}
+		if (v.ReceiptURL != "") != tc.link || (v.ReceiptExp != nil) != tc.link {
+			t.Errorf("%s: receipt link = %q until %v, want a link: %v", tc.name, v.ReceiptURL, v.ReceiptExp, tc.link)
+		}
+		if n := len(e.audit.All()); n != records {
+			t.Errorf("%s: the read wrote %d audit records", tc.name, n-records)
+		}
+	}
+	club := actor(t, "club_admin")
+	if v, err := e.svc.GetOrgPayout(ctxOf(t, club), club, authztest.ID("club_a"), p.ID); err != nil || v.ReceiptURL == "" {
+		t.Fatalf("the club's admin on the org surface = %+v, %v", v, err)
+	}
+}

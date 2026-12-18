@@ -134,4 +134,17 @@ func documentDenied(lp LegalParty, d Document) audit.Event {
 var (
 	payeeNote = audit.PartyNote("the payee's organization, or to the organization that is its legal party,")
 	partyNote = audit.PartyNote("the party's organization, or to one that is paid through it,")
+
+	orgPayeeNote = orgSurfaceNote("the organization that is the payee's legal party")
+	orgPartyNote = orgSurfaceNote("another organization of the party (its own, or one that is paid through it)")
 )
+
+// orgSurfaceNote is the party rule of the writes platform staff make on an
+// org's surface: a member of that org is there as a member (asMember; a
+// refusal is a plain 403), a member of the record's other orgs is refused
+// and recorded (canDecide).
+func orgSurfaceNote(others string) string {
+	return "Finance and platform admins who belong to this organization act with that membership only; those who belong to " +
+		others + " are refused as platform staff: 403 forbidden, before any re-authentication proof and recorded in the " +
+		"audit log (another admin does it). The platform organization does not count."
+}

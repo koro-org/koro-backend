@@ -191,6 +191,32 @@ func (s gormStore) WaitlistPosition(ctx context.Context, orgID, eventID, id uuid
 	return n, nil
 }
 
+// WaitlistPositions implements Store.
+//
+// cross-org: the data subject's own rows, scoped by user_id.
+func (s gormStore) WaitlistPositions(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int, error) {
+	out := map[uuid.UUID]int{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID       uuid.UUID `gorm:"type:uuid;column:id"`
+		Position int       `gorm:"column:position"`
+	}
+	err := db.Conn(ctx, s.orm).Raw(`SELECT r.id, count(*) AS position FROM event_registrations r
+		JOIN event_registrations w ON w.event_id = r.event_id AND w.status = 'waitlisted'
+		 AND (w.waitlisted_at, w.id) <= (r.waitlisted_at, r.id)
+		WHERE r.id = ANY( @ids) AND r.user_id = @user_id AND r.status = 'waitlisted'
+		GROUP BY r.id`, map[string]any{"ids": db.UUIDArray(ids), "user_id": userID}).Scan(&rows).Error
+	if err != nil {
+		return nil, wrap("waitlist positions", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Position
+	}
+	return out, nil
+}
+
 func statusTexts(st []RegStatus) []string {
 	out := make([]string, len(st))
 	for i, x := range st {
@@ -382,6 +408,30 @@ func (s gormStore) ActiveTicket(ctx context.Context, orgID, registrationID uuid.
 		return Ticket{}, false, nil
 	}
 	return rows[0], true, nil
+}
+
+// Ticketed implements Store.
+//
+// cross-org: the data subject's own rows, scoped by user_id.
+func (s gormStore) Ticketed(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID uuid.UUID `gorm:"type:uuid;column:id"`
+	}
+	err := db.Conn(ctx, s.orm).Raw(`SELECT r.id FROM registration_tickets t
+		JOIN event_registrations r ON r.id = t.registration_id
+		WHERE r.id = ANY( @ids) AND r.user_id = @user_id AND t.status = 'active'`,
+		map[string]any{"ids": db.UUIDArray(ids), "user_id": userID}).Scan(&rows).Error
+	if err != nil {
+		return nil, wrap("ticketed registrations", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = true
+	}
+	return out, nil
 }
 
 // MaxTicketVersion implements Store.

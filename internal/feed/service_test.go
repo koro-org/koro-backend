@@ -2,6 +2,7 @@ package feed_test
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -713,4 +714,42 @@ func TestFeed_AuthorLogoAndVerified(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"verified":`) {
 		t.Fatalf("author JSON = %s, %v", raw, err)
 	}
+}
+
+// TestFeed_LogosInOneRead (BE-248): the author logos of a page are signed in
+// one files call, whatever the number of orgs; a page without a logo makes
+// none; a files module that cannot answer leaves the logos out and the page
+// stands.
+func TestFeed_LogosInOneRead(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.published(t, "club_admin", "club_a", textInput("A"))
+	e.published(t, "other_club_admin", "club_b", textInput("B"))
+	read := func(step string, batches, withLogo int) {
+		t.Helper()
+		before := e.files.batches
+		p, err := e.svc.GetFeed(ctx, persona(t, "student"), feed.FeedQuery{Limit: 10})
+		if err != nil || len(p.Items) != 2 {
+			t.Fatalf("%s: GetFeed = %d items, %v", step, len(p.Items), err)
+		}
+		n := 0
+		for _, v := range p.Items {
+			if feed.ToPostDTO(v).Author.LogoURL != "" {
+				n++
+			}
+		}
+		if got := e.files.batches - before; got != batches || n != withLogo {
+			t.Fatalf("%s: %d files calls and %d logos, want %d and %d", step, got, n, batches, withLogo)
+		}
+	}
+	read("no logo", 0, 0)
+	for _, name := range []string{"club_a", "club_b"} {
+		logo, o := e.files.upload(orgID(name), files.ScanClean), e.orgs.orgs[orgID(name)]
+		o.LogoFileID = &logo
+		e.orgs.orgs[o.ID] = o
+	}
+	read("two logos", 1, 2)
+	e.files.failMany = errors.New("files is down")
+	read("files down", 1, 0)
 }

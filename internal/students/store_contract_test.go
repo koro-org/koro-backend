@@ -221,6 +221,13 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (students.Store, wo
 		if _, err := s.GetPrivacy(ctx, u); !errors.Is(err, students.ErrNotFound) {
 			t.Fatalf("GetPrivacy before = %v", err)
 		}
+		// LockStoredPrivacy inserts nothing (BE-248).
+		if _, err := s.LockStoredPrivacy(ctx, u); !errors.Is(err, students.ErrNotFound) {
+			t.Fatalf("LockStoredPrivacy without a row = %v", err)
+		}
+		if _, err := s.GetPrivacy(ctx, u); !errors.Is(err, students.ErrNotFound) {
+			t.Fatalf("GetPrivacy after LockStoredPrivacy = %v", err)
+		}
 		p, err := s.LockPrivacy(ctx, u)
 		if err != nil || p.Discoverable || p.ShowContactOnGrant || p.ShowClubsOnGrant || p.ActivityRankingChoice != students.RankingDefault ||
 			p.RecommendationChoice != students.RankingDefault {
@@ -230,6 +237,10 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (students.Store, wo
 		if got, err := s.UpdatePrivacy(ctx, p); err != nil || !got.Discoverable || got.ActivityRankingChoice != students.RankingDisabled ||
 			got.RecommendationChoice != students.RankingEnabled {
 			t.Fatalf("UpdatePrivacy = %+v, %v", got, err)
+		}
+		if got, err := s.LockStoredPrivacy(ctx, u); err != nil || got.UserID != u || !got.Discoverable ||
+			got.ActivityRankingChoice != students.RankingDisabled {
+			t.Fatalf("LockStoredPrivacy = %+v, %v", got, err)
 		}
 		q, _ := s.LockPrivacy(ctx, v)
 		q.ShowClubsOnGrant = true

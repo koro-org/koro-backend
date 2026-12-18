@@ -14,7 +14,8 @@ import (
 // event_id/org_id of a new registration from that row (and event_id of a
 // ticket from the registration row), never from the caller. The only
 // cross-org reads are the data subject's own rows (GetUserRegistration,
-// ListUserRegistrations, RegistrationsOfUser) and the system jobs.
+// ListUserRegistrations, WaitlistPositions, Ticketed, RegistrationsOfUser)
+// and the system jobs.
 //
 // Capacity (02 §11.1): ClaimSeat is the conditional counter UPDATE, the
 // only way a seat is taken; it is atomic in PostgreSQL (row lock) and in
@@ -64,6 +65,10 @@ type RegistrationStore interface {
 	// WaitlistPosition returns the 1-based place of a waitlisted registration
 	// (0 when it is not waitlisted).
 	WaitlistPosition(ctx context.Context, orgID, eventID, id uuid.UUID) (int, error)
+	// WaitlistPositions is WaitlistPosition for the registrations among ids
+	// that are userID's own (any org), in one statement; one that is not
+	// waitlisted, or is someone else's, has no key.
+	WaitlistPositions(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int, error)
 	// ListEventRegistrations returns up to limit registrations of the event
 	// matching f after the position after (created_at, id), by created_at
 	// then id (f.Desc: newest first).
@@ -106,6 +111,10 @@ type RegistrationStore interface {
 	InsertTicket(ctx context.Context, orgID uuid.UUID, t Ticket) (Ticket, bool, error)
 	// ActiveTicket returns the active ticket of a registration of orgID.
 	ActiveTicket(ctx context.Context, orgID, registrationID uuid.UUID) (Ticket, bool, error)
+	// Ticketed reports which of the registrations among ids that are userID's
+	// own (any org) have an active ticket (only those keys are present, with
+	// true), in one statement.
+	Ticketed(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error)
 	// MaxTicketVersion returns the highest ticket version of a registration
 	// of orgID (0 without a ticket).
 	MaxTicketVersion(ctx context.Context, orgID, registrationID uuid.UUID) (int, error)

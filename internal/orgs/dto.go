@@ -328,6 +328,15 @@ type MembershipOrgDTO struct {
 	Kind    string `json:"kind" enum:"platform,university,club,company,ngo"`
 	Name    string `json:"name"`
 	LogoURL string `json:"logo_url,omitempty"`
+
+	University *MembershipUniversityDTO `json:"university,omitempty" doc:"A club's university (name, short name); absent for another org. Carried by listMyMemberships only (BE-248)"`
+}
+
+// MembershipUniversityDTO names the university of a club in my memberships.
+type MembershipUniversityDTO struct {
+	UniversityID string `json:"university_id"`
+	Name         string `json:"name"`
+	ShortName    string `json:"short_name,omitempty"`
 }
 
 // MyMembershipDTO is one of the caller's memberships (04 §2.2
@@ -395,6 +404,18 @@ func toMemberDTO(v MemberView) MemberDTO {
 func toInvitationDTO(i Invitation) InvitationDTO {
 	return InvitationDTO{InvitationID: i.ID.String(), Email: i.Email, Role: string(i.Role), CreatedAt: i.CreatedAt.UTC(),
 		ExpiresAt: i.ExpiresAt.UTC()}
+}
+
+func toMyMembershipDTO(x MyMembership) MyMembershipDTO {
+	m := x.Membership
+	d := MyMembershipDTO{
+		MembershipID: m.ID.String(), Role: string(m.Role), Status: string(m.Status), JoinedAt: utc(m.JoinedAt),
+		Org: toMembershipOrgDTO(x.Org, x.LogoURL),
+	}
+	if u := x.University; u != nil {
+		d.Org.University = &MembershipUniversityDTO{UniversityID: u.ID.String(), Name: u.Name, ShortName: u.ShortName}
+	}
+	return d
 }
 
 func toMembershipOrgDTO(o OrgSummary, logoURL string) MembershipOrgDTO {

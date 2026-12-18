@@ -284,16 +284,12 @@ func (s *service) handleConsentRecorded(ctx context.Context, e domainevent.Envel
 // defaults (everything off) when there is none. LockPrivacy alone would
 // insert the missing row, and the withdrawals of a KVKK erasure arrive
 // after the row is gone: an erased student's settings must not come back.
-// The caller holds the student's grant lock, which the erasure takes too:
-// the row cannot go between the read and the lock.
 func (s *service) lockStoredPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error) {
-	switch _, err := s.privacy().GetPrivacy(ctx, userID); {
-	case errors.Is(err, ErrNotFound):
+	p, err := s.privacy().LockStoredPrivacy(ctx, userID)
+	if errors.Is(err, ErrNotFound) {
 		return defaultPrivacy(userID), nil
-	case err != nil:
-		return Privacy{}, err
 	}
-	return s.privacy().LockPrivacy(ctx, userID)
+	return p, err
 }
 
 // auditUnshares writes one audit record per grant that stopped sharing the

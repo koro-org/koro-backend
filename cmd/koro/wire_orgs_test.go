@@ -194,6 +194,7 @@ func TestWire_OrgsTasksAndInvitationEmail(t *testing.T) {
 		domainevent.TopicClubSensitivityChanged:    orgs.PurgeSensitiveMembershipsTaskName,
 		domainevent.TopicOrgReviewRequested:        orgs.NotifyReviewRequestedTaskName,
 		domainevent.TopicOrgReviewDecided:          orgs.NotifyReviewDecidedTaskName,
+		domainevent.TopicOrgSuspensionChanged:      orgs.NotifySuspensionTaskName,
 	} {
 		if !slices.ContainsFunc(c.infra.subs.For(topic), func(s outbox.Subscription) bool { return s.Name == name }) {
 			t.Errorf("%s is not subscribed to %s", name, topic)

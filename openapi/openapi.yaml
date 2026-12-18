@@ -12315,6 +12315,13 @@ components:
             - suspended
             - closed
           type: string
+        suspended_at:
+          description: "While the org is suspended: since when"
+          format: date-time
+          type: string
+        suspension_reason:
+          description: "While the org is suspended: the reason written for the org (org_reason of adminSuspendOrg), which its editors read"
+          type: string
         updated_at:
           format: date-time
           type: string
@@ -12426,6 +12433,13 @@ components:
             - active
             - suspended
             - closed
+          type: string
+        suspended_at:
+          description: "Only for the org's editors and platform admins, while the org is suspended: since when. Absent for an org suspended before this field existed"
+          format: date-time
+          type: string
+        suspension_reason:
+          description: "Only for the org's editors and platform admins, while the org is suspended: the reason the platform admin wrote for the org (3–500 characters). Absent when none was given; a company suspended for its tax identifier reads company.tax_id_rejection_reason instead"
           type: string
         verified:
           type: boolean
@@ -18060,6 +18074,25 @@ components:
           type: string
       required:
         - items
+      type: object
+    SuspendInputBody:
+      additionalProperties: false
+      properties:
+        org_reason:
+          description: "The reason the org's admins read (e-mail and panel): shown to the org, so no personal data and no internal information. Without it they are told of the suspension without a reason"
+          maxLength: 500
+          minLength: 3
+          type: string
+        reason:
+          description: Internal note for the audit record; never shown to the org
+          maxLength: 500
+          minLength: 3
+          type: string
+        reauth:
+          $ref: "#/components/schemas/ReauthDTO"
+          description: Re-authentication proof (03 §6.2)
+      required:
+        - reason
       type: object
     TOTPEnrollmentDTO:
       additionalProperties: false
@@ -25269,7 +25302,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/orgs/{org_id}/reactivate:
     post:
-      description: "suspended → active, with re-authentication. A company's tax identifier rejection (company.tax_id_rejection_reason) ends with the suspension. A platform admin who is a member of the org (any role) is a party: 403 forbidden, checked before the proof and the status (another platform admin decides)."
+      description: "suspended → active, with re-authentication. A company's tax identifier rejection (company.tax_id_rejection_reason) and suspension_reason end with the suspension. The org's admins are told in-app and by e-mail, without the reason (audit record only). A platform admin who is a member of the org (any role) is a party: 403 forbidden, checked before the proof and the status (another platform admin decides)."
       operationId: adminReactivateOrg
       parameters:
         - description: Organization ID
@@ -25319,7 +25352,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/orgs/{org_id}/suspend:
     post:
-      description: "active → suspended, with re-authentication. A platform admin who is a member of the org (any role) is a party: 403 forbidden, checked before the proof and the status (another platform admin decides)."
+      description: "active → suspended, with re-authentication. The org's admins are told in-app and by e-mail. reason is the internal note: audit record only, never shown to the org. org_reason is written for the org: its admins read it in the e-mail and on the org (suspension_reason) while the suspension lasts; without it they are told of the suspension without a reason. Write no personal data in org_reason. A platform admin who is a member of the org (any role) is a party: 403 forbidden, checked before the proof and the status (another platform admin decides)."
       operationId: adminSuspendOrg
       parameters:
         - description: Organization ID
@@ -25334,7 +25367,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ReasonReauthInputBody"
+              $ref: "#/components/schemas/SuspendInputBody"
         required: true
       responses:
         "200":

@@ -509,6 +509,7 @@ func (s *service) CloseOrg(ctx context.Context, a authz.Actor, id uuid.UUID, rea
 		now := s.now()
 		rejected := rejection(a, o)
 		o.Status, o.ClosedAt = StatusClosed, &now
+		o.endSuspension()
 		if rejected {
 			o.RejectionReason = &reason // the founder's notice reads it (BE-144)
 		}

@@ -46,14 +46,14 @@ func TestReauthDenied_EveryROperation(t *testing.T) {
 			id := verified(t, e)
 			return op{actor: pad(t),
 				call: func(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
-					_, err := e.svc.AdminSuspendOrg(ctx, a, id, "Şikâyet incelemesi", p)
+					_, err := e.svc.AdminSuspendOrg(ctx, a, id, orgs.Suspension{Reason: "Şikâyet incelemesi"}, p)
 					return err
 				},
 				denied: audit.Event{ResourceID: &id, OrgID: &id, Metadata: map[string]any{"transition": "suspend"}}}
 		}},
 		{name: "reactivateOrg", action: authz.OrgsOrgSuspend, setup: func(t *testing.T, e *env) op {
 			id := verified(t, e)
-			if _, err := e.svc.AdminSuspendOrg(t.Context(), pad(t), id, "Şikâyet incelemesi", proof(goodPassword)); err != nil {
+			if _, err := e.svc.AdminSuspendOrg(t.Context(), pad(t), id, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword)); err != nil {
 				t.Fatal(err)
 			}
 			return op{actor: pad(t),

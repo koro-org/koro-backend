@@ -168,7 +168,7 @@ func TestOrgSurface_PartyGetsNoSuspensionWaiver(t *testing.T) {
 	v, _ := e.activeCompany(t, "Askıdaki Taraf")
 	id := v.Org.ID
 	party := e.staffMember(t, id, authz.MemberCompanyAdmin)
-	s, err := e.svc.AdminSuspendOrg(ctx, pad(t), id, "Şikâyet incelemesi", proof(goodPassword))
+	s, err := e.svc.AdminSuspendOrg(ctx, pad(t), id, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword))
 	if err != nil {
 		t.Fatal(err)
 	}

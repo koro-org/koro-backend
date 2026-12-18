@@ -1,0 +1,5 @@
+<p style="margin:0 0 12px 0;">Merhaba {{index .Data "name"}},</p>
+<p style="margin:0 0 12px 0;">Koro ekibi {{index .Data "org_name"}} kuruluşunu askıya aldı.</p>
+{{with index .Data "reason"}}<p style="margin:0 0 12px 0;">Gerekçe: {{.}}</p>
+{{end}}<p style="margin:0 0 12px 0;">Askıdayken kuruluş adına işlem yapılamaz. Askı, kuruluşun kayıtlarını silmez. Askıyı yalnız Koro ekibi kaldırabilir; kalkarsa size haber veririz.</p>
+<p style="margin:0;"><a href="{{index .Data "link"}}" style="color:#1d4ed8;">Kuruluş panelini aç</a></p>

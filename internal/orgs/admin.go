@@ -69,26 +69,31 @@ func (s *service) AdminVerifyOrg(ctx context.Context, a authz.Actor, id uuid.UUI
 }
 
 // AdminSuspendOrg implements Service (R): active → suspended. The platform
-// org is never suspended.
-func (s *service) AdminSuspendOrg(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof reauthProof) (OrgView, error) {
-	return s.adminR(ctx, a, id, reason, proof, transition{op: "suspend", from: StatusActive, to: StatusSuspended})
+// org is never suspended. The org's admins are told with in.OrgReason, never
+// with in.Reason (BE-252, suspension.go).
+func (s *service) AdminSuspendOrg(ctx context.Context, a authz.Actor, id uuid.UUID, in Suspension, proof reauthProof) (OrgView, error) {
+	return s.adminR(ctx, a, id, in, proof, transition{op: "suspend", from: StatusActive, to: StatusSuspended})
 }
 
 // AdminReactivateOrg implements Service (R): suspended → active; a company's
-// tax identifier rejection ends with the suspension (BE-208).
+// tax identifier rejection ends with the suspension (BE-208). The org's
+// admins are told, without the reason (BE-252).
 func (s *service) AdminReactivateOrg(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof reauthProof) (OrgView, error) {
-	return s.adminR(ctx, a, id, reason, proof, transition{op: "reactivate", from: StatusSuspended, to: StatusActive})
+	return s.adminR(ctx, a, id, Suspension{Reason: reason}, proof, transition{op: "reactivate", from: StatusSuspended, to: StatusActive})
 }
 
 // adminR is the R flow of suspend/reactivate (03 §6.2): authz (403 before
-// reading) → reason → the org (404) and the party rule (403, BE-212: no
+// reading) → the reasons → the org (404) and the party rule (403, BE-212: no
 // proof is asked of a party) → re-authentication → the transition.
-func (s *service) adminR(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof reauthProof, t transition) (OrgView, error) {
+func (s *service) adminR(ctx context.Context, a authz.Actor, id uuid.UUID, in Suspension, proof reauthProof, t transition) (OrgView, error) {
 	if err := authz.Can(ctx, a, authz.OrgsOrgSuspend, adminSurface); err != nil {
 		return OrgView{}, err
 	}
-	reason, err := cleanReason("body.reason", reason)
+	reason, err := cleanReason("body.reason", in.Reason)
 	if err != nil {
+		return OrgView{}, err
+	}
+	if t.orgReason, err = cleanOrgReason("body.org_reason", in.OrgReason); err != nil {
 		return OrgView{}, err
 	}
 	o, err := s.orgs().GetOrg(ctx, id)
@@ -112,8 +117,10 @@ type transition struct {
 	op       string // audit metadata "transition"
 	action   authz.Action
 	from, to Status
-	reason   string
+	reason   string // the audit reason
 	reauth   string // "" without re-authentication
+	// orgReason is the suspension's reason written for the org (BE-252).
+	orgReason *string
 }
 
 func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t transition) (OrgView, error) {
@@ -121,7 +128,9 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t
 		Op     string
 		Org    uuid.UUID
 		Reason string
-	}{t.op, id, t.reason})
+		// Absent when not given: such a request hashes as it did before BE-252.
+		OrgReason *string `json:",omitempty"`
+	}{t.op, id, t.reason, t.orgReason})
 	if err != nil {
 		return OrgView{}, err
 	}
@@ -133,10 +142,15 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t
 		if o.Status != t.from || o.Kind == KindPlatform {
 			return uuid.Nil(), ErrInvalidState
 		}
-		prev := o.Status
+		prev, now := o.Status, s.now()
 		o.Status = t.to
-		if t.to == StatusActive && t.from == StatusPendingReview {
-			now, by := s.now(), a.UserID
+		switch {
+		case t.to == StatusSuspended:
+			o.suspend(now, t.orgReason)
+		case t.from == StatusSuspended:
+			o.endSuspension()
+		case t.from == StatusPendingReview:
+			by := a.UserID
 			o.VerifiedAt, o.VerifiedBy = &now, &by
 		}
 		if _, err := s.orgs().UpdateOrg(ctx, o); err != nil {
@@ -145,17 +159,22 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t
 		if err := s.emitOrgUpdated(ctx, o, []string{"status"}); err != nil {
 			return uuid.Nil(), err
 		}
-		if t.from == StatusSuspended { // the suspension a tax identifier rejection explained ends (BE-208)
-			if err := s.endTaxIDRejection(ctx, o); err != nil {
-				return uuid.Nil(), err
-			}
-		}
-		if t.from == StatusPendingReview && t.to == StatusActive {
-			if err := s.emitReviewDecided(ctx, o, domainevent.OrgReviewVerified); err != nil {
-				return uuid.Nil(), err
-			}
-		}
 		meta := map[string]any{"transition": t.op, "from": string(prev), "to": string(t.to), "org_kind": string(o.Kind)}
+		switch {
+		case t.to == StatusSuspended:
+			meta["org_reason_given"] = t.orgReason != nil // the text itself is no metadata
+			err = s.emitSuspensionChanged(ctx, o, domainevent.OrgSuspended, now)
+		case t.from == StatusSuspended:
+			// The suspension a tax identifier rejection explained ends too (BE-208).
+			if err = s.endTaxIDRejection(ctx, o); err == nil {
+				err = s.emitSuspensionChanged(ctx, o, domainevent.OrgReactivated, now)
+			}
+		case t.from == StatusPendingReview:
+			err = s.emitReviewDecided(ctx, o, domainevent.OrgReviewVerified)
+		}
+		if err != nil {
+			return uuid.Nil(), err
+		}
 		if t.reauth != "" {
 			meta["reauth"] = t.reauth
 		}

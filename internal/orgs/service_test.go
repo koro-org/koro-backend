@@ -366,9 +366,9 @@ func TestSuspendedOrg_WriteActions403_ReadAllowed(t *testing.T) {
 	if _, err := e.svc.AdminVerifyOrg(ctx, admin, v.Org.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.svc.AdminSuspendOrg(ctx, admin, v.Org.ID, "Şikâyet incelemesi", proof(""))
+	_, err := e.svc.AdminSuspendOrg(ctx, admin, v.Org.ID, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(""))
 	problemtest.WantProblem(t, err, 403, "identity.reauth_required")
-	s, err := e.svc.AdminSuspendOrg(ctx, admin, v.Org.ID, "Şikâyet incelemesi", proof(goodPassword))
+	s, err := e.svc.AdminSuspendOrg(ctx, admin, v.Org.ID, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword))
 	if err != nil || s.Org.Status != orgs.StatusSuspended {
 		t.Fatalf("suspend = %+v, %v", s.Org, err)
 	}
@@ -393,7 +393,7 @@ func TestSuspendedOrg_WriteActions403_ReadAllowed(t *testing.T) {
 	if _, err := e.svc.UpdateOrg(ctx, admin, v.Org.ID, s.ETag, orgs.OrgPatch{Name: &name}); err != nil {
 		t.Fatalf("platform_admin update of a suspended org: %v", err)
 	}
-	_, err = e.svc.AdminSuspendOrg(ctx, admin, v.Org.ID, "Tekrar", proof(goodPassword))
+	_, err = e.svc.AdminSuspendOrg(ctx, admin, v.Org.ID, orgs.Suspension{Reason: "Tekrar"}, proof(goodPassword))
 	problemtest.WantProblem(t, err, 409, "orgs.invalid_state")
 	r, err := e.svc.AdminReactivateOrg(ctx, admin, v.Org.ID, "İnceleme bitti", proof(goodPassword))
 	if err != nil || r.Org.Status != orgs.StatusActive {
@@ -413,7 +413,7 @@ func TestSuspendedOrg_WriteActions403_ReadAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.svc.AdminSuspendOrg(ctx, admin, platform.ID, "Deneme", proof(goodPassword))
+	_, err = e.svc.AdminSuspendOrg(ctx, admin, platform.ID, orgs.Suspension{Reason: "Deneme"}, proof(goodPassword))
 	problemtest.WantProblem(t, err, 409, "orgs.invalid_state")
 }
 

@@ -147,7 +147,7 @@ func TestTaxIDRejection_ClearedWithTheSuspension(t *testing.T) {
 	if _, err := e.svc.AdminVerifyOrg(ctx, pad(t), v4.Org.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), v4.Org.ID, "Şikâyet incelemesi", proof(goodPassword)); err != nil {
+	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), v4.Org.ID, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.AdminReactivateOrg(ctx, pad(t), v4.Org.ID, "İnceleme bitti", proof(goodPassword)); err != nil {

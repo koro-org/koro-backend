@@ -1,6 +1,9 @@
 package domainevent
 
-import "uuid"
+import (
+	"time"
+	"uuid"
+)
 
 // Topics of the orgs module (01 §6.2). Owner: orgs tickets.
 const (
@@ -10,6 +13,7 @@ const (
 	TopicOrgUpdated           = "org.updated"
 	TopicOrgReviewRequested   = "org.review_requested"
 	TopicOrgReviewDecided     = "org.review_decided"
+	TopicOrgSuspensionChanged = "org.suspension_changed"
 )
 
 var _ = register(
@@ -19,6 +23,7 @@ var _ = register(
 	spec("orgs", Outbox, OrgUpdated{}),
 	spec("orgs", Outbox, OrgReviewRequested{}),
 	spec("orgs", Outbox, OrgReviewDecided{}),
+	spec("orgs", Outbox, OrgSuspensionChanged{}),
 )
 
 // OrgInvitationCreated: the worker sends the invitation e-mail.
@@ -106,3 +111,25 @@ type OrgReviewDecided struct {
 
 // Topic implements Payload.
 func (OrgReviewDecided) Topic() string { return TopicOrgReviewDecided }
+
+// Outcomes of OrgSuspensionChanged.
+const (
+	OrgSuspended   = "suspended"   // adminSuspendOrg
+	OrgReactivated = "reactivated" // adminReactivateOrg
+)
+
+// OrgSuspensionChanged: a platform admin suspended an org or ended its
+// suspension (BE-252). The worker tells the org's admins in-app and by e-mail;
+// the reason written for them stays in organizations.suspension_reason. At is
+// the time of the change: the suspension's is organizations.suspended_at, so
+// a late delivery never speaks of another suspension. A company suspended by
+// the rejection of its tax identifier is told by OrgReviewDecided, not here.
+type OrgSuspensionChanged struct {
+	OrgID   uuid.UUID `json:"org_id"`
+	OrgKind string    `json:"org_kind"`
+	Outcome string    `json:"outcome"`
+	At      time.Time `json:"at"`
+}
+
+// Topic implements Payload.
+func (OrgSuspensionChanged) Topic() string { return TopicOrgSuspensionChanged }

@@ -80,6 +80,9 @@ type OrgPublicDTO struct {
 	Verified      bool              `json:"verified"`
 	FollowerCount *int              `json:"follower_count" doc:"null below 10 followers (k-anonymity)"`
 	Company       *CompanyPublicDTO `json:"company,omitempty"`
+	// SuspendedAt, SuspensionReason (BE-252, Q-111): why the org is suspended.
+	SuspendedAt      *time.Time `json:"suspended_at,omitempty" doc:"Only for the org's editors and platform admins, while the org is suspended: since when. Absent for an org suspended before this field existed"`
+	SuspensionReason string     `json:"suspension_reason,omitempty" doc:"Only for the org's editors and platform admins, while the org is suspended: the reason the platform admin wrote for the org (3–500 characters). Absent when none was given; a company suspended for its tax identifier reads company.tax_id_rejection_reason instead"`
 }
 
 // CompanyDTO is the company profile as its admins and platform staff see it.
@@ -111,6 +114,9 @@ type OrgDTO struct {
 	CreatedAt   time.Time   `json:"created_at"`
 	UpdatedAt   time.Time   `json:"updated_at"`
 	Company     *CompanyDTO `json:"company,omitempty"`
+	// SuspendedAt, SuspensionReason: as OrgPublicDTO's (BE-252).
+	SuspendedAt      *time.Time `json:"suspended_at,omitempty" doc:"While the org is suspended: since when"`
+	SuspensionReason string     `json:"suspension_reason,omitempty" doc:"While the org is suspended: the reason written for the org (org_reason of adminSuspendOrg), which its editors read"`
 }
 
 // OrgCardDTO is an org in a search result (04 §2.2 searchOrgs,
@@ -203,6 +209,9 @@ func toPublicDTO(v OrgView) OrgPublicDTO {
 			d.Company.CompanyTaxDTO = &t
 		}
 	}
+	if v.Manage {
+		d.SuspendedAt, d.SuspensionReason = suspensionOf(o)
+	}
 	return d
 }
 
@@ -214,6 +223,7 @@ func toOrgDTO(v OrgView) OrgDTO {
 		Verified: o.Verified(), VerifiedAt: utc(o.VerifiedAt), ClosedAt: utc(o.ClosedAt),
 		CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC(),
 	}
+	d.SuspendedAt, d.SuspensionReason = suspensionOf(o)
 	if o.LogoFileID != nil {
 		d.LogoFileID = o.LogoFileID.String()
 	}

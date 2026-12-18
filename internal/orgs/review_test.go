@@ -130,7 +130,7 @@ func TestReview_VerifiedTellsOrgAdmins(t *testing.T) {
 	}
 	// Suspending and reactivating are no review decisions.
 	n := len(e.out.Events())
-	if _, err := e.svc.AdminSuspendOrg(t.Context(), pad(t), co.Org.ID, "Şikâyet incelemesi", proof(goodPassword)); err != nil {
+	if _, err := e.svc.AdminSuspendOrg(t.Context(), pad(t), co.Org.ID, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword)); err != nil {
 		t.Fatal(err)
 	}
 	for _, ev := range e.out.Events()[n:] {

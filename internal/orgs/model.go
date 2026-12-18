@@ -69,10 +69,16 @@ type Org struct {
 	ClosedAt    *time.Time `gorm:"column:closed_at" json:"closed_at,omitempty"`
 	// RejectionReason is the platform staff's reason for closing the org
 	// while it was pending_review (the founder's notice reads it; BE-144).
-	RejectionReason *string    `gorm:"column:rejection_reason" json:"rejection_reason,omitempty"`
-	CreatedBy       *uuid.UUID `gorm:"type:uuid;column:created_by" json:"created_by,omitempty"`
-	CreatedAt       time.Time  `gorm:"column:created_at;->" json:"created_at"`
-	UpdatedAt       time.Time  `gorm:"column:updated_at;->" json:"updated_at"`
+	RejectionReason *string `gorm:"column:rejection_reason" json:"rejection_reason,omitempty"`
+	// SuspendedAt is the time the platform suspended the org and
+	// SuspensionReason the reason its staff wrote for the org (BE-252,
+	// migration 000202; suspension.go). Both end with the suspension. An org
+	// suspended before BE-252 has neither.
+	SuspendedAt      *time.Time `gorm:"column:suspended_at" json:"suspended_at,omitempty"`
+	SuspensionReason *string    `gorm:"column:suspension_reason" json:"suspension_reason,omitempty"`
+	CreatedBy        *uuid.UUID `gorm:"type:uuid;column:created_by" json:"created_by,omitempty"`
+	CreatedAt        time.Time  `gorm:"column:created_at;->" json:"created_at"`
+	UpdatedAt        time.Time  `gorm:"column:updated_at;->" json:"updated_at"`
 }
 
 // TableName implements gorm's Tabler.

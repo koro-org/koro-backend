@@ -107,7 +107,7 @@ func TestPreviewInvitation_OneAnswer(t *testing.T) {
 	if _, err := e.svc.AdminVerifyOrg(ctx, pad(t), co.Org.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), co.Org.ID, "inceleme", proof(goodPassword)); err != nil {
+	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), co.Org.ID, orgs.Suspension{Reason: "inceleme"}, proof(goodPassword)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.PreviewInvitation(ctx, d, closed); err != nil {

@@ -133,6 +133,52 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (orgs.Store, world)
 		}
 	})
 
+	t.Run("orgs: suspension and its reason (BE-252)", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newStore(t)
+		ctx := t.Context()
+		at := time.Date(2026, 12, 18, 10, 30, 0, 123000, time.UTC)
+		reason := "Profil bilgileri yanıltıcı"
+		o := newOrg(orgs.KindClub, "Askıdaki")
+		o.SuspendedAt, o.SuspensionReason = &at, &reason // not insert columns
+		o = insert(t, s, o)
+		if o.SuspendedAt != nil || o.SuspensionReason != nil {
+			t.Fatalf("a new org = %+v", o)
+		}
+		o.Status, o.SuspendedAt, o.SuspensionReason = orgs.StatusSuspended, &at, &reason
+		if _, err := s.UpdateOrg(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetOrg(ctx, o.ID)
+		if err != nil || got.SuspendedAt == nil || !got.SuspendedAt.Equal(at) || got.SuspensionReason == nil || *got.SuspensionReason != reason {
+			t.Fatalf("suspended = %+v, %v", got, err)
+		}
+		// The CHECKs: 3–500 characters, never without the time.
+		for name, mut := range map[string]func(o *orgs.Org){
+			"short reason":    func(o *orgs.Org) { o.SuspensionReason = new("ab") },
+			"long reason":     func(o *orgs.Org) { o.SuspensionReason = new(strings.Repeat("ğ", 501)) },
+			"reason, no time": func(o *orgs.Org) { o.SuspendedAt = nil },
+		} {
+			bad := got
+			mut(&bad)
+			if _, err := s.UpdateOrg(ctx, bad); !errors.Is(err, problem.ErrValidation) {
+				t.Errorf("%s: %v, want a CHECK violation", name, err)
+			}
+		}
+		for name, mut := range map[string]func(o *orgs.Org){
+			"longest reason":  func(o *orgs.Org) { o.SuspensionReason = new(strings.Repeat("ğ", 500)) },
+			"time, no reason": func(o *orgs.Org) { o.SuspensionReason = nil },
+			"cleared":         func(o *orgs.Org) { o.Status, o.SuspendedAt, o.SuspensionReason = orgs.StatusActive, nil, nil },
+		} {
+			good := got
+			mut(&good)
+			after, err := s.UpdateOrg(ctx, good)
+			if err != nil || (after.SuspendedAt == nil) != (good.SuspendedAt == nil) || (after.SuspensionReason == nil) != (good.SuspensionReason == nil) {
+				t.Errorf("%s: %+v, %v", name, after, err)
+			}
+		}
+	})
+
 	t.Run("companies: parent kind and scope", func(t *testing.T) {
 		t.Parallel()
 		s, _ := newStore(t)

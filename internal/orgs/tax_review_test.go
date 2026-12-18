@@ -205,7 +205,7 @@ func TestTaxIDReview_RejectSuspendsTheCompany(t *testing.T) {
 
 	// A suspended company's pending review: the rejection keeps it suspended.
 	v2, _, _ := e.flaggedCompany(t, "Askıdaki Şirket")
-	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), v2.Org.ID, "Şikâyet incelemesi", proof(goodPassword)); err != nil {
+	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), v2.Org.ID, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword)); err != nil {
 		t.Fatal(err)
 	}
 	n = len(e.out.Events())
@@ -260,7 +260,7 @@ func TestAdminListOrgs_TaxIDReviewFilter(t *testing.T) {
 	ctx := t.Context()
 	waiting, _, vkn := e.flaggedCompany(t, "Kuyruk Şirketi")
 	suspended, _, _ := e.flaggedCompany(t, "Askıda Kuyruk")
-	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), suspended.Org.ID, "Şikâyet incelemesi", proof(goodPassword)); err != nil {
+	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), suspended.Org.ID, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword)); err != nil {
 		t.Fatal(err)
 	}
 	plain, _ := e.company(t, "Kuyruksuz Şirket")

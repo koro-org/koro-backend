@@ -183,6 +183,8 @@ func (s *service) readable(ctx context.Context, a authz.Actor, o Org) (OrgView, 
 	if o.Kind == KindCompany && (a.MemberOf(o.ID) || a.HasPlatformRole(authz.PlatformAdmin)) {
 		v.Manage = authz.Can(ctx, a, authz.OrgsOrgUpdate, r) == nil
 		v.FullTaxNo = v.Manage && fullTaxNo(a, o.ID)
+	} else if readsSuspension(a, o) { // the other kinds' editors read why it is suspended (BE-252)
+		v.Manage = authz.Can(ctx, a, authz.OrgsOrgUpdate, r) == nil
 	}
 	return v, nil
 }

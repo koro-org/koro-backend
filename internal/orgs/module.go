@@ -192,8 +192,8 @@ type Service interface {
 	// active with verified_at.
 	AdminVerifyOrg(ctx context.Context, a authz.Actor, id uuid.UUID, note string) (OrgView, error)
 	// AdminSuspendOrg is adminSuspendOrg (orgs.org.suspend, R): active →
-	// suspended.
-	AdminSuspendOrg(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof identity.ReauthProof) (OrgView, error)
+	// suspended. The org's admins are told with in.OrgReason (BE-252).
+	AdminSuspendOrg(ctx context.Context, a authz.Actor, id uuid.UUID, in Suspension, proof identity.ReauthProof) (OrgView, error)
 	// AdminReactivateOrg is adminReactivateOrg (orgs.org.suspend, R):
 	// suspended → active.
 	AdminReactivateOrg(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof identity.ReauthProof) (OrgView, error)

@@ -65,6 +65,8 @@ func (m Module) Subscribe(r *outbox.Registry) {
 		outbox.Queue(queue.Default))
 	r.Subscribe(domainevent.TopicOrgReviewDecided, NotifyReviewDecidedTaskName, m.svc.handleReviewDecided,
 		outbox.Queue(queue.Default))
+	r.Subscribe(domainevent.TopicOrgSuspensionChanged, NotifySuspensionTaskName, m.svc.handleSuspensionChanged,
+		outbox.Queue(queue.Default)) // BE-252, suspension.go
 	files.SubscribeRejected(r, logoOwner, DropRejectedLogoTaskName, m.svc.dropRejectedLogo) // T-176, rejected.go
 }
 

@@ -165,7 +165,7 @@ func (s *service) decideTaxID(ctx context.Context, a authz.Actor, id uuid.UUID, 
 		}
 		if d.outcome == taxReviewRejected && o.Status == StatusActive {
 			prev := o.Status
-			o.Status = StatusSuspended
+			o.suspend(now, nil) // told with the rejection below, not as a suspension of its own (BE-252)
 			if _, err := s.orgs().UpdateOrg(ctx, o); err != nil {
 				return uuid.Nil(), err
 			}

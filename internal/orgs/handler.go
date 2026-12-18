@@ -113,8 +113,11 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "adminSuspendOrg", Method: http.MethodPost, Path: "/admin/orgs/{org_id}/suspend",
-		Summary:     "Suspend an organization",
-		Description: "active → suspended, with re-authentication. " + party("org", "the proof and the status", ""),
+		Summary: "Suspend an organization",
+		Description: "active → suspended, with re-authentication. The org's admins are told in-app and by e-mail. reason is " +
+			"the internal note: audit record only, never shown to the org. org_reason is written for the org: its admins " +
+			"read it in the e-mail and on the org (suspension_reason) while the suspension lasts; without it they are " +
+			"told of the suspension without a reason. Write no personal data in org_reason. " + party("org", "the proof and the status", ""),
 	}, op.Meta{Action: string(authz.OrgsOrgSuspend), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.adminSuspend)
 
@@ -122,7 +125,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "adminReactivateOrg", Method: http.MethodPost, Path: "/admin/orgs/{org_id}/reactivate",
 		Summary: "Reactivate a suspended organization",
 		Description: "suspended → active, with re-authentication. A company's tax identifier rejection " +
-			"(company.tax_id_rejection_reason) ends with the suspension. " + party("org", "the proof and the status", ""),
+			"(company.tax_id_rejection_reason) and suspension_reason end with the suspension. The org's admins are told " +
+			"in-app and by e-mail, without the reason (audit record only). " + party("org", "the proof and the status", ""),
 	}, op.Meta{Action: string(authz.OrgsOrgSuspend), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.adminReactivate)
 
@@ -493,8 +497,26 @@ func (h handler) closeOrg(ctx context.Context, in *reasonReauthInput) (*orgOutpu
 	return h.reasonReauth(ctx, in, h.svc.CloseOrg)
 }
 
-func (h handler) adminSuspend(ctx context.Context, in *reasonReauthInput) (*orgOutput, error) {
-	return h.reasonReauth(ctx, in, h.svc.AdminSuspendOrg)
+type suspendInput struct {
+	OrgPath
+	Body struct {
+		Reason    string             `json:"reason" minLength:"3" maxLength:"500" doc:"Internal note for the audit record; never shown to the org"`
+		OrgReason string             `json:"org_reason,omitempty" minLength:"3" maxLength:"500" doc:"The reason the org's admins read (e-mail and panel): shown to the org, so no personal data and no internal information. Without it they are told of the suspension without a reason"`
+		Reauth    *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (03 §6.2)"`
+	}
+}
+
+func (h handler) adminSuspend(ctx context.Context, in *suspendInput) (*orgOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.svc.AdminSuspendOrg(ctx, a, in.id(), Suspension{Reason: in.Body.Reason, OrgReason: in.Body.OrgReason},
+		proofOf(in.Body.Reauth))
+	if err != nil {
+		return nil, err
+	}
+	return orgOut(v), nil
 }
 
 func (h handler) adminReactivate(ctx context.Context, in *reasonReauthInput) (*orgOutput, error) {

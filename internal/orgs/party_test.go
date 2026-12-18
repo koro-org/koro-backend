@@ -124,9 +124,9 @@ func TestOrgSuspension_PartyCannotDecide(t *testing.T) {
 	for _, role := range partyRoles {
 		party := as(pad(t), id, orgs.KindCompany, role)
 		calls := e.reauth.calls
-		_, err := e.svc.AdminSuspendOrg(ctx, party, id, "Kendi şirketim", proof(goodPassword))
+		_, err := e.svc.AdminSuspendOrg(ctx, party, id, orgs.Suspension{Reason: "Kendi şirketim"}, proof(goodPassword))
 		problemtest.WantErr(t, err, authz.ErrForbidden)
-		_, err = e.svc.AdminSuspendOrg(ctx, party, id, "Kendi şirketim", proof(""))
+		_, err = e.svc.AdminSuspendOrg(ctx, party, id, orgs.Suspension{Reason: "Kendi şirketim"}, proof(""))
 		problemtest.WantErr(t, err, authz.ErrForbidden)
 		_, err = e.svc.AdminReactivateOrg(ctx, party, id, "Kendi şirketim", proof(goodPassword))
 		problemtest.WantErr(t, err, authz.ErrForbidden)
@@ -143,7 +143,7 @@ func TestOrgSuspension_PartyCannotDecide(t *testing.T) {
 	}
 
 	// Another platform admin suspends; the party still cannot reactivate.
-	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), id, "Şikâyet incelemesi", proof(goodPassword)); err != nil {
+	if _, err := e.svc.AdminSuspendOrg(ctx, pad(t), id, orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(goodPassword)); err != nil {
 		t.Fatalf("suspension by a platform admin who is no party: %v", err)
 	}
 	party := as(pad(t), id, orgs.KindCompany, authz.MemberCompanyAdmin)
@@ -159,7 +159,7 @@ func TestOrgSuspension_PartyCannotDecide(t *testing.T) {
 
 	// The org is read before the proof: a missing one is 404 without one.
 	calls := e.reauth.calls
-	_, err = e.svc.AdminSuspendOrg(ctx, pad(t), uuid.NewV7(), "Şikâyet incelemesi", proof(""))
+	_, err = e.svc.AdminSuspendOrg(ctx, pad(t), uuid.NewV7(), orgs.Suspension{Reason: "Şikâyet incelemesi"}, proof(""))
 	problemtest.WantErr(t, err, orgs.ErrNotFound)
 	if e.reauth.calls != calls {
 		t.Fatal("a proof was checked for a missing org")

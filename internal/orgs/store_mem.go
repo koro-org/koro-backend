@@ -86,6 +86,10 @@ func checkOrg(o Org) error {
 		return errCheck
 	case o.RejectionReason != nil && (o.Status != StatusClosed || runes(o.RejectionReason) < 3 || runes(o.RejectionReason) > 500):
 		return errCheck // organizations_rejection_reason_chk
+	case o.SuspensionReason != nil && (runes(o.SuspensionReason) < 3 || runes(o.SuspensionReason) > 500):
+		return errCheck // organizations_suspension_reason_chk
+	case o.SuspensionReason != nil && o.SuspendedAt == nil: // organizations_suspension_reason_at_chk
+		return errCheck
 	}
 	return nil
 }
@@ -95,6 +99,7 @@ func (s *MemStore) InsertOrg(_ context.Context, o Org) (Org, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o.RejectionReason = nil // not an insert column: a rejection is a closing update
+	o.endSuspension()       // nor are these: a suspension is an update
 	if err := checkOrg(o); err != nil {
 		return Org{}, false, err
 	}
@@ -176,6 +181,7 @@ func (s *MemStore) UpdateOrg(_ context.Context, o Org) (Org, error) {
 	next.Name, next.Status, next.Description, next.LogoFileID = o.Name, o.Status, o.Description, o.LogoFileID
 	next.WebsiteURL, next.City, next.VerifiedAt, next.VerifiedBy, next.ClosedAt = o.WebsiteURL, o.City, o.VerifiedAt, o.VerifiedBy, o.ClosedAt
 	next.RejectionReason = o.RejectionReason
+	next.SuspendedAt, next.SuspensionReason = db.UTCPtr(o.SuspendedAt), o.SuspensionReason
 	if err := checkOrg(next); err != nil {
 		return Org{}, err
 	}

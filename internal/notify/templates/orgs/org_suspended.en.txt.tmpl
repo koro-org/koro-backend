@@ -1,0 +1,10 @@
+Hello {{index .Data "name"}},
+
+The Koro team suspended {{index .Data "org_name"}}.
+{{with index .Data "reason"}}
+Reason: {{.}}
+{{end}}
+While it is suspended nothing can be done on its behalf. The suspension does not delete the organisation's records. Only the Koro team can lift the suspension; we will let you know if it ends.
+
+To open the organisation's panel:
+{{index .Data "link"}}

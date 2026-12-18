@@ -1,0 +1,5 @@
+<p style="margin:0 0 12px 0;">Hello {{index .Data "name"}},</p>
+<p style="margin:0 0 12px 0;">The Koro team suspended {{index .Data "org_name"}}.</p>
+{{with index .Data "reason"}}<p style="margin:0 0 12px 0;">Reason: {{.}}</p>
+{{end}}<p style="margin:0 0 12px 0;">While it is suspended nothing can be done on its behalf. The suspension does not delete the organisation's records. Only the Koro team can lift the suspension; we will let you know if it ends.</p>
+<p style="margin:0;"><a href="{{index .Data "link"}}" style="color:#1d4ed8;">Open the organisation's panel</a></p>

@@ -60,6 +60,7 @@ func checkSource(r Source) error {
 		r.Kind == KindSocial && (r.Handle == nil || !handleRe.MatchString(*r.Handle)),
 		r.Kind != KindSocial && (r.Handle != nil || r.ProviderHint != nil || r.CursorAt != nil),
 		r.ProviderHint != nil && !providerRe.MatchString(*r.ProviderHint),
+		r.ClubMatchRefused && r.ClubVerified,
 		r.FoundVia != nil && !slices.Contains(FoundVias(), *r.FoundVia),
 		r.ClubMatchScore != nil && (*r.ClubMatchScore < 0 || *r.ClubMatchScore > 100 || r.ClubOrgID == nil),
 		r.Adapter == AdapterLinktree && (r.Kind != KindEvents || r.IntervalSeconds != 0 || r.ClubOrgID == nil):
@@ -181,6 +182,7 @@ func (s *MemStore) UpdateSource(_ context.Context, r Source) error {
 	old.ZeroYieldRuns, old.LastError, old.LastStatus, old.LastYield = r.ZeroYieldRuns, r.LastError, r.LastStatus, r.LastYield
 	old.LastFetchedAt, old.LastOKAt, old.UpdatedAt = r.LastFetchedAt, r.LastOKAt, s.stamp()
 	old.ProviderHint, old.CursorAt, old.ClubVerified = r.ProviderHint, r.CursorAt, r.ClubVerified
+	old.ClubMatchRefused = r.ClubMatchRefused
 	s.sources[r.ID] = old
 	return nil
 }

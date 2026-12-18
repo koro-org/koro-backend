@@ -80,9 +80,45 @@ func youtubeAccount(u *url.URL) (handle, feed string) {
 	case !youtubeChannelRe.MatchString(id):
 		return "", ""
 	case isFeed:
-		return strings.ToLower(id), "https://www.youtube.com" + youtubeFeedPath + "?channel_id=" + id
+		return strings.ToLower(id), channelFeedOf(id)
 	}
 	return strings.ToLower(id), ""
+}
+
+// channelFeedOf is the canonical feed URL of a channel.
+func channelFeedOf(id string) string {
+	return "https://www.youtube.com" + youtubeFeedPath + "?channel_id=" + id
+}
+
+// youtubeChannelPage returns the channel ID of a channel's page on YouTube
+// (/channel/<id>, and one of its tabs: /channel/<id>/videos …), "" for any
+// other URL.
+func youtubeChannelPage(u *url.URL) string {
+	if site := feedSiteOf(u); site == nil || site.platform != PlatformYouTube {
+		return ""
+	}
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(segs) < 2 || len(segs) > 3 || segs[0] != "channel" || !youtubeChannelRe.MatchString(segs[1]) {
+		return ""
+	}
+	return segs[1]
+}
+
+// youtubeHandleOf returns the handle a YouTube URL names (youtube.com/@name
+// and its tabs; BE-270), "" for any other URL, one the guard would refuse
+// included (no https, user info, a port). It is not checked: youtubeAtHandleRe.
+func youtubeHandleOf(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return ""
+	}
+	if site := feedSiteOf(u); site == nil || site.platform != PlatformYouTube {
+		return ""
+	}
+	if seg := firstSegment(u.Path); strings.HasPrefix(seg, "@") {
+		return seg
+	}
+	return ""
 }
 
 // lumaAccount reads a calendar's iCalendar (…/ics/get?entity=calendar&
@@ -191,12 +227,26 @@ func platformEventPage(base *url.URL, raw string) string {
 }
 
 // feedSourceURL is the URL a source of the rss adapter is stored with:
-// webcal:// (how calendars hand out their address) is https, and a feed
-// platform's URL must be an account's public feed, in its canonical form.
+// webcal:// (how calendars hand out their address) is https, a YouTube
+// channel's page is its channel's feed (BE-270), and a feed platform's URL
+// must be an account's public feed, in its canonical form. A channel's
+// handle (youtube.com/@name) is no feed here: channelFeedURL asks the
+// VideoFeed for its channel first.
 func feedSourceURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if scheme, rest, ok := strings.Cut(raw, "://"); ok && strings.EqualFold(scheme, "webcal") {
 		raw = "https://" + rest
+	}
+	if u, err := url.Parse(raw); err == nil {
+		if id := youtubeChannelPage(u); id != "" {
+			// The feed of the same URL: the guard's checks below (scheme,
+			// user info, port) still see what was given.
+			u.Path, u.RawPath, u.RawQuery, u.Fragment, u.RawFragment = youtubeFeedPath, "", "channel_id="+id, "", ""
+			if u.Port() == "" {
+				u.Host = "www.youtube.com"
+			}
+			raw = u.String()
+		}
 	}
 	p, _, feed := feedAccountOf(raw)
 	if p == "" {

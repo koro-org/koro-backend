@@ -324,7 +324,10 @@ func (s *service) finishSocial(ctx context.Context, src Source, st runState, hin
 			next := now.Add(cur.Interval() * quietFactor)
 			cur.NextRunAt = &next
 		}
-		return s.finishTx(ctx, cur, st)
+		if err := s.finishTx(ctx, cur, st); err != nil {
+			return err
+		}
+		return s.settleMatch(ctx, src, cur)
 	})
 }
 

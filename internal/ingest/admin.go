@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 	"uuid"
 
@@ -135,13 +136,21 @@ func (s *service) sourceView(ctx context.Context, id uuid.UUID) (SourceView, err
 }
 
 // AdminCreateSource implements Service: the URL must be one the guard
-// fetches (422 ingest.url_not_allowed), the adapter must yield the kind,
+// fetches (422 ingest.url_not_allowed; of YouTube, a channel's feed, page or
+// handle: videos_admin.go), the adapter must yield the kind,
 // the university must exist and a club must be of that university.
 func (s *service) AdminCreateSource(ctx context.Context, a authz.Actor, in SourceInput) (SourceView, error) {
 	if err := authz.Can(ctx, a, authz.IngestSourceCreate, adminSurface); err != nil {
 		return SourceView{}, err
 	}
 	in.ClubVerified = true // the platform admin names the club (R-006 §4.4)
+	if in.Adapter == AdapterRSS {
+		// A YouTube channel's handle: its channel's feed (BE-270).
+		var err error
+		if in.URL, err = s.channelFeedURL(ctx, in.URL); err != nil {
+			return SourceView{}, err
+		}
+	}
 	src, err := s.checkSource(ctx, in)
 	if err != nil {
 		return SourceView{}, err
@@ -266,7 +275,7 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 		if p.Interval != nil && src.IntervalSeconds != 0 { // a one-off page keeps 0
 			src.IntervalSeconds = int(*p.Interval / time.Second)
 		}
-		if p.Enabled != nil && *p.Enabled != src.Enabled {
+		if p.Enabled != nil && (*p.Enabled != src.Enabled || !*p.Enabled && liftable(src)) {
 			if *p.Enabled {
 				if !runnable(s.d.Adapters[src.Adapter]) {
 					return ErrNotFetchable
@@ -295,10 +304,17 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 		if err := s.d.Store.UpdateSource(ctx, src); err != nil {
 			return err
 		}
-		return s.auditSource(ctx, a, authz.IngestSourceUpdate, src, map[string]any{
+		// The events the match decides (BE-270, match_events.go).
+		moves, err := s.rejudgeMatch(ctx, a, before, src)
+		if err != nil {
+			return err
+		}
+		meta := map[string]any{
 			"enabled_before": before.Enabled, "interval_seconds_before": before.IntervalSeconds,
 			"club_verified_before": before.ClubVerified, "club_verified": src.ClubVerified,
-		})
+		}
+		maps.Copy(meta, moves.meta())
+		return s.auditSource(ctx, a, authz.IngestSourceUpdate, src, meta)
 	})
 	if err != nil {
 		return SourceView{}, err
@@ -306,16 +322,25 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 	return s.sourceView(ctx, id)
 }
 
+// liftable reports whether src is paused for a reason the module itself lifts
+// (its match was confirmed, startMatched; a YouTube key came, resumeChannels):
+// an admin who disables it keeps it off all the same.
+func liftable(src Source) bool {
+	return src.PausedReason != nil && (*src.PausedReason == PausedMatchReview || *src.PausedReason == PausedRobots)
+}
+
 // setClubMatch confirms or withdraws a club source's match (BE-223): a
 // confirmed source that waited for it (match_review) starts when start
 // (adminUpdateIngestSource without enabled), or pauses as claimed for a club
 // that speaks for itself. Withdrawing keeps the source's state: what it
-// finds waits for review again (unverified_club).
+// finds waits for review again (unverified_club), and what it made public
+// goes back to the queue (BE-270, match_events.go); the official list does not
+// verify the match again (ClubMatchRefused).
 func (s *service) setClubMatch(ctx context.Context, src *Source, verified, start bool) error {
 	if src.ClubOrgID == nil {
 		return problem.Field("body.club_verified", "only a club's source has a match")
 	}
-	src.ClubVerified = verified
+	src.ClubVerified, src.ClubMatchRefused = verified, !verified
 	if !verified || !start {
 		return nil
 	}

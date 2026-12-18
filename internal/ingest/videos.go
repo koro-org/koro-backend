@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -45,6 +46,18 @@ type ChannelUploads struct {
 	Units int `json:"-"`
 }
 
+// ChannelHandle is the channel a handle names.
+type ChannelHandle struct {
+	// ChannelID is the channel's ID (UC and 22 characters).
+	ChannelID string
+	// Units is what the call cost of the daily quota.
+	Units int
+}
+
+// youtubeAtHandleRe is a channel's handle as its page's path writes it:
+// @ and 3–30 letters, digits, '.', '_' or '-' (YouTube's rule).
+var youtubeAtHandleRe = regexp.MustCompile(`^@[\p{L}\p{N}._-]{3,30}$`)
+
 // Video is one public upload of a channel (untrusted text).
 type Video struct {
 	ID          string    `json:"id"`
@@ -81,6 +94,9 @@ const (
 	// uploadsMaxUnits is the most one read costs (channels.list and
 	// playlistItems.list, 1 unit each): the budget a run needs left.
 	uploadsMaxUnits = 2
+	// handleUnits is what finding a channel by its handle costs
+	// (channels.list).
+	handleUnits = 1
 	// quotaResetMargin waits a little past Google's midnight.
 	quotaResetMargin = 5 * time.Minute
 )
@@ -153,15 +169,15 @@ func quotaDay(now time.Time) (string, time.Time) {
 	return l.Format(time.DateOnly), next.UTC()
 }
 
-// take reserves the most a read costs; false when the day's budget (or
-// Google) says no.
-func (q *videoQuota) take(now time.Time, budget int) bool {
+// take reports whether a call that costs at most need units fits the day's
+// budget; false when the budget (or Google) says no.
+func (q *videoQuota) take(now time.Time, budget, need int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if day, _ := quotaDay(now); day != q.day {
 		q.day, q.used, q.spent = day, 0, false
 	}
-	return !q.spent && q.used+uploadsMaxUnits <= budget
+	return !q.spent && q.used+need <= budget
 }
 
 // spend counts what a read cost; quota marks the day spent.
@@ -197,35 +213,18 @@ func (s *service) videoChannel(src Source) string {
 // gone is a 404 page (the source's failure); the quota, a rate limit and a
 // refused key are the VideoFeed errors (runSource: no failure).
 func (s *service) readChannel(ctx context.Context, src Source, channel string) (Page, error) {
-	if !s.videos.take(s.now(), s.d.Config.YouTubeDailyQuota) {
+	if !s.videos.take(s.now(), s.d.Config.YouTubeDailyQuota, uploadsMaxUnits) {
 		s.m.video(videoBudget, 0)
 		return Page{}, ErrVideoQuota
 	}
 	up, err := s.d.Videos.Uploads(ctx, UploadsRequest{ChannelID: channel, Max: maxUploads})
-	units := max(up.Units, 0)
-	s.videos.spend(s.now(), units, errors.Is(err, ErrVideoQuota))
+	s.videoCalled(ctx, up.Units, err)
 	switch {
 	case errors.Is(err, ErrChannelNotFound):
-		s.m.video(videoNotFound, units)
 		return Page{URL: src.URL, Status: 404}, nil
-	case errors.Is(err, ErrVideoQuota):
-		s.m.video(videoQuotaSpent, units)
-		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest video provider quota spent: channels wait for the reset",
-			slog.String("provider", s.d.Videos.Name()))
-		return Page{}, err
-	case errors.Is(err, ErrVideoRateLimited):
-		s.m.video(videoRateLimited, units)
-		return Page{}, err
-	case errors.Is(err, ErrVideoAuth):
-		s.m.video(videoAuth, units)
-		s.d.Log.LogAttrs(ctx, slog.LevelError, "ingest video provider refused the key", slog.Bool("alarm", true),
-			slog.String("provider", s.d.Videos.Name()))
-		return Page{}, err
 	case err != nil:
-		s.m.video(videoFailed, units)
 		return Page{}, err
 	}
-	s.m.video(videoOK, units)
 	if len(up.Videos) > maxUploads {
 		up.Videos = up.Videos[:maxUploads]
 	}
@@ -234,6 +233,32 @@ func (s *service) readChannel(ctx context.Context, src Source, channel string) (
 		return Page{}, err
 	}
 	return Page{URL: src.URL, Status: 200, ContentType: videosMediaType, Body: body}, nil
+}
+
+// videoCalled counts a VideoFeed call: its units against the day's budget
+// (Google's quotaExceeded spends the day), its outcome, and the log of a
+// spent quota or of a refused key (an alarm).
+func (s *service) videoCalled(ctx context.Context, units int, err error) {
+	units = max(units, 0)
+	s.videos.spend(s.now(), units, errors.Is(err, ErrVideoQuota))
+	o := videoOK
+	switch {
+	case errors.Is(err, ErrChannelNotFound):
+		o = videoNotFound
+	case errors.Is(err, ErrVideoQuota):
+		o = videoQuotaSpent
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest video provider quota spent: channels wait for the reset",
+			slog.String("provider", s.d.Videos.Name()))
+	case errors.Is(err, ErrVideoRateLimited):
+		o = videoRateLimited
+	case errors.Is(err, ErrVideoAuth):
+		o = videoAuth
+		s.d.Log.LogAttrs(ctx, slog.LevelError, "ingest video provider refused the key", slog.Bool("alarm", true),
+			slog.String("provider", s.d.Videos.Name()))
+	case err != nil:
+		o = videoFailed
+	}
+	s.m.video(o, units)
 }
 
 // fetchSource reads a source's page: a channel through the VideoFeed, every

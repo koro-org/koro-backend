@@ -92,7 +92,9 @@ func Register(api huma.API, svc Service) {
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Add a collection source",
 		Description: "A public http(s) page (ports 80/443, no credentials, no private or local address). The adapter must " +
-			"yield the kind. Starts enabled or disabled per the environment unless enabled is given.",
+			"yield the kind. Starts enabled or disabled per the environment unless enabled is given. A YouTube " +
+			"channel's page or handle is stored as the channel's feed (503 with Retry-After when the YouTube Data " +
+			"API cannot resolve a handle now).",
 	}, op.Meta{Action: string(authz.IngestSourceCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminCreateSource)
 
@@ -135,10 +137,14 @@ func Register(api huma.API, svc Service) {
 		OperationID: "adminUpdateIngestSource", Method: http.MethodPost, Path: "/admin/ingest/sources/{source_id}/settings",
 		Summary: "Enable, disable, reschedule or confirm the club match of a collection source",
 		Description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; " +
-			"disabling records paused_reason admin. club_verified=true confirms a club source's match (the match " +
-			"queue: adminListIngestSources?club_verified=false): what it finds no longer waits for review for its " +
-			"match, and a source waiting for it (match_review) starts unless enabled is given; false withdraws it. " +
-			"422 on body.club_verified for a source of no club.",
+			"disabling records paused_reason admin, also on a source paused for robots or match_review. " +
+			"club_verified=true confirms a club source's match (the match queue: " +
+			"adminListIngestSources?club_verified=false): what it finds no longer waits for review for its match, a " +
+			"source waiting for it (match_review) starts unless enabled is given, and its events that waited for the " +
+			"match alone (unverified_club) are public, the others stay in the review queue (all of them when the club " +
+			"claimed its profile). false withdraws it: its public events go back to the review queue " +
+			"(unverified_club; not one an admin approved while the match was not verified) and the official list does " +
+			"not verify the match again. 422 on body.club_verified for a source of no club.",
 	}, op.Meta{Action: string(authz.IngestSourceUpdate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminUpdateSource)
 
@@ -580,7 +586,7 @@ type adminCreateSourceInput struct {
 	Body struct {
 		Kind          string `json:"kind" enum:"club_list,events,social"`
 		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,tiktok_public,linkedin_public,linktree"`
-		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed"`
+		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed. Of a YouTube channel also its page (youtube.com/channel/UC…, stored as its feed) or its handle (youtube.com/@name: found through the YouTube Data API, one unit of its daily quota; 422 without an API key, 503 when the quota is spent)"`
 		Label         string `json:"label" minLength:"1" maxLength:"120"`
 		UniversityID  string `json:"university_id" format:"uuid"`
 		ClubID        string `json:"club_id,omitempty" format:"uuid" doc:"The club whose own page this is"`

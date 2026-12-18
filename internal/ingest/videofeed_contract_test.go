@@ -38,7 +38,9 @@ const (
 type videoFeedUnderTest struct {
 	feed ingest.VideoFeed
 	seed func(channel, title string, videos ...ingest.FakeVideo)
-	fail func(videoFailure)
+	// handle gives a seeded channel a handle (BE-270).
+	handle func(handle, channel string)
+	fail   func(videoFailure)
 }
 
 func video(id string, at time.Time, title, description string) ingest.FakeVideo {
@@ -82,16 +84,44 @@ func videoFeedContract(t *testing.T, mk func(t *testing.T) videoFeedUnderTest) {
 			t.Fatalf("unknown channel = %+v %v", up, err)
 		}
 	})
+	// BE-270: a handle names its channel, in any case; an unknown one is
+	// ErrChannelNotFound (a call all the same), what is no handle is not
+	// asked for.
+	t.Run("handles", func(t *testing.T) {
+		t.Parallel()
+		ft := mk(t)
+		ft.seed(testChannelA, "Örnek Robotik Topluluğu")
+		ft.handle("@ornek.robotik", testChannelA)
+		ch, err := ft.feed.ChannelByHandle(t.Context(), "@Ornek.Robotik")
+		if err != nil || ch.ChannelID != testChannelA || ch.Units < 1 {
+			t.Fatalf("handle = %+v %v", ch, err)
+		}
+		ch, err = ft.feed.ChannelByHandle(t.Context(), "@baskaornek")
+		if !errors.Is(err, ingest.ErrChannelNotFound) || ch.ChannelID != "" || ch.Units < 1 {
+			t.Fatalf("unknown handle = %+v %v", ch, err)
+		}
+		for _, bad := range []string{"ornek.robotik", "@ab", "@a/b", "@" + strings.Repeat("x", 31)} {
+			ch, err = ft.feed.ChannelByHandle(t.Context(), bad)
+			if !errors.Is(err, ingest.ErrChannelNotFound) || ch.Units != 0 {
+				t.Errorf("%q = %+v %v", bad, ch, err)
+			}
+		}
+	})
 	t.Run("failures", func(t *testing.T) {
 		t.Parallel()
 		for f, want := range map[videoFailure]error{failQuota: ingest.ErrVideoQuota, failRate: ingest.ErrVideoRateLimited,
 			failKey: ingest.ErrVideoAuth} {
 			ft := mk(t)
 			ft.seed(testChannelA, "Örnek", video("ornekVid001", t0, "Bir", ""))
+			ft.handle("@ornekbir", testChannelA)
 			ft.fail(f)
 			up, err := ft.feed.Uploads(t.Context(), ingest.UploadsRequest{ChannelID: testChannelA, Max: 5})
 			if !errors.Is(err, want) || up.Units < 1 || len(up.Videos) != 0 {
 				t.Errorf("%s = %+v %v, want %v", f, up, err, want)
+			}
+			ch, err := ft.feed.ChannelByHandle(t.Context(), "@ornekbir")
+			if !errors.Is(err, want) || ch.Units < 1 || ch.ChannelID != "" {
+				t.Errorf("%s handle = %+v %v, want %v", f, ch, err, want)
 			}
 		}
 	})
@@ -101,7 +131,7 @@ func TestVideoFeedContract_Fake(t *testing.T) {
 	t.Parallel()
 	videoFeedContract(t, func(*testing.T) videoFeedUnderTest {
 		f := ingest.NewFakeVideoFeed()
-		return videoFeedUnderTest{feed: f, seed: f.SetChannel, fail: func(v videoFailure) {
+		return videoFeedUnderTest{feed: f, seed: f.SetChannel, handle: f.SetHandle, fail: func(v videoFailure) {
 			f.Fail(map[videoFailure]error{failQuota: ingest.ErrVideoQuota, failRate: ingest.ErrVideoRateLimited,
 				failKey: ingest.ErrVideoAuth}[v])
 		}}
@@ -116,7 +146,7 @@ func TestVideoFeedContract_DataAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return videoFeedUnderTest{feed: f, seed: srv.setChannel, fail: srv.setFailure}
+		return videoFeedUnderTest{feed: f, seed: srv.setChannel, handle: srv.setHandle, fail: srv.setFailure}
 	})
 }
 
@@ -127,6 +157,7 @@ type youtubeServer struct {
 
 	mu       sync.Mutex
 	channels map[string]youtubeChannel
+	handles  map[string]string // lower case, with its @
 	failure  videoFailure
 	paths    []string // the resources asked for
 	badAuth  []string // what a request carried that it should not
@@ -141,7 +172,7 @@ type youtubeChannel struct {
 
 func newYouTubeServer(t *testing.T) *youtubeServer {
 	t.Helper()
-	s := &youtubeServer{channels: map[string]youtubeChannel{}}
+	s := &youtubeServer{channels: map[string]youtubeChannel{}, handles: map[string]string{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.srv.Close)
 	return s
@@ -153,6 +184,12 @@ func (s *youtubeServer) setChannel(id, title string, videos ...ingest.FakeVideo)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.channels[id] = youtubeChannel{title: title, videos: videos}
+}
+
+func (s *youtubeServer) setHandle(handle, channel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handles[strings.ToLower(handle)] = channel
 }
 
 func (s *youtubeServer) setFailure(f videoFailure) {
@@ -217,6 +254,14 @@ func (s *youtubeServer) serve(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch resource {
 	case "channels":
+		if q.Has("forHandle") { // BE-270: an unknown handle is no item (not an error)
+			items := []any{}
+			if id, ok := s.handles[strings.ToLower(q.Get("forHandle"))]; ok && q.Get("part") == "id" {
+				items = append(items, map[string]any{"kind": "youtube#channel", "id": id})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "youtube#channelListResponse", "items": items})
+			return
+		}
 		if q.Get("part") != "snippet,contentDetails" {
 			googleErr(w, http.StatusBadRequest, "badRequest")
 			return

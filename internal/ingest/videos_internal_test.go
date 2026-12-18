@@ -70,18 +70,18 @@ func TestVideoQuota_Day(t *testing.T) {
 	}
 	var q videoQuota
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
-	if !q.take(now, 3) {
+	if !q.take(now, 3, uploadsMaxUnits) {
 		t.Fatal("a fresh day refused")
 	}
 	q.spend(now, 2, false)
-	if q.take(now, 3) || !q.take(now, 4) {
+	if q.take(now, 3, uploadsMaxUnits) || q.take(now, 4, 3) || !q.take(now, 4, uploadsMaxUnits) {
 		t.Fatal("the budget was not counted")
 	}
 	q.spend(now, 1, true)
-	if q.take(now.Add(time.Hour), 1000) {
+	if q.take(now.Add(time.Hour), 1000, uploadsMaxUnits) {
 		t.Fatal("a spent quota was taken")
 	}
-	if !q.take(now.Add(24*time.Hour), 3) {
+	if !q.take(now.Add(24*time.Hour), 3, uploadsMaxUnits) {
 		t.Fatal("the next day stayed spent")
 	}
 }

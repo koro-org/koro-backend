@@ -409,6 +409,9 @@ type service struct {
 	loc    *time.Location
 	m      counters
 	videos videoQuota // the day's units of the VideoFeed (BE-262)
+	// channelsResumed: the channels paused for want of a VideoFeed were
+	// started again in this process (resumeChannels, BE-270).
+	channelsResumed atomic.Bool
 }
 
 var _ Service = (*service)(nil)

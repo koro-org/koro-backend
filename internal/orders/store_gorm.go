@@ -293,7 +293,7 @@ func (s gormStore) ListOrgOrders(ctx context.Context, orgID uuid.UUID, f OrderFi
 	return rows, nil
 }
 
-// ListOrders implements Store.
+// ListOrders implements Store (orders_placed_idx).
 //
 // cross-org: the admin list of every order (orders.order.list_admin).
 func (s gormStore) ListOrders(ctx context.Context, f OrderFilter, after *TimeKey, limit int) ([]Order, error) {

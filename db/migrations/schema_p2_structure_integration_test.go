@@ -358,6 +358,7 @@ func TestSchema_P2SchemaQueryIndexes(t *testing.T) {
 		"offerings_fts_idx":                     {"USING gin (search_vector)"},
 		"commerce_policies_lookup_idx":          {"(scope, scope_id, valid_from DESC)"},
 		"orders_org_idx":                        {"(org_id, placed_at DESC)"},
+		"orders_placed_idx":                     {"(placed_at DESC, id DESC)"}, // 000205 (BE-255)
 		"orders_pending_idx":                    {"(expires_at) WHERE (status = 'awaiting_payment'"},
 		"order_lines_order_idx":                 {"(order_id)"},
 		"order_lines_seller_idx":                {"(seller_org_id, created_at DESC)"},
@@ -373,6 +374,7 @@ func TestSchema_P2SchemaQueryIndexes(t *testing.T) {
 		"payments_provider_uq":                  {"UNIQUE", "(provider, provider_payment_id) WHERE (provider_payment_id IS NOT NULL)"},
 		"payments_order_idx":                    {"(order_id)"},
 		"payment_splits_line_idx":               {"(order_line_id)"},
+		"refund_requests_created_idx":           {"(created_at, id)"}, // 000206 (BE-255)
 		"refunds_open_idx":                      {"(created_at)", "'requested'", "'approved'", "'processing'"},
 		"refunds_order_idx":                     {"(order_id)"},
 		"ledger_transactions_occurred_idx":      {"(occurred_at DESC, id DESC)"},

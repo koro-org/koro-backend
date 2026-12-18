@@ -31,7 +31,7 @@ func (s gormStore) GetRefundRequest(ctx context.Context, id uuid.UUID, lock bool
 }
 
 // ListRefundRequests implements RefundRequestStore (refund_requests_org_idx,
-// _seller_idx, _pending_idx).
+// _seller_idx, _pending_idx, _created_idx).
 //
 // cross-org: the buyer's list sets OrgID, the seller's SellerOrgID; only
 // the admin queue lists every org's.

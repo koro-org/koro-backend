@@ -31,3 +31,33 @@ func TestListOrgOrders_StatusesReadTheOrgIndex_Postgres(t *testing.T) {
 		}
 	}
 }
+
+// TestListOrders_ReadsThePlacedIndex_Postgres (BE-255): the admin list reads
+// every org's orders from orders_placed_idx. The first page takes them in
+// list order, with statuses too: no sort.
+func TestListOrders_ReadsThePlacedIndex_Postgres(t *testing.T) {
+	t.Parallel()
+	d := testutil.NewDB(t)
+	closed := []orders.Status{orders.StatusRefunded, orders.StatusDisputed}
+	for _, c := range []struct {
+		name  string
+		f     orders.OrderFilter
+		after *orders.TimeKey
+	}{
+		{name: "first page"},
+		{name: "first page of statuses", f: orders.OrderFilter{Statuses: closed}},
+		{name: "after a cursor", after: &orders.TimeKey{At: t0, ID: uuid.NewV7()}},
+	} {
+		plan := testutil.Plan(t, d, func(ctx context.Context, orm *gorm.DB) error {
+			_, err := orders.NewGormStore(orm).ListOrders(ctx, c.f, c.after, 26)
+			return err
+		})
+		if !strings.Contains(plan, "orders_placed_idx") || strings.Contains(plan, "Seq Scan") {
+			t.Errorf("%s: the plan does not read orders_placed_idx:\n%s", c.name, plan)
+		}
+		// After a cursor the planner may sort the few rows of an empty table.
+		if c.after == nil && strings.Contains(plan, "Sort") {
+			t.Errorf("%s: the plan sorts:\n%s", c.name, plan)
+		}
+	}
+}

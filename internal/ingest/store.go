@@ -39,6 +39,9 @@ type SourceFilter struct {
 	SilentAfter int
 	// Handle keeps the social sources of one account (BE-221).
 	Handle string
+	// ClubVerified keeps the club sources whose match to the club is (true)
+	// or is not (false: the match queue; BE-223) verified.
+	ClubVerified *bool
 	// Domains keeps the sources whose host is one of the domains or a
 	// subdomain of one (BE-225: the sources on a feed platform).
 	Domains []string
@@ -63,7 +66,7 @@ type SourceStore interface {
 	// each host (a host never fetched has no key): the per-host gap.
 	HostLastFetched(ctx context.Context, hosts []string) (map[string]time.Time, error)
 	// UpdateSource writes the mutable columns of s (schedule, state,
-	// counters, enabled/paused_reason).
+	// counters, enabled/paused_reason, the club match's verification).
 	UpdateSource(ctx context.Context, s Source) error
 	// PauseClubSources disables the enabled sources of a club with reason
 	// and returns how many it changed.

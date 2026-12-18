@@ -38,6 +38,10 @@ type Parsed struct {
 	// the index in Docs of its evidence document. A page with Events never
 	// goes to the extractor.
 	Events []Candidate
+	// Profiles are the social accounts and Linktree pages a club's page
+	// links (its own site, its Linktree; BE-223 discovery): added to the
+	// club as sources waiting for their match (match_review).
+	Profiles []string
 	// Quiet: the source says itself that it has no event now (a calendar or
 	// a channel read whole): an empty run is no sign of a changed site, so it
 	// never counts towards the zero-yield alarm.
@@ -104,7 +108,7 @@ func defaultAdapters() map[AdapterName]SourceAdapter {
 	for _, a := range []SourceAdapter{
 		htmlPageAdapter{}, jsonAPIAdapter{}, rssAdapter{}, sitemapAdapter{},
 		placeholderAdapter{name: AdapterInstagramGraph}, placeholderAdapter{name: AdapterManualPaste},
-		ytuClubList{}, bounClubList{}, sabanciClubList{}, metuClubList{}, ituClubList{},
+		ytuClubList{}, bounClubList{}, sabanciClubList{}, metuClubList{}, ituClubList{}, linktreeAdapter{},
 	} {
 		out[a.Name()] = a
 	}

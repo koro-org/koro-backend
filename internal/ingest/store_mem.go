@@ -59,7 +59,10 @@ func checkSource(r Source) error {
 		r.ContentHash != nil && len(r.ContentHash) != 32, r.FailCount < 0, r.ZeroYieldRuns < 0,
 		r.Kind == KindSocial && (r.Handle == nil || !handleRe.MatchString(*r.Handle)),
 		r.Kind != KindSocial && (r.Handle != nil || r.ProviderHint != nil || r.CursorAt != nil),
-		r.ProviderHint != nil && !providerRe.MatchString(*r.ProviderHint):
+		r.ProviderHint != nil && !providerRe.MatchString(*r.ProviderHint),
+		r.FoundVia != nil && !slices.Contains(FoundVias(), *r.FoundVia),
+		r.ClubMatchScore != nil && (*r.ClubMatchScore < 0 || *r.ClubMatchScore > 100 || r.ClubOrgID == nil),
+		r.Adapter == AdapterLinktree && (r.Kind != KindEvents || r.IntervalSeconds != 0 || r.ClubOrgID == nil):
 		return errCheck
 	}
 	return nil
@@ -118,6 +121,7 @@ func (s *MemStore) ListSources(_ context.Context, f SourceFilter, after *uuid.UU
 			f.Kind != "" && r.Kind != f.Kind, f.Enabled != nil && r.Enabled != *f.Enabled,
 			f.Health != "" && r.Health(f.SilentAfter) != f.Health,
 			f.Handle != "" && (r.Handle == nil || *r.Handle != f.Handle),
+			f.ClubVerified != nil && (r.ClubOrgID == nil || r.ClubVerified != *f.ClubVerified),
 			len(f.Domains) > 0 && !slices.ContainsFunc(f.Domains, func(d string) bool { return onDomain(r.Host, d) }),
 			after != nil && r.ID.Compare(*after) <= 0:
 			continue
@@ -176,7 +180,7 @@ func (s *MemStore) UpdateSource(_ context.Context, r Source) error {
 	old.ETag, old.LastModified, old.ContentHash, old.FailCount = r.ETag, r.LastModified, r.ContentHash, r.FailCount
 	old.ZeroYieldRuns, old.LastError, old.LastStatus, old.LastYield = r.ZeroYieldRuns, r.LastError, r.LastStatus, r.LastYield
 	old.LastFetchedAt, old.LastOKAt, old.UpdatedAt = r.LastFetchedAt, r.LastOKAt, s.stamp()
-	old.ProviderHint, old.CursorAt = r.ProviderHint, r.CursorAt
+	old.ProviderHint, old.CursorAt, old.ClubVerified = r.ProviderHint, r.CursorAt, r.ClubVerified
 	s.sources[r.ID] = old
 	return nil
 }

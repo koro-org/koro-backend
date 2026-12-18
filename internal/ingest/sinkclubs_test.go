@@ -57,9 +57,23 @@ func TestPipeline_ClubList_SabanciXLinksAndLoginWalls(t *testing.T) {
 	if _, ok := links["Dans Kulübü"]["instagram"]; ok {
 		t.Error("a login wall without an account was kept")
 	}
+	// BE-223: the accounts the official list names are the club's social
+	// sources (verified, found_via official_list); a Facebook group and a
+	// YouTube channel are not accounts a feed reads.
 	all, _ := e.svc.AdminListSources(ctx, admin(t), ingest.SourceQuery{Limit: 100})
-	if len(all.Items) != 1 {
-		t.Fatalf("a social profile became a source: %+v", all.Items)
+	social := 0
+	for _, s := range all.Items {
+		if s.Kind == ingest.KindClubList {
+			continue
+		}
+		if s.Kind != ingest.KindSocial || !s.ClubVerified || s.FoundVia == nil ||
+			*s.FoundVia != ingest.FoundOfficialList || strings.Contains(s.URL, "groups") {
+			t.Errorf("source from the list = %+v", s)
+		}
+		social++
+	}
+	if social != 9 {
+		t.Fatalf("social sources from the list = %d, want 9", social)
 	}
 }
 

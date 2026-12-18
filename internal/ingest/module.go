@@ -124,6 +124,10 @@ type Service interface {
 	// each row's club by ID or by name within its university; a row that
 	// cannot be resolved is skipped and reported.
 	AdminBulkAddSocialSources(ctx context.Context, a authz.Actor, items []BulkSocialItem) (BulkSocialResult, error)
+	// AdminImportSocialSources is adminImportSocialSources
+	// (ingest.source.create; BE-223): the research's club CSV of one
+	// university, each platform cell a row of AdminBulkAddSocialSources.
+	AdminImportSocialSources(ctx context.Context, a authz.Actor, in SocialImportInput) (BulkSocialResult, error)
 	// AdminAddPilotSources is adminAddPilotIngestSources (ingest.source.create):
 	// the built-in sources of a pilot university.
 	AdminAddPilotSources(ctx context.Context, a authz.Actor, in PilotInput) (PilotResult, error)

@@ -131,7 +131,8 @@ func pgCount(t *testing.T, p pgModules, sql string, args ...any) int {
 // PostgreSQL. With an extractor that may publish (the language model's
 // stand-in): the official list opens the clubs through directory in the
 // ingest transaction (org, clubs row, imported_clubs row, the club's site
-// source), the same list again opens nothing, and the events page stores
+// source and, BE-223, its social account's), the same list again opens
+// nothing, and the events page stores
 // its event once. With the development extractor (never publishes, saha
 // testi B-03): the same events page stores nothing and keeps no body hash.
 func TestPipeline_ClubListAndEvents_Gorm(t *testing.T) {
@@ -163,9 +164,23 @@ func TestPipeline_ClubListAndEvents_Gorm(t *testing.T) {
 		if n := pgCount(t, p, `SELECT count(*) FROM imported_clubs WHERE university_id = $1`, uni); n != 5 {
 			t.Fatalf("imported clubs = %d", n)
 		}
-		if n := pgCount(t, p, `SELECT count(*) FROM ingest_sources WHERE club_org_id IS NOT NULL AND university_id = $1`, uni); n != 1 {
-			t.Fatalf("club site sources = %d", n)
+		clubSources := func(when string) {
+			t.Helper()
+			if n := pgCount(t, p, `SELECT count(*) FROM ingest_sources WHERE club_org_id IS NOT NULL AND university_id = $1
+				AND kind = 'events' AND adapter = 'htmlpage' AND url = 'https://compec.example.com/'`, uni); n != 1 {
+				t.Fatalf("club site sources %s = %d, want 1", when, n)
+			}
+			// BE-223: the account the list names is its club's, verified.
+			if n := pgCount(t, p, `SELECT count(*) FROM ingest_sources WHERE club_org_id IS NOT NULL AND university_id = $1
+				AND kind = 'social' AND adapter = 'instagram_public' AND handle = 'briceample' AND enabled AND club_verified
+				AND found_via = 'official_list' AND club_match_score IS NOT NULL`, uni); n != 1 {
+				t.Fatalf("social sources %s = %d, want 1", when, n)
+			}
+			if n := pgCount(t, p, `SELECT count(*) FROM ingest_sources WHERE club_org_id IS NOT NULL AND university_id = $1`, uni); n != 2 {
+				t.Fatalf("club sources %s = %d, want the site and the account", when, n)
+			}
 		}
+		clubSources("after the list")
 		if _, err := mod.Service.AdminRunSource(ctx, pad, list.Source.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -174,6 +189,7 @@ func TestPipeline_ClubListAndEvents_Gorm(t *testing.T) {
 		if n := pgCount(t, p, `SELECT count(*) FROM clubs WHERE university_id = $1`, uni); n != 5 {
 			t.Fatalf("clubs after a second list = %d", n)
 		}
+		clubSources("after a second list")
 
 		page := "https://kim.metu.edu.tr/tr/etkinlikler"
 		if _, err := mod.Service.AdminCreateSource(ctx, pad, ingest.SourceInput{Kind: ingest.KindEvents,

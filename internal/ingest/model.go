@@ -51,6 +51,10 @@ const (
 	AdapterFacebookPublic  AdapterName = "facebook_public"
 	AdapterTikTokPublic    AdapterName = "tiktok_public"
 	AdapterLinkedInPublic  AdapterName = "linkedin_public"
+	// AdapterLinktree reads a club's Linktree page once for the social
+	// accounts it links (BE-223, R-006 §4.4 discovery path 3; K-8): a
+	// one-off events source of a club that yields no event.
+	AdapterLinktree AdapterName = "linktree"
 )
 
 // AdapterNames lists every adapter name of the CHECK constraint.
@@ -58,7 +62,7 @@ func AdapterNames() []AdapterName {
 	return []AdapterName{AdapterHTMLPage, AdapterJSONAPI, AdapterRSS, AdapterSitemap, AdapterInstagramGraph,
 		AdapterManualPaste, AdapterClubListYTU, AdapterClubListBOUN, AdapterClubListSU, AdapterClubListMETU,
 		AdapterClubListITU, AdapterInstagramPublic, AdapterXPublic, AdapterFacebookPublic, AdapterTikTokPublic,
-		AdapterLinkedInPublic}
+		AdapterLinkedInPublic, AdapterLinktree}
 }
 
 // Valid reports whether a is a known adapter name.
@@ -80,7 +84,30 @@ const (
 	// PausedOptOut: the account's owner asked that it not be read
 	// (ingest_social_optouts, R-006 §4.8); not enabled while that holds.
 	PausedOptOut PausedReason = "optout"
+	// PausedMatchReview: discovery found the account on a page (the club's
+	// site, its Linktree; BE-223) and its match to the club waits for a
+	// platform admin (adminUpdateIngestSource club_verified): not read, and
+	// not paid for, before.
+	PausedMatchReview PausedReason = "match_review"
 )
+
+// FoundVia is ingest_sources.found_via: how discovery found a club's
+// social account or Linktree page (BE-223, R-006 §4.4); nil: a platform
+// admin added it one by one, or it predates BE-223.
+type FoundVia string
+
+// Discovery paths.
+const (
+	FoundOfficialList FoundVia = "official_list" // the university's official club list (verified)
+	FoundClubSite     FoundVia = "club_site"     // a link or <link rel=me> on the club's own site
+	FoundLinktree     FoundVia = "linktree"      // a link on the club's Linktree page
+	FoundImport       FoundVia = "import"        // adminBulkAddSocialSources, adminImportSocialSources
+)
+
+// FoundVias lists the discovery paths (ingest_sources_found_via_chk).
+func FoundVias() []FoundVia {
+	return []FoundVia{FoundOfficialList, FoundClubSite, FoundLinktree, FoundImport}
+}
 
 // Outcome is ingest_runs.outcome.
 type Outcome string
@@ -303,6 +330,12 @@ type Source struct {
 	// club source to the review queue: a new way of finding sources is
 	// unverified until it says otherwise.
 	ClubVerified bool `gorm:"column:club_verified"`
+	// FoundVia is how discovery found the source (BE-223; nil: an admin
+	// added it, or before BE-223).
+	FoundVia *FoundVia `gorm:"column:found_via"`
+	// ClubMatchScore is how much the account's name says it is the club's
+	// (0–100, clubMatchScore; BE-223): set by discovery for a club source.
+	ClubMatchScore *int `gorm:"column:club_match_score"`
 	// Handle is a social source's account (lower case; KindSocial only).
 	Handle *string `gorm:"column:handle"`
 	// ProviderHint is the chain link that reads the account because an

@@ -198,13 +198,21 @@ func TestFetch_RobotsConditionalGetAndLimits(t *testing.T) {
 func TestFetch_SocialAndShortenerHostsNeverFetched(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{"https://www.instagram.com/kulup/", "https://l.instagram.com/?u=x", "https://bit.ly/3abc",
-		"https://t.co/xyz", "https://linktr.ee/kulup", "https://mobile.x.com/kulup", "https://lnkd.in/abc"} {
+		"https://t.co/xyz", "https://linktr.ee/kulup/x", "https://mobile.x.com/kulup", "https://lnkd.in/abc"} {
 		if _, _, err := ParseSourceURL(raw); !errors.Is(err, ErrBlocked) {
 			t.Errorf("ParseSourceURL(%q) = %v, want ErrBlocked", raw, err)
 		}
 		if _, _, ok := fetchableSite(raw); ok {
 			t.Errorf("fetchableSite(%q) = true", raw)
 		}
+	}
+	// BE-223: a Linktree page is fetched for its adapter only (checkSource);
+	// it is never a club's site.
+	if _, _, err := ParseSourceURL("https://linktr.ee/kulup"); err != nil {
+		t.Errorf("a Linktree page was refused: %v", err)
+	}
+	if _, _, ok := fetchableSite("https://linktr.ee/kulup"); ok {
+		t.Error("a Linktree page became a club's site")
 	}
 	if _, _, err := ParseSourceURL("https://bitlyclub.example.org/"); err != nil {
 		t.Errorf("a host that only contains a shortener's name was refused: %v", err)

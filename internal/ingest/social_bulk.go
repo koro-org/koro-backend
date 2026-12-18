@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"uuid"
@@ -28,11 +29,20 @@ type BulkSocialItem struct {
 	UniversityID uuid.UUID
 	ClubID       *uuid.UUID
 	ClubName     string
-	// Platform: "" is Instagram.
+	// Platform: "" is Instagram; PlatformLinktree is the club's Linktree page
+	// (read once for the accounts it links; BE-223).
 	Platform Platform
 	// Handle: the account name, @name or the profile URL.
 	Handle string
+	// Line and Column say where an imported CSV gave the row
+	// (adminImportSocialSources; 0 and "" otherwise).
+	Line   int
+	Column string
 }
+
+// PlatformLinktree is a bulk or imported row's Linktree page (BE-223): no
+// feed reads it, the linktree adapter reads it once for discovery.
+const PlatformLinktree Platform = "linktree"
 
 // BulkStatus is what happened to a row.
 type BulkStatus string
@@ -65,6 +75,8 @@ func BulkSkipReasons() []string {
 // BulkSocialRow is the outcome of one row.
 type BulkSocialRow struct {
 	Index        int
+	Line         int    // the CSV line (adminImportSocialSources)
+	Column       string // the CSV column (adminImportSocialSources)
 	Handle       string // the account read ("" when unreadable)
 	Status       BulkStatus
 	Reason       string // skipped only
@@ -106,11 +118,28 @@ func adapterOf(p Platform) (AdapterName, bool) {
 }
 
 // bulkProfile reads a row's account: the adapter, the profile URL and the
-// handle (ok=false: not an account of the platform).
+// handle (ok=false: not an account of the platform). A Linktree row is its
+// page and name.
 func bulkProfile(p Platform, raw string) (AdapterName, string, string, bool) {
-	adapter, ok := adapterOf(p)
 	raw = strings.TrimSpace(raw)
-	if !ok || raw == "" || len(raw) > maxSocialRaw {
+	if raw == "" || len(raw) > maxSocialRaw {
+		return "", "", "", false
+	}
+	if p == PlatformLinktree {
+		if !strings.Contains(raw, "/") {
+			raw = "https://linktr.ee/" + strings.TrimPrefix(raw, "@")
+		} else if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", "", "", false
+		}
+		page, name, ok := linktreePage(u)
+		return AdapterLinktree, page, name, ok
+	}
+	adapter, ok := adapterOf(p)
+	if !ok {
 		return "", "", "", false
 	}
 	if !strings.Contains(raw, "/") {
@@ -130,7 +159,12 @@ func (s *service) AdminBulkAddSocialSources(ctx context.Context, a authz.Actor, 
 	if len(items) == 0 || len(items) > MaxBulkSocialItems {
 		return BulkSocialResult{}, problem.Field("body", "must hold 1 to 1000 rows")
 	}
-	m := clubMatcher{s: s, unis: map[uuid.UUID]*uniClubs{}}
+	return s.bulkAdd(ctx, a, items)
+}
+
+// bulkAdd adds the rows' sources one by one (each its own transaction).
+func (s *service) bulkAdd(ctx context.Context, a authz.Actor, items []BulkSocialItem) (BulkSocialResult, error) {
+	m := clubMatcher{s: s, unis: map[uuid.UUID]*uniClubs{}, hints: map[uuid.UUID]matchHints{}}
 	out := BulkSocialResult{Rows: make([]BulkSocialRow, 0, len(items))}
 	for i, it := range items {
 		row, err := s.bulkRow(ctx, a, &m, i, it)
@@ -152,7 +186,7 @@ func (s *service) AdminBulkAddSocialSources(ctx context.Context, a authz.Actor, 
 
 // bulkRow adds one row's source; err only for a failure of the server.
 func (s *service) bulkRow(ctx context.Context, a authz.Actor, m *clubMatcher, i int, it BulkSocialItem) (BulkSocialRow, error) {
-	row := BulkSocialRow{Index: i, Status: BulkSkipped}
+	row := BulkSocialRow{Index: i, Line: it.Line, Column: it.Column, Status: BulkSkipped}
 	if it.Platform == "" {
 		it.Platform = PlatformInstagram
 	}
@@ -173,8 +207,12 @@ func (s *service) bulkRow(ctx context.Context, a authz.Actor, m *clubMatcher, i 
 		return row, err
 	}
 	row.ClubID, row.ClubVerified = &club, verified
-	src, err := s.checkSource(ctx, SourceInput{Kind: KindSocial, Adapter: adapter, URL: link,
-		Label: platformTitles[it.Platform] + " @" + handle, UniversityID: it.UniversityID, ClubOrgID: &club})
+	in := SourceInput{Kind: KindSocial, Adapter: adapter, URL: link, Label: platformTitles[it.Platform] + " @" + handle,
+		UniversityID: it.UniversityID, ClubOrgID: &club}
+	if adapter == AdapterLinktree {
+		in.Kind, in.Label = KindEvents, "Linktree "+handle
+	}
+	src, err := s.checkSource(ctx, in)
 	switch {
 	case errors.Is(err, ErrAccountOptedOut):
 		row.Reason = BulkOptedOut
@@ -186,8 +224,15 @@ func (s *service) bulkRow(ctx context.Context, a authz.Actor, m *clubMatcher, i 
 		return row, err
 	}
 	// BE-233: a name match is not verified; what the source finds waits
-	// for review (unverified_club).
-	src.ClubVerified = verified
+	// for review (unverified_club). BE-223: the path and the name's score
+	// show in the admin's match queue.
+	hints, err := m.clubHints(ctx, uni, club)
+	if err != nil {
+		return row, err
+	}
+	score, _ := hints.match(handle)
+	via := FoundImport
+	src.ClubVerified, src.FoundVia, src.ClubMatchScore = verified, &via, &score
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		stored, created, err := s.d.Store.InsertSource(ctx, src)
 		if err != nil {
@@ -208,8 +253,9 @@ func (s *service) bulkRow(ctx context.Context, a authz.Actor, m *clubMatcher, i 
 // clubMatcher resolves the rows' universities and clubs, each university
 // read once per call.
 type clubMatcher struct {
-	s    *service
-	unis map[uuid.UUID]*uniClubs
+	s     *service
+	unis  map[uuid.UUID]*uniClubs
+	hints map[uuid.UUID]matchHints // by club
 }
 
 // uniClubs is a university with its clubs by name key (nil keys: not read
@@ -217,6 +263,22 @@ type clubMatcher struct {
 type uniClubs struct {
 	uni  directory.University
 	keys map[string][]uuid.UUID
+}
+
+// clubHints returns the match hints of a club of the university (its name
+// read once per call).
+func (m *clubMatcher) clubHints(ctx context.Context, u *uniClubs, club uuid.UUID) (matchHints, error) {
+	if h, ok := m.hints[club]; ok {
+		return h, nil
+	}
+	o, err := m.s.d.Orgs.Get(ctx, club)
+	if err != nil {
+		return matchHints{}, err
+	}
+	h := clubHints(o.Name, "")
+	h.unis = universityHints(u.uni)
+	m.hints[club] = h
+	return h, nil
 }
 
 // university returns the university (nil: unknown).

@@ -65,6 +65,10 @@ type SourceInput struct {
 type SourcePatch struct {
 	Enabled  *bool
 	Interval *time.Duration
+	// ClubVerified confirms (true) or withdraws (false) the source's match
+	// to its club (BE-223, the match queue): confirming starts a source that
+	// waited for it (match_review) unless Enabled says otherwise.
+	ClubVerified *bool
 }
 
 // Interval bounds (ingest_sources_interval_chk).
@@ -199,7 +203,9 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 		return Source{}, problem.Field("body.interval_hours", "must be between 1 and 720 hours")
 	}
 	adapter := s.d.Adapters[in.Adapter]
-	if adapter == nil || adapter.Kind() != in.Kind || in.Kind == KindClubList && in.ClubOrgID != nil {
+	if adapter == nil || adapter.Kind() != in.Kind || in.Kind == KindClubList && in.ClubOrgID != nil ||
+		// A Linktree page is read by its adapter alone, for a club (BE-223).
+		isLinktreeURL(u) != (in.Adapter == AdapterLinktree) || (in.Adapter == AdapterLinktree && in.ClubOrgID == nil) {
 		return Source{}, ErrAdapterMismatch
 	}
 	if !runnable(adapter) && in.Enabled != nil && *in.Enabled {
@@ -224,6 +230,9 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 	}
 	in.URL, in.Label = u, label
 	src := s.newSource(in, host)
+	if in.Adapter == AdapterLinktree {
+		src.IntervalSeconds = 0 // read once (BE-223)
+	}
 	if handle != "" {
 		src.Handle = &handle
 	}
@@ -239,7 +248,7 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 	if err := authz.Can(ctx, a, authz.IngestSourceUpdate, adminSurface); err != nil {
 		return SourceView{}, err
 	}
-	if p.Enabled == nil && p.Interval == nil {
+	if p.Enabled == nil && p.Interval == nil && p.ClubVerified == nil {
 		return SourceView{}, problem.Field("body", "nothing to update")
 	}
 	if p.Interval != nil && (*p.Interval < minInterval || *p.Interval > maxInterval) {
@@ -278,17 +287,47 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 				src.Enabled, src.PausedReason = false, &reason
 			}
 		}
+		if p.ClubVerified != nil {
+			if err := s.setClubMatch(ctx, &src, *p.ClubVerified, p.Enabled == nil); err != nil {
+				return err
+			}
+		}
 		if err := s.d.Store.UpdateSource(ctx, src); err != nil {
 			return err
 		}
 		return s.auditSource(ctx, a, authz.IngestSourceUpdate, src, map[string]any{
 			"enabled_before": before.Enabled, "interval_seconds_before": before.IntervalSeconds,
+			"club_verified_before": before.ClubVerified, "club_verified": src.ClubVerified,
 		})
 	})
 	if err != nil {
 		return SourceView{}, err
 	}
 	return s.sourceView(ctx, id)
+}
+
+// setClubMatch confirms or withdraws a club source's match (BE-223): a
+// confirmed source that waited for it (match_review) starts when start
+// (adminUpdateIngestSource without enabled), or pauses as claimed for a club
+// that speaks for itself. Withdrawing keeps the source's state: what it
+// finds waits for review again (unverified_club).
+func (s *service) setClubMatch(ctx context.Context, src *Source, verified, start bool) error {
+	if src.ClubOrgID == nil {
+		return problem.Field("body.club_verified", "only a club's source has a match")
+	}
+	src.ClubVerified = verified
+	if !verified || !start {
+		return nil
+	}
+	club, err := s.d.Directory.GetClub(ctx, *src.ClubOrgID)
+	if err != nil {
+		return err
+	}
+	if out, err := s.sourceOptedOut(ctx, *src); err != nil || out {
+		return err // an account that opted out never starts
+	}
+	s.startMatched(src, club)
+	return nil
 }
 
 // AdminRunSource implements Service: an enabled source becomes due now

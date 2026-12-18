@@ -15,6 +15,15 @@ import (
 )
 
 // registerEdu adds the student verification operations (04 §2.1; BE-018).
+//
+// The e-mail path carries no per-IP class (BE-264, Q-115): a campus network
+// reaches the API from one address, so auth_email (3/h) and token_confirm
+// (20/h) per IP stopped a club's stand after three students. Both take
+// write_default (per account; an anonymous confirmation per IP). What
+// limits a start stays in the service, fail closed: 3 an hour per account,
+// per address and per (IP, address). The confirmation's guard is its
+// token's 256 random bits. Setting RateLimit back brings the per-IP
+// limits back.
 func registerEdu(api huma.API, h handler) {
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "startEduVerification", Method: http.MethodPost, Path: "/me/edu-verifications", DefaultStatus: http.StatusAccepted,
@@ -26,9 +35,10 @@ func registerEdu(api huma.API, h handler) {
 			"is not a student domain of a known university (unlisted, or an alumni or staff domain) is 422 " +
 			"identity.edu_domain_unknown: submit a student document instead. An account " +
 			"without a birth date sends birth_date (422 identity.birth_date_required otherwise); an account that has one " +
-			"keeps it and the field is ignored. Past the address and domain checks and the rate limits, every answer " +
-			"takes at least 0.5 s (BE-200).",
-	}, op.Meta{Action: string(authz.IdentityEduVerificationStart), Surface: op.SurfaceSelf, RateLimit: op.RateAuthEmail,
+			"keeps it and the field is ignored. No limit of its own per network address (BE-264); at most 3 per hour per " +
+			"account and per university address (429 with Retry-After). Past the address and domain checks and the rate " +
+			"limits, every answer takes at least 0.5 s (BE-200).",
+	}, op.Meta{Action: string(authz.IdentityEduVerificationStart), Surface: op.SurfaceSelf,
 		Idempotency: op.IdempotencyOptional}, h.startEdu)
 
 	op.Register(api, "identity", huma.Operation{
@@ -38,8 +48,9 @@ func registerEdu(api huma.API, h handler) {
 			"verified student for one year; a renewal supersedes the previous verification. An address that " +
 			"verifies another account is 409 identity.edu_email_taken. An account without a birth date (a link sent " +
 			"before birth_date was required) is 409 identity.birth_date_missing and the token stays usable: add the " +
-			"birth date (updateMe), then confirm again.",
-	}, op.Meta{Action: string(authz.IdentityEduVerificationConfirm), Surface: op.SurfacePublic, RateLimit: op.RateTokenConfirm,
+			"birth date (updateMe), then confirm again. Only the general limits apply (BE-264): the token's 256 random " +
+			"bits are the guard against guessing.",
+	}, op.Meta{Action: string(authz.IdentityEduVerificationConfirm), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.confirmEdu)
 
 	op.Register(api, "identity", huma.Operation{

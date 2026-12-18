@@ -30045,7 +30045,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/auth/edu-verifications/confirm:
     post:
-      description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. The account becomes a verified student for one year; a renewal supersedes the previous verification. An address that verifies another account is 409 identity.edu_email_taken. An account without a birth date (a link sent before birth_date was required) is 409 identity.birth_date_missing and the token stays usable: add the birth date (updateMe), then confirm again."
+      description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. The account becomes a verified student for one year; a renewal supersedes the previous verification. An address that verifies another account is 409 identity.edu_email_taken. An account without a birth date (a link sent before birth_date was required) is 409 identity.birth_date_missing and the token stays usable: add the birth date (updateMe), then confirm again. Only the general limits apply (BE-264): the token's 256 random bits are the guard against guessing."
       operationId: confirmEduVerification
       requestBody:
         content:
@@ -30069,7 +30069,7 @@ paths:
         - identity
       x-koro-action: identity.edu_verification.confirm
       x-koro-idempotency: optional
-      x-koro-rate-limit: token_confirm
+      x-koro-rate-limit: write_default
       x-koro-surface: public
   /api/v1/auth/email-change/confirm:
     post:
@@ -34860,7 +34860,7 @@ paths:
       x-koro-surface: self
   /api/v1/me/edu-verifications:
     post:
-      description: "A single-use link (valid 24 hours) goes to the address. The domain must be exactly one the directory lists as a student domain of a university (usually .edu.tr; another official domain such as sabanciuniv.edu when listed); a subdomain of it is not covered. 202 whether or not the address is free: an address that verifies another account gets nothing (no enumeration). An address whose domain is not a student domain of a known university (unlisted, or an alumni or staff domain) is 422 identity.edu_domain_unknown: submit a student document instead. An account without a birth date sends birth_date (422 identity.birth_date_required otherwise); an account that has one keeps it and the field is ignored. Past the address and domain checks and the rate limits, every answer takes at least 0.5 s (BE-200)."
+      description: "A single-use link (valid 24 hours) goes to the address. The domain must be exactly one the directory lists as a student domain of a university (usually .edu.tr; another official domain such as sabanciuniv.edu when listed); a subdomain of it is not covered. 202 whether or not the address is free: an address that verifies another account gets nothing (no enumeration). An address whose domain is not a student domain of a known university (unlisted, or an alumni or staff domain) is 422 identity.edu_domain_unknown: submit a student document instead. An account without a birth date sends birth_date (422 identity.birth_date_required otherwise); an account that has one keeps it and the field is ignored. No limit of its own per network address (BE-264); at most 3 per hour per account and per university address (429 with Retry-After). Past the address and domain checks and the rate limits, every answer takes at least 0.5 s (BE-200)."
       operationId: startEduVerification
       requestBody:
         content:
@@ -34891,7 +34891,7 @@ paths:
         - identity
       x-koro-action: identity.edu_verification.start
       x-koro-idempotency: optional
-      x-koro-rate-limit: auth_email
+      x-koro-rate-limit: write_default
       x-koro-surface: self
       x-koro-terms-gate: enforced
   /api/v1/me/edu-verifications/document:

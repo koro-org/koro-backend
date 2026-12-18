@@ -3,7 +3,9 @@
 // in-memory fake, the class table of 04 §1.9, the huma middleware that
 // applies an operation's x-koro-rate-limit class and the gin middleware of
 // the global per-IP limit, which also recognises koro-web's cookie-free
-// server calls and counts them in a bucket of their own (web.go, BE-119).
+// server calls and counts them in a bucket of their own (web.go, BE-119)
+// and leaves the count of a request with a credential to the class
+// middleware, per account (session.go, BE-264).
 //
 // Failure policy: a Strict class fails closed (limiter unavailable → 503
 // unavailable); the others fail open with a warning. A rejected request is
@@ -35,7 +37,7 @@ type KeyKind string
 
 // Key kinds.
 const (
-	KeyIP       KeyKind = "ip"       // client IP from a trusted proxy (httpx.ClientIPFrom)
+	KeyIP       KeyKind = "ip"       // client IP from a trusted proxy (httpx.ClientIPFrom); IPv6 per /64 (IPKey)
 	KeyActor    KeyKind = "actor"    // authenticated user; anonymous callers by IP
 	KeyOrg      KeyKind = "org"      // path parameter org_id; actor without it
 	KeyProvider KeyKind = "provider" // path parameter provider (webhooks); IP without it
@@ -82,8 +84,15 @@ func Rules() map[op.RateLimit]Rule {
 		key    KeyKind
 		strict bool
 	}{
+		// BE-264: per IP for anonymous requests; a request with a
+		// credential counts per account once resolved (session.go).
 		{op.RateGlobalIP, 300, minute, KeyIP, false},
-		{op.RateAuthLogin, 10, minute, KeyIP, true},
+		// BE-264 (Q-115): 10 → 30 a minute per IP, so that a campus
+		// network signs in a stand's students within minutes. Guessing
+		// one account's password is bounded by identity's lockout (per
+		// account, whatever the IP: 5 failures, then 1 min doubling to
+		// 1 h); this class slows one address trying many accounts.
+		{op.RateAuthLogin, 30, minute, KeyIP, true},
 		// BE-263 (Q-115): no operation carries auth_register any more and
 		// the sign-up e-mail operations left token_confirm and auth_email:
 		// a campus network shares one IP. identity applies auth_register

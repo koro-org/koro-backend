@@ -9,7 +9,6 @@ import (
 	"time"
 	"uuid"
 
-	"koro/internal/platform/httpx"
 	"koro/internal/platform/ratelimit"
 )
 
@@ -63,16 +62,13 @@ func (s *service) limitSMS(ctx context.Context, userID uuid.UUID, purpose SMSPur
 	return s.takeSMSBudget(ctx, purpose)
 }
 
-// smsIPKey is the client IP bucket of a send of purpose.
+// smsIPKey is the client IP bucket of a send of purpose (an IPv6 /64
+// counts as one address: ratelimit.ClientKey, BE-264).
 func smsIPKey(ctx context.Context, purpose SMSPurpose) string {
-	ip := canonicalIP(httpx.ClientIPFrom(ctx))
-	if ip == "" {
-		ip = "unknown"
-	}
 	if purpose == SMSLogin {
-		return "login:ip:" + ip
+		return "login:" + ratelimit.ClientKey(ctx)
 	}
-	return "ip:" + ip
+	return ratelimit.ClientKey(ctx)
 }
 
 // SMSBudget is the ceiling of the SMS codes of the whole platform (BE-181;

@@ -46,7 +46,7 @@ func TestRateLimit_RulesCoverEveryClass(t *testing.T) {
 	if !slices.Equal(strict, want) {
 		t.Fatalf("strict classes %v, want %v", strict, want)
 	}
-	if r := rules[op.RateAuthLogin]; r.Rate != 10 || r.Per != time.Minute || r.Key != ratelimit.KeyIP {
+	if r := rules[op.RateAuthLogin]; r.Rate != 30 || r.Per != time.Minute || r.Key != ratelimit.KeyIP { // BE-264: was 10
 		t.Fatalf("auth_login = %+v", r)
 	}
 	if r := rules[op.RateReauth]; r.Rate != 5 || r.Per != 15*time.Minute || r.Key != ratelimit.KeyActor {
@@ -140,8 +140,8 @@ func TestRateLimit_ClassFromExtension(t *testing.T) {
 		t.Fatalf("limiter calls:\n got  %q\n want %q", got, want)
 	}
 
-	// auth_login allows 10 per minute per IP; the 11th is 429 with Retry-After.
-	for range 9 {
+	// auth_login allows 30 per minute per IP (BE-264); the 31st is 429 with Retry-After.
+	for range ratelimit.Rules()[op.RateAuthLogin].Rate - 1 {
 		if rec := do(t, h, http.MethodPost, "/api/v1/auth/sessions", nil); rec.Code >= 300 {
 			t.Fatalf("within limit: %d", rec.Code)
 		}
@@ -192,17 +192,18 @@ func TestRateLimit_GlobalIP(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := app.Handler()
+	// Anonymous requests (a credentialed one counts per account: session_test.go).
 	for range 300 {
-		if rec := do(t, h, http.MethodGet, "/api/v1/nothing", nil); rec.Code != http.StatusNotFound {
+		if rec := anon(t, h, http.MethodGet, "/api/v1/nothing", nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("within limit: %d", rec.Code)
 		}
 	}
-	rec := do(t, h, http.MethodGet, "/api/v1/nothing", map[string]string{"X-Request-ID": "req-abcdefgh"})
+	rec := anon(t, h, http.MethodGet, "/api/v1/nothing", http.Header{"X-Request-Id": {"req-abcdefgh"}})
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" ||
 		!strings.Contains(rec.Body.String(), `"instance":"urn:koro:request:req-abcdefgh"`) {
 		t.Fatalf("over the global limit: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(t, h, http.MethodGet, "/healthz", nil); rec.Code != http.StatusOK {
+	if rec := anon(t, h, http.MethodGet, "/healthz", nil); rec.Code != http.StatusOK {
 		t.Fatalf("health probe limited: %d", rec.Code)
 	}
 }

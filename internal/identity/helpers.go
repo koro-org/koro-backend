@@ -18,7 +18,6 @@ import (
 	"koro/internal/authz"
 	"koro/internal/platform/civil"
 	"koro/internal/platform/domainevent"
-	"koro/internal/platform/httpx"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/ratelimit"
@@ -224,18 +223,34 @@ func hasherBusy(err error) bool {
 // (client IP, address): a burst against one victim from many IPs and a
 // burst from one IP both stop (04 §1.9 "ip + e-posta özeti").
 func (s *service) limitEmail(ctx context.Context, rule ratelimit.Rule, normalized string) error {
+	return s.limitAddress(ctx, rule, "", normalized)
+}
+
+// Address scopes of auth_email (BE-264): the operations that share the
+// class count each address in buckets of their own, so that one cannot
+// use up another's (a student verification started against an address
+// never blocks its holder's verification e-mail or address change). The
+// sign-up e-mail (resendEmailVerification) keeps the unscoped keys.
+const (
+	scopeEdu         = "edu"
+	scopeEmailChange = "email_change"
+)
+
+// limitAddress is limitEmail with the address keys under scope ("" for
+// none). The IP part is ratelimit.ClientKey (an IPv6 /64 counts as one).
+func (s *service) limitAddress(ctx context.Context, rule ratelimit.Rule, scope, normalized string) error {
 	digest, err := s.emailDigest(normalized)
 	if err != nil {
 		return err
 	}
-	if err := s.allow(ctx, rule, "email:"+digest); err != nil {
+	addr := "email:" + digest
+	if scope != "" {
+		addr = scope + ":" + addr
+	}
+	if err := s.allow(ctx, rule, addr); err != nil {
 		return err
 	}
-	ip := canonicalIP(httpx.ClientIPFrom(ctx))
-	if ip == "" {
-		ip = "unknown"
-	}
-	return s.allow(ctx, rule, "ip:"+ip+"|email:"+digest)
+	return s.allow(ctx, rule, ratelimit.ClientKey(ctx)+"|"+addr)
 }
 
 // markActiveDay emits user.active_day (A) on the first activity of a

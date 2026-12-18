@@ -190,25 +190,28 @@ func TestRateLimit_WebKey_OwnBucket(t *testing.T) {
 // IP bucket as before; the header is removed from every request.
 func TestRateLimit_WebKey_IgnoredOutsideItsScope(t *testing.T) {
 	t.Parallel()
+	// A request with a credential counts in session_ip first (BE-264).
+	const sessionBucket = "session_ip|ip:192.0.2.1"
 	cases := []struct {
 		name   string
 		method string
 		hdr    http.Header
 		keys   []string
+		first  string
 	}{
-		{"no key", http.MethodGet, nil, []string{webKey}},
-		{"wrong key", http.MethodGet, withKey(strings.ToUpper(webKey)), []string{webKey}},
-		{"key prefix", http.MethodGet, withKey(webKey[:40]), []string{webKey}},
-		{"oversized key", http.MethodGet, withKey(strings.Repeat(webKey, 6)), []string{webKey}},
-		{"repeated header", http.MethodGet, http.Header{ratelimit.WebKeyHeader: {webKey, webKey}}, []string{webKey}},
-		{"through a proxy (X-Forwarded-For)", http.MethodGet, withKey(webKey, "X-Forwarded-For", "203.0.113.9"), []string{webKey}},
-		{"X-Real-IP", http.MethodGet, withKey(webKey, "X-Real-IP", "203.0.113.9"), []string{webKey}},
-		{"Forwarded", http.MethodGet, withKey(webKey, "Forwarded", "for=203.0.113.9"), []string{webKey}},
-		{"session cookie", http.MethodGet, withKey(webKey, "Cookie", httpx.SessionCookieName+"=abc"), []string{webKey}},
-		{"other cookie", http.MethodGet, withKey(webKey, "Cookie", "theme=dark"), []string{webKey}},
-		{"bearer", http.MethodGet, withKey(webKey, "Authorization", "Bearer persona"), []string{webKey}},
-		{"unsafe method", http.MethodPost, withKey(webKey), []string{webKey}},
-		{"no keys configured", http.MethodGet, withKey(webKey), nil},
+		{"no key", http.MethodGet, nil, []string{webKey}, ipBucket},
+		{"wrong key", http.MethodGet, withKey(strings.ToUpper(webKey)), []string{webKey}, ipBucket},
+		{"key prefix", http.MethodGet, withKey(webKey[:40]), []string{webKey}, ipBucket},
+		{"oversized key", http.MethodGet, withKey(strings.Repeat(webKey, 6)), []string{webKey}, ipBucket},
+		{"repeated header", http.MethodGet, http.Header{ratelimit.WebKeyHeader: {webKey, webKey}}, []string{webKey}, ipBucket},
+		{"through a proxy (X-Forwarded-For)", http.MethodGet, withKey(webKey, "X-Forwarded-For", "203.0.113.9"), []string{webKey}, ipBucket},
+		{"X-Real-IP", http.MethodGet, withKey(webKey, "X-Real-IP", "203.0.113.9"), []string{webKey}, ipBucket},
+		{"Forwarded", http.MethodGet, withKey(webKey, "Forwarded", "for=203.0.113.9"), []string{webKey}, ipBucket},
+		{"session cookie", http.MethodGet, withKey(webKey, "Cookie", httpx.SessionCookieName+"=abc"), []string{webKey}, sessionBucket},
+		{"other cookie", http.MethodGet, withKey(webKey, "Cookie", "theme=dark"), []string{webKey}, ipBucket},
+		{"bearer", http.MethodGet, withKey(webKey, "Authorization", "Bearer persona"), []string{webKey}, sessionBucket},
+		{"unsafe method", http.MethodPost, withKey(webKey), []string{webKey}, ipBucket},
+		{"no keys configured", http.MethodGet, withKey(webKey), nil, ipBucket},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -216,8 +219,8 @@ func TestRateLimit_WebKey_IgnoredOutsideItsScope(t *testing.T) {
 			mem := ratelimit.NewMem(clock.Real())
 			h := newWebApp(t, mem, obs.Discard(), nil, c.keys...)
 			rec := anon(t, h, c.method, "/api/v1/clubs/kulup", c.hdr)
-			if got := mem.Calls(); len(got) == 0 || got[0] != ipBucket || slices.Contains(got, webCalls) {
-				t.Fatalf("limiter calls %q, want %q first and no %q", got, ipBucket, webCalls)
+			if got := mem.Calls(); len(got) == 0 || got[0] != c.first || slices.Contains(got, webCalls) {
+				t.Fatalf("limiter calls %q, want %q first and no %q", got, c.first, webCalls)
 			}
 			if c.method == http.MethodGet {
 				if s := observed(t, rec); s.Body.SawKey {
@@ -269,13 +272,15 @@ func TestRateLimit_WebKey_GrantsNoIdentity(t *testing.T) {
 		t.Fatalf("protected read with the key only = %d %s, want 401", rec.Code, rec.Body)
 	}
 	// The same request with a credential is the actor's, counted by user
-	// (not a web call, not the web bucket).
+	// (not a web call, not the web bucket; BE-264: session_ip before
+	// authentication, then global_ip and the class per account).
 	rec = anon(t, h, http.MethodGet, "/api/v1/me/x", withKey(webKey, "Authorization", "Bearer persona"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"user":true`) {
 		t.Fatalf("protected read with a credential = %d %s", rec.Code, rec.Body)
 	}
 	got := mem.Calls()
-	if len(got) != 3 || got[0] != webCalls || got[1] != ipBucket || !strings.HasPrefix(got[2], "read_default|user:") {
+	if len(got) != 4 || got[0] != webCalls || got[1] != "session_ip|ip:192.0.2.1" || !strings.HasPrefix(got[2], "global_ip|user:") ||
+		!strings.HasPrefix(got[3], "read_default|user:") {
 		t.Fatalf("limiter calls %q", got)
 	}
 }

@@ -260,8 +260,8 @@ func TestSignup_RateLimitClasses(t *testing.T) {
 		"verifyPasswordResetSmsCode": op.RateAuthPasswordReset,
 		"completePasswordResetSms":   op.RateTokenConfirm,
 		"confirmEmailChange":         op.RateTokenConfirm,
-		"confirmEduVerification":     op.RateTokenConfirm,
-		"startEduVerification":       op.RateAuthEmail,
+		"confirmEduVerification":     op.RateWriteDefault, // BE-264
+		"startEduVerification":       op.RateWriteDefault, // BE-264
 	} {
 		o := ops[id]
 		if o == nil {

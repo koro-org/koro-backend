@@ -446,7 +446,7 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 	if err != nil {
 		return err
 	}
-	if err := s.limitEmail(ctx, ruleAuthEmail, normalized); err != nil {
+	if err := s.limitAddress(ctx, ruleAuthEmail, scopeEmailChange, normalized); err != nil { // BE-264: its own address buckets
 		return err
 	}
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {

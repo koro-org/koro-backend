@@ -107,8 +107,9 @@ Sonunda `ANALYZE` (planlayıcı hacmi görsün). İdempotent.
 
 ## Rate limit
 
-Bütün k6 trafiği tek makineden gelir; üretimdeki IP başına sınırlar (genel 300/dk, giriş 10/dk, anonim yazma 120/dk …,
-`internal/platform/ratelimit`) açıkken test birkaç saniyede 429'a döner. Bu yüzden:
+Bütün k6 trafiği tek makineden gelir; üretimdeki IP başına sınırlar (genel 300/dk, giriş 30/dk, anonim yazma 120/dk …,
+`internal/platform/ratelimit`) açıkken test birkaç saniyede 429'a döner. Oturumlu istek genel sınırda IP'yi değil hesabı
+sayar (hesap başına 300/dk; IP başına yalnız oturumlu isteklerin geniş ön kovası `session_ip` 6000/dk, BE-264). Bu yüzden:
 
 - **Varsayılan (`rate_limits=false`):** API `RATE_LIMIT_ENABLED=false` ile açılır (yalnız `APP_ENV=dev`'de izinli;
   `config/ratelimit.go`). Uygulamanın kapasitesi ölçülür; sınırlayıcının Redis çağrısı ölçüme girmez.

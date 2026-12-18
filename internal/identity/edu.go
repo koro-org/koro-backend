@@ -203,8 +203,12 @@ func (s *service) resolveDomain(ctx context.Context, domain, location string) (u
 }
 
 // StartEduVerification implements Service (startEduVerification, 202).
-// auth_email applies per address, per (client IP, address) and per user
-// (a burst against one inbox, from one IP or from one account all stop).
+// auth_email applies per user, then per address and per (client IP,
+// address) (a burst from one account, against one inbox or from one IP
+// all stop); never per IP alone, which a campus network shares (BE-264).
+// The account is counted first, so one account spends at most its own
+// three an hour of other addresses' buckets, and the address buckets are
+// the student verification's own (scopeEdu).
 // An address that already verifies another account gets nothing and the
 // answer is the same: only the address's holder can find out, by
 // confirming (no enumeration of verified addresses). From the lookup on
@@ -227,10 +231,10 @@ func (s *service) StartEduVerification(ctx context.Context, a authz.Actor, in Ed
 	if err != nil {
 		return err
 	}
-	if err := s.limitEmail(ctx, ruleAuthEmail, normalized); err != nil {
+	if err := s.allow(ctx, ruleAuthEmail, "user:"+a.UserID.String()+":edu"); err != nil {
 		return err
 	}
-	if err := s.allow(ctx, ruleAuthEmail, "user:"+a.UserID.String()+":edu"); err != nil {
+	if err := s.limitAddress(ctx, ruleAuthEmail, scopeEdu, normalized); err != nil {
 		return err
 	}
 	uni, err := s.resolveDomain(ctx, domain, "body.edu_email")

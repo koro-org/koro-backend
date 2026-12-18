@@ -430,8 +430,7 @@ func TestClearContactShares_FollowsTheConsentInForce(t *testing.T) {
 	if err := e.svc.Grant(ctx, s.UserID, orgB, students.SourceContactRequest, uuid.NewV7()); err != nil {
 		t.Fatal(err)
 	}
-	withdrawal := domainevent.ConsentRecorded{ConsentID: uuid.NewV7(), UserID: s.UserID,
-		Purpose: string(consent.PurposeContactInfoShare), Action: string(consent.Withdrawn)}
+	withdrawn := withdrawal(s, consent.PurposeContactInfoShare)
 
 	// Concurrent: the withdrawal's event is older than the share.
 	e.clk.Advance(time.Minute)
@@ -439,9 +438,12 @@ func TestClearContactShares_FollowsTheConsentInForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setConsent(s, false)
-	e.deliverAt(t, withdrawal, e.clk.Now().Add(-time.Second))
+	e.deliverAt(t, withdrawn, e.clk.Now().Add(-time.Second))
 	if g := e.grantOf(t, s, orgA); g.ContactSharedAt != nil {
 		t.Fatalf("a share outlived the withdrawn consent: %+v", g)
+	}
+	if p, _ := e.svc.GetMyPrivacy(ctx, s); p.ShowContactOnGrant {
+		t.Fatal("the setting outlived the withdrawn consent (BE-246)")
 	}
 	if ev := e.audit.Of(authz.StudentsAccessGrantRevoke); len(ev) != 1 || ev[0].Metadata["by"] != "consent_withdrawn" ||
 		ev[0].SystemJob != "students.contact_shares" || *ev[0].OrgID != orgA {
@@ -464,7 +466,7 @@ func TestClearContactShares_FollowsTheConsentInForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 { // at least once
-		e.deliverAt(t, withdrawal, withdrawnAt)
+		e.deliverAt(t, withdrawn, withdrawnAt)
 		if e.grantOf(t, s, orgA).ContactSharedAt != nil || e.grantOf(t, s, orgB).ContactSharedAt == nil {
 			t.Fatalf("after the withdrawal task: A %+v, B %+v", e.grantOf(t, s, orgA), e.grantOf(t, s, orgB))
 		}

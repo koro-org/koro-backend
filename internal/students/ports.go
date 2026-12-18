@@ -35,8 +35,9 @@ type ConsentRecorder interface {
 }
 
 // ConsentChecker answers which users' consent is in force (consent,
-// Checker). The nightly refresh turns off a flag whose consent was
-// withdrawn through the consent module.
+// Checker). consent.recorded turns off a flag whose consent was withdrawn
+// through the consent module, the nightly refresh one whose event was
+// lost.
 type ConsentChecker interface {
 	FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose consent.Purpose) ([]uuid.UUID, error)
 }

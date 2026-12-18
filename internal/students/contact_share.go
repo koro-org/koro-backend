@@ -2,6 +2,7 @@ package students
 
 import (
 	"context"
+	"errors"
 	"time"
 	"uuid"
 
@@ -27,14 +28,16 @@ import (
 // it; a share turns it on). Turning it on records the consent and shares
 // with nobody; turning it off withdraws the consent and stops the sharing
 // with every company in the same transaction; a withdrawal recorded
-// elsewhere (the consent module) stops it through consent.recorded, and
-// the nightly privacy reconciliation turning the setting off does too
-// (BE-104). A
-// share never outlives the consent it was given under: shares older than
-// a withdrawal are cleared, so a later consent revives none of them.
+// elsewhere (the consent module) does both through consent.recorded
+// (BE-246), with the nightly privacy reconciliation as the backstop
+// (BE-104). A share never outlives the consent it was given under: shares
+// older than a withdrawal are cleared, so a later consent revives none of
+// them.
 const (
 	// ClearContactSharesTaskName consumes consent.recorded: a
-	// contact_info_share withdrawal clears the shares given before it.
+	// contact_info_share withdrawal clears the shares given before it, and
+	// the withdrawal of a mirrored consent turns its privacy setting off
+	// (BE-246; the name is older).
 	ClearContactSharesTaskName = "students.clear_contact_shares"
 
 	// auditContactShare is the audit action of a share given with an
@@ -44,6 +47,9 @@ const (
 	// contactShareJob is the system actor of a share cleared by a consent
 	// withdrawal.
 	contactShareJob = "students.contact_shares"
+	// reasonConsentWithdrawn is the audit reason of what a withdrawal event
+	// turned off or cleared.
+	reasonConsentWithdrawn = "consent_withdrawn"
 )
 
 // ContactSharing is the per-company contact sharing of messaging's
@@ -205,47 +211,89 @@ func (s *service) clearContactShares(ctx context.Context, a authz.Actor) error {
 	return s.auditUnshares(ctx, a, gs, "privacy_setting")
 }
 
-// handleConsentRecorded is ClearContactSharesTaskName: a contact_info_share
-// withdrawal recorded anywhere (the consent module's recordMyConsent, the
-// admin and import channels, a KVKK erasure; consent writes the event for
-// every purpose since BE-104) clears the shares given under the withdrawn
-// consent, so a consent given later revives none of them. Until the task
-// runs the views already hide the e-mail (the consent is read at every
-// view). Every other purpose and every grant is ignored.
+// handleConsentRecorded is ClearContactSharesTaskName: a withdrawal of a
+// mirrored consent (discovery_profile, contact_info_share) recorded
+// anywhere (the consent module's recordMyConsent, the admin and import
+// channels, a KVKK erasure; consent writes the event for every purpose
+// since BE-104) turns its privacy setting off (BE-246), and a
+// contact_info_share withdrawal clears the shares given under the
+// withdrawn consent, so a consent given later revives none of them. Until
+// the task runs the views already hide the student and the e-mail (the
+// consent is read at every view). Every other purpose and every grant is
+// ignored. No authorisation and no student verification: a lapsed
+// student's withdrawal counts too.
 //
-// Under the student's grant lock (ShareContactWithCompany takes it too):
-// when the consent is still not in force every remaining share is stale —
-// a share is only ever given while the consent is in force — including
-// one given concurrently with the withdrawal; when it was given again
-// since, only the shares given at or before the withdrawal event go and
-// those of the new consent stay. A late redelivery is harmless either way.
+// Under the student's grant lock (ShareContactWithCompany takes it too),
+// then the settings row's (UpdateMyPrivacy): the consent in force now
+// decides, not the event. Still not in force: the setting goes off and
+// every remaining share is stale — a share is only ever given while the
+// consent is in force — including one given concurrently with the
+// withdrawal. Given again since: the setting stays as it is, only the
+// shares given at or before the withdrawal event go and those of the new
+// consent stay. A late or repeated delivery is harmless either way.
 func (s *service) handleConsentRecorded(ctx context.Context, e domainevent.Envelope) error {
 	p, err := domainevent.Decode[domainevent.ConsentRecorded](e)
 	if err != nil {
 		return queue.Permanent(err)
 	}
-	if p.Purpose != string(consent.PurposeContactInfoShare) || p.Action != string(consent.Withdrawn) {
+	purpose := consent.Purpose(p.Purpose)
+	which := mirrorFlags{
+		discoverable: purpose == consent.PurposeDiscoveryProfile,
+		contact:      purpose == consent.PurposeContactInfoShare,
+	}
+	if which == (mirrorFlags{}) || p.Action != string(consent.Withdrawn) {
 		return nil
 	}
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.grants().LockGrants(ctx, p.UserID); err != nil {
 			return err
 		}
-		on, err := s.consentActive(ctx, p.UserID, consent.PurposeContactInfoShare)
+		cur, err := s.lockStoredPrivacy(ctx, p.UserID)
 		if err != nil {
 			return err
 		}
-		var before *time.Time // not in force (or no checker: fail closed): every share
+		// Read under both locks: a consent the student gives again together
+		// with the setting or a share is seen here, or waits for this task.
+		on, err := s.consentActive(ctx, p.UserID, purpose)
+		if err != nil {
+			return err
+		}
+		if which.contact {
+			var before *time.Time // not in force (or no checker: fail closed): every share
+			if on {
+				at := e.OccurredAt
+				before = &at
+			}
+			gs, err := s.grants().ClearGrantContacts(ctx, p.UserID, before)
+			if err != nil {
+				return err
+			}
+			if err := s.auditUnshares(ctx, authz.SystemActor(contactShareJob), gs, reasonConsentWithdrawn); err != nil {
+				return err
+			}
+		}
 		if on {
-			at := e.OccurredAt
-			before = &at
+			return nil
 		}
-		gs, err := s.grants().ClearGrantContacts(ctx, p.UserID, before)
-		if err != nil {
-			return err
-		}
-		return s.auditUnshares(ctx, authz.SystemActor(contactShareJob), gs, "consent_withdrawn")
+		_, err = s.turnOffMirrors(ctx, ClearContactSharesTaskName, reasonConsentWithdrawn, cur, which)
+		return err
 	})
+}
+
+// lockStoredPrivacy locks the settings row of userID, or returns the
+// defaults (everything off) when there is none. LockPrivacy alone would
+// insert the missing row, and the withdrawals of a KVKK erasure arrive
+// after the row is gone: an erased student's settings must not come back.
+// The caller holds the student's grant lock, which the erasure takes too:
+// the row cannot go between the read and the lock.
+func (s *service) lockStoredPrivacy(ctx context.Context, userID uuid.UUID) (Privacy, error) {
+	switch _, err := s.privacy().GetPrivacy(ctx, userID); {
+	case errors.Is(err, ErrNotFound):
+		return defaultPrivacy(userID), nil
+	case err != nil:
+		return Privacy{}, err
+	}
+	return s.privacy().LockPrivacy(ctx, userID)
 }
 
 // auditUnshares writes one audit record per grant that stopped sharing the

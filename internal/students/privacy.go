@@ -180,6 +180,11 @@ func (p privacyProvider) Erase(ctx context.Context, userID uuid.UUID) (privacy.E
 	s := p.s
 	res := privacy.EraseResult{Module: "students"}
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		// Serialised with the consent withdrawals of the same erasure
+		// (handleConsentRecorded): no deadlock, no settings row left behind.
+		if err := s.d.Store.LockGrants(ctx, userID); err != nil {
+			return err
+		}
 		var avatar *uuid.UUID
 		switch pr, err := s.d.Store.LockProfile(ctx, userID); {
 		case err == nil:

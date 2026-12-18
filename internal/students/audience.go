@@ -590,12 +590,11 @@ func (s *service) refreshBatch(ctx context.Context, rows []Profile) (int, error)
 }
 
 // reconcilePrivacy turns off a mirrored flag whose consent is no longer in
-// force (withdrawn through the consent ledger, or the purpose switched
-// off) and every flag of a minor (02 §9.2: never true for minors). Each
-// change is audited. Turning show_contact_on_grant off also stops every
-// contact share of the student, as the student's own switch does (BE-104:
-// the backstop of a lost consent.recorded). Without a consent checker it
-// does nothing.
+// force and every flag of a minor (02 §9.2: never true for minors;
+// turnOffMirrors). A withdrawal turns its flag off through
+// consent.recorded already (handleConsentRecorded, BE-246); this is the
+// backstop of a lost event and the only path for a purpose switched off.
+// Without a consent checker it does nothing.
 func (s *service) reconcilePrivacy(ctx context.Context) error {
 	if s.d.Consents == nil {
 		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "privacy reconciliation skipped: no consent checker")
@@ -649,45 +648,65 @@ func (s *service) reconcilePrivacyBatch(ctx context.Context, rows []Privacy) (in
 			if err != nil {
 				return err
 			}
-			next := cur
-			next.Discoverable = cur.Discoverable && slices.Contains(disc, id) && !minor
-			next.ShowContactOnGrant = cur.ShowContactOnGrant && slices.Contains(contact, id) && !minor
-			if next == cur {
-				continue
-			}
-			if _, err := s.privacy().UpdatePrivacy(ctx, next); err != nil {
-				return err
-			}
 			reason := "consent_not_in_force"
 			if minor {
 				reason = "minor"
 			}
-			meta := map[string]any{"reason": reason}
-			if next.Discoverable != cur.Discoverable {
-				meta["discoverable"] = false
-			}
-			if next.ShowContactOnGrant != cur.ShowContactOnGrant {
-				meta["show_contact_on_grant"] = false
-			}
-			if err := s.d.Audit.Log(ctx, systemEvent(AudienceRefreshJobName, auditPrivacyReconcile, id, meta)); err != nil {
+			off, err := s.turnOffMirrors(ctx, AudienceRefreshJobName, reason, cur, mirrorFlags{
+				discoverable: minor || !slices.Contains(disc, id),
+				contact:      minor || !slices.Contains(contact, id),
+			})
+			if err != nil {
 				return err
 			}
-			if next.ShowContactOnGrant != cur.ShowContactOnGrant {
-				// Like the student turning it off: no share outlives the
-				// consent (the backstop of students.clear_contact_shares; BE-104).
-				gs, err := s.grants().ClearGrantContacts(ctx, id, nil)
-				if err != nil {
-					return err
-				}
-				if err := s.auditUnshares(ctx, authz.SystemActor(AudienceRefreshJobName), gs, reason); err != nil {
-					return err
-				}
+			if off {
+				n++
 			}
-			n++
 		}
 		return nil
 	})
 	return n, err
+}
+
+// mirrorFlags names consent-mirrored privacy flags: discoverable
+// (discovery_profile) and show_contact_on_grant (contact_info_share).
+type mirrorFlags struct{ discoverable, contact bool }
+
+// turnOffMirrors turns off the flags of cur that which names, for the
+// system path job: the settings row, one audit record and, with
+// show_contact_on_grant, every contact share of the student, as the
+// student's own switch does (no share outlives the consent; BE-104). It
+// reports whether a flag was on; when none was, nothing is written. The
+// caller holds cur's row lock (LockPrivacy) in its transaction. Shared by
+// the nightly reconciliation and the consent.recorded consumer (BE-246).
+func (s *service) turnOffMirrors(ctx context.Context, job, reason string, cur Privacy, which mirrorFlags) (bool, error) {
+	next := cur
+	next.Discoverable = cur.Discoverable && !which.discoverable
+	next.ShowContactOnGrant = cur.ShowContactOnGrant && !which.contact
+	if next == cur {
+		return false, nil
+	}
+	if _, err := s.privacy().UpdatePrivacy(ctx, next); err != nil {
+		return false, err
+	}
+	meta := map[string]any{"reason": reason}
+	if next.Discoverable != cur.Discoverable {
+		meta["discoverable"] = false
+	}
+	if next.ShowContactOnGrant != cur.ShowContactOnGrant {
+		meta["show_contact_on_grant"] = false
+	}
+	if err := s.d.Audit.Log(ctx, systemEvent(job, auditPrivacyReconcile, cur.UserID, meta)); err != nil {
+		return false, err
+	}
+	if next.ShowContactOnGrant == cur.ShowContactOnGrant {
+		return true, nil
+	}
+	gs, err := s.grants().ClearGrantContacts(ctx, cur.UserID, nil)
+	if err != nil {
+		return false, err
+	}
+	return true, s.auditUnshares(ctx, authz.SystemActor(job), gs, reason)
 }
 
 // graduationCheck is students.graduation_check: an active profile whose

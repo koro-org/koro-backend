@@ -371,7 +371,9 @@ func TestWire_StudentsExpiryJobUsesConfiguredWindow(t *testing.T) {
 // consent.submit_iys passes the non-İYS events without a submission or an
 // error (drain fails on a task error). The share is gone, a consent given
 // again revives nothing, and only a new acceptance shares again (and
-// survives the redelivered withdrawal). The topic's consumers are exactly
+// survives the redelivered withdrawal). The setting that mirrors the
+// consent goes off with the same event (BE-246), and so does discoverable
+// with a discovery_profile withdrawal. The topic's consumers are exactly
 // the three that filter by purpose.
 func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 	t.Parallel()
@@ -413,16 +415,22 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 	if err := c.students.svc.Grant(ctx, student, company, students.SourceContactRequest, uuid.NewV7()); err != nil {
 		t.Fatal(err)
 	}
-	purpose, body := consent.PurposeContactInfoShare, "İletişim bilgimin paylaşılmasına açık rıza veriyorum.\n"
-	text := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindConsentText, PurposeCode: &purpose, Audience: consent.Audience("student"),
-		Locale: consent.LocaleTR, Version: "2026.10.25", Title: "İletişim paylaşımı", BodyMD: body,
-		BodySHA256: consent.BodyDigest(body), CreatedAt: now.Add(-2 * time.Hour)}
-	if err := c.consent.store.InsertNotice(ctx, text); err != nil {
-		t.Fatal(err)
+	publish := func(purpose consent.Purpose, title, body string) consent.Notice {
+		t.Helper()
+		n := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindConsentText, PurposeCode: &purpose, Audience: consent.Audience("student"),
+			Locale: consent.LocaleTR, Version: "2026.10.25", Title: title, BodyMD: body,
+			BodySHA256: consent.BodyDigest(body), CreatedAt: now.Add(-2 * time.Hour)}
+		if err := c.consent.store.InsertNotice(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.consent.store.Publish(ctx, n.ID, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if err := c.consent.store.Publish(ctx, text.ID, now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	purpose := consent.PurposeContactInfoShare
+	text := publish(purpose, "İletişim paylaşımı", "İletişim bilgimin paylaşılmasına açık rıza veriyorum.\n")
+	discovery := publish(consent.PurposeDiscoveryProfile, "Keşif", "Profilimin takma adla keşifte görünmesine izin veriyorum.\n")
 	me := authz.Actor{Kind: authz.KindUser, UserID: student, StudentStatus: authz.StudentVerified}
 	shared := func() bool {
 		t.Helper()
@@ -431,6 +439,14 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 			t.Fatalf("grants = %+v, %v", gs, err)
 		}
 		return gs[0].ContactSharedAt != nil
+	}
+	settings := func() students.Privacy {
+		t.Helper()
+		p, err := c.students.svc.GetMyPrivacy(ctx, me)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
 	mine := func(action consent.Action) consent.Consent {
 		t.Helper()
@@ -454,15 +470,23 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 
 	clk := c.infra.clock.(*clock.Fake)
 	share() // the acceptance records the consent and shares
+	yes := true
+	if _, err := c.students.svc.UpdateMyPrivacy(ctx, me, students.PrivacyPatch{Discoverable: &yes, Channel: consent.ChannelWeb,
+		DiscoveryConsent: &students.ConsentProof{NoticeVersionID: discovery.ID, TextSHA256: discovery.BodySHA256}}); err != nil {
+		t.Fatal(err)
+	}
 	drain(t, c)
-	if !shared() {
-		t.Fatal("the acceptance did not share")
+	if p := settings(); !shared() || !p.ShowContactOnGrant || !p.Discoverable {
+		t.Fatalf("the acceptance: shared %v, settings %+v", shared(), p)
 	}
 	clk.Advance(time.Second)
 	w := mine(consent.Withdrawn)
 	drain(t, c)
 	if shared() {
 		t.Fatal("the withdrawal through the consent module left the share")
+	}
+	if p := settings(); p.ShowContactOnGrant || !p.Discoverable {
+		t.Fatalf("settings after the contact_info_share withdrawal = %+v, want contact off alone", p)
 	}
 	if _, err := c.consent.store.SubmissionOf(ctx, w.ID); !errors.Is(err, consent.ErrNotFound) {
 		t.Fatalf("İYS submission of a contact_info_share withdrawal: %v", err)
@@ -476,7 +500,17 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 	clk.Advance(time.Second)
 	share()
 	drain(t, c) // drain runs every queued task again: the old withdrawal is redelivered
-	if !shared() {
+	if !shared() || !settings().ShowContactOnGrant {
 		t.Fatal("a new acceptance under the new consent did not share (or a redelivered withdrawal cleared it)")
+	}
+
+	clk.Advance(time.Second)
+	if _, err := c.consent.svc.RecordMine(ctx, me, consent.MyConsent{Purpose: consent.PurposeDiscoveryProfile,
+		Action: consent.Withdrawn, Channel: consent.ChannelWeb}); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, c)
+	if p := settings(); p.Discoverable || !p.ShowContactOnGrant || !shared() {
+		t.Fatalf("after the discovery_profile withdrawal: settings %+v, shared %v; want discoverable off alone", p, shared())
 	}
 }

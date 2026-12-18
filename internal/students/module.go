@@ -302,10 +302,11 @@ type Deps struct {
 	// an active verification: no profile is audience eligible and the
 	// graduation check treats every candidate as not renewed.
 	Verifications Verifications
-	// Consents checks consents in force for the nightly reconciliation of
-	// the mirrored flags and the commercial consent behind the event keys
-	// (BE-161). nil → the reconciliation is skipped and no profile holds
-	// an event key.
+	// Consents checks consents in force for the mirrored flags (a
+	// withdrawal event, the nightly reconciliation) and the commercial
+	// consent behind the event keys (BE-161). nil → a withdrawal event
+	// turns its flag off unchecked (fail closed), the reconciliation is
+	// skipped and no profile holds an event key.
 	Consents ConsentChecker
 	// Files attaches, serves and deletes the avatar and the CVs. nil →
 	// avatar_file_id and createMyCv/downloadMyCv are refused (503), no

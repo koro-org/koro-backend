@@ -9,6 +9,7 @@ import (
 	"strings"
 	"uuid"
 
+	"koro/internal/authz"
 	"koro/internal/directory"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/textx"
@@ -188,7 +189,7 @@ func (s *service) insertFound(ctx context.Context, d discovery, club directory.C
 	case created:
 		return 1, nil
 	}
-	if d.verified() && row.ClubOrgID != nil && *row.ClubOrgID == d.clubID && !row.ClubVerified {
+	if d.verified() && row.ClubOrgID != nil && *row.ClubOrgID == d.clubID && !row.ClubVerified && !row.ClubMatchRefused {
 		return 0, s.verifyFound(ctx, row.ID, club)
 	}
 	return 0, nil
@@ -196,15 +197,32 @@ func (s *service) insertFound(ctx context.Context, d discovery, club directory.C
 
 // verifyFound marks a source's match verified (the official list names the
 // account the club had from a page or an import) and starts one that waited
-// for it (match_review), as adminUpdateIngestSource's club_verified does.
+// for it (match_review), as adminUpdateIngestSource's club_verified does;
+// the events that waited for the match alone are published (BE-270). A match
+// an admin withdrew stays withdrawn.
 func (s *service) verifyFound(ctx context.Context, id uuid.UUID, club directory.Club) error {
 	src, err := s.d.Store.LockSource(ctx, id)
 	if err != nil {
 		return err
 	}
+	if src.ClubVerified || src.ClubMatchRefused {
+		return nil // an admin decided on it meanwhile
+	}
+	before := src
 	src.ClubVerified = true
 	s.startMatched(&src, club)
-	return s.d.Store.UpdateSource(ctx, src)
+	if err := s.d.Store.UpdateSource(ctx, src); err != nil {
+		return err
+	}
+	// What waited for the match alone is public now (BE-270); the official
+	// list never withdraws one, so no poster is unpublished (actor unused).
+	moves, err := s.rejudgeMatch(ctx, authz.SystemActor(FetchDueJobName), before, src)
+	if err != nil || moves.Published == 0 {
+		return err
+	}
+	return s.auditSource(ctx, authz.SystemActor(FetchDueJobName), authz.IngestSourceUpdate, src, map[string]any{
+		"club_verified_before": false, "club_verified": true, "verified_by": string(FoundOfficialList),
+		"events_published": moves.Published})
 }
 
 // startMatched starts a source that waited for its match (match_review),

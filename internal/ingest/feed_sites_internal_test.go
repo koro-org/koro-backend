@@ -37,6 +37,11 @@ func TestFeedSourceURL(t *testing.T) {
 		"webcal://www.meetup.com/tr-TR/Ornek-Grup/events/ical/":         "https://www.meetup.com/ornek-grup/events/ical/",
 		"https://www.youtube.com/feeds/videos.xml?channel_id=" + testChannel: "https://www.youtube.com/feeds/videos.xml?channel_id=" +
 			testChannel,
+		// BE-270: a channel's page (and its tabs, on any of YouTube's hosts)
+		// is its feed.
+		"https://www.youtube.com/channel/" + testChannel:                    "https://www.youtube.com/feeds/videos.xml?channel_id=" + testChannel,
+		"https://youtube.com/channel/" + testChannel + "/videos?view=0#top": "https://www.youtube.com/feeds/videos.xml?channel_id=" + testChannel,
+		"https://m.youtube.com/channel/" + testChannel + "/":                "https://www.youtube.com/feeds/videos.xml?channel_id=" + testChannel,
 	} {
 		if got, err := feedSourceURL(raw); err != nil || got != want {
 			t.Errorf("feedSourceURL(%q) = %q %v, want %q", raw, got, err, want)
@@ -50,7 +55,11 @@ func TestFeedSourceURL(t *testing.T) {
 		"https://www.meetup.com/ornek-grup/",
 		"https://user:pw@www.meetup.com/ornek-grup/events/ical/",
 		"https://www.meetup.com:8443/ornek-grup/events/ical/",
-		"https://www.youtube.com/@ornek", "https://www.youtube.com/channel/" + testChannel,
+		"https://www.youtube.com/@ornek", // a handle: channelFeedURL asks the VideoFeed
+		"https://user:pw@www.youtube.com/@ornek", "https://www.youtube.com:8443/@ornek", "http://www.youtube.com/@ornek",
+		"https://www.youtube.com/channel/UCkisa", "https://www.youtube.com/channel/" + testChannel + "/videos/x",
+		"http://www.youtube.com/channel/" + testChannel, "https://user:pw@www.youtube.com/channel/" + testChannel,
+		"https://www.youtube.com:8443/channel/" + testChannel,
 		"https://www.youtube.com/feeds/videos.xml?channel_id=x", "https://www.youtube.com/robots.txt",
 	} {
 		if got, err := feedSourceURL(raw); !errors.Is(err, ErrBlocked) {
@@ -293,6 +302,29 @@ func TestYouTube_Announcements(t *testing.T) {
 		title, desc, _ := strings.Cut(text, "\n")
 		if a, ok := announcedDay(title, desc); a.day != want || ok != (want != "") {
 			t.Errorf("announcedDay(%q) = %+v %v, want %q", text, a, ok, want)
+		}
+	}
+}
+
+// TestYouTubeHandleOf (BE-270): the handle of a channel's page on any of
+// YouTube's hosts, its tabs included; nothing of a URL the guard refuses, of
+// another page or of another site.
+func TestYouTubeHandleOf(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]string{
+		"https://www.youtube.com/@ornek.robotik":         "@ornek.robotik",
+		" https://m.youtube.com/@Ornek/videos?view=0#x ": "@Ornek",
+		"https://www.youtube.com/@x":                     "@x", // checked by channelFeedURL
+		"http://www.youtube.com/@ornek":                  "",
+		"https://user:pw@www.youtube.com/@ornek":         "",
+		"https://www.youtube.com:8443/@ornek":            "",
+		"https://www.youtube.com/channel/" + testChannel: "",
+		"https://www.youtube.com/watch?v=@ornek":         "",
+		"https://www.tiktok.com/@ornek":                  "",
+		"https://youtube.com.example.org/@ornek":         "",
+	} {
+		if got := youtubeHandleOf(raw); got != want {
+			t.Errorf("youtubeHandleOf(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }

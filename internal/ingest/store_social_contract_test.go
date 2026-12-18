@@ -68,6 +68,18 @@ func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, worl
 			!q[0].ClubVerified {
 			t.Fatalf("verified = %+v", q)
 		}
+		// BE-270: an admin's withdrawn match is kept; a verified one is none.
+		got.ClubVerified, got.ClubMatchRefused = false, true
+		if err := st.UpdateSource(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.LockSource(ctx, a.ID); err != nil || s.ClubVerified || !s.ClubMatchRefused {
+			t.Fatalf("withdrawn match = %+v %v", s, err)
+		}
+		got.ClubVerified = true
+		if err := st.UpdateSource(ctx, got); err == nil {
+			t.Fatal("a match both verified and refused was stored")
+		}
 		lt := src(uni, ingest.KindEvents, ingest.AdapterLinktree)
 		lt.URL, lt.Host, lt.ClubOrgID, lt.IntervalSeconds = "https://linktr.ee/kesif"+next(), "linktr.ee", &club, 0
 		if _, _, err := st.InsertSource(ctx, lt); err != nil {

@@ -53,6 +53,10 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 	if !cfg.FetchEnabled {
 		return res, nil
 	}
+	if err := s.resumeChannels(ctx); err != nil { // never in the way of the other sources
+		s.d.Log.LogAttrs(ctx, slog.LevelError, "ingest youtube channels not resumed: tried again at the next tick",
+			slog.String("err", err.Error()))
+	}
 	start := s.d.Clock.Now()
 	due, err := s.d.Store.DueSources(ctx, s.now(), cfg.TickBatch)
 	if err != nil {
@@ -378,7 +382,10 @@ func (s *service) finish(ctx context.Context, src Source, st runState) error {
 		if err != nil {
 			return err
 		}
-		return s.finishTx(ctx, cur, st)
+		if err := s.finishTx(ctx, cur, st); err != nil {
+			return err
+		}
+		return s.settleMatch(ctx, src, cur)
 	})
 }
 

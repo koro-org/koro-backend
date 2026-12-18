@@ -330,6 +330,9 @@ type Source struct {
 	// club source to the review queue: a new way of finding sources is
 	// unverified until it says otherwise.
 	ClubVerified bool `gorm:"column:club_verified"`
+	// ClubMatchRefused: a platform admin withdrew the match (club_verified
+	// false by hand; BE-270): the official list does not verify it again.
+	ClubMatchRefused bool `gorm:"column:club_match_refused"`
 	// FoundVia is how discovery found the source (BE-223; nil: an admin
 	// added it, or before BE-223).
 	FoundVia *FoundVia `gorm:"column:found_via"`

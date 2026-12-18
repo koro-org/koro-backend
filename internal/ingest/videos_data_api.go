@@ -29,7 +29,8 @@ type YouTubeDataConfig struct {
 // YouTubeDataFeed is the VideoFeed of the YouTube Data API v3 (Q-112;
 // developers.google.com/youtube/v3): per channel, channels.list (the title
 // and the uploads playlist, 1 unit; remembered in this process) and
-// playlistItems.list (the latest 50 uploads, 1 unit). search.list (100
+// playlistItems.list (the latest 50 uploads, 1 unit); a handle's channel
+// is channels.list by forHandle (1 unit, BE-270). search.list (100
 // units) is never used. The key travels in the X-Goog-Api-Key header, never
 // in a URL. Only a video that is public, of the channel asked for, within
 // the bounds and with its publication time is kept. A request is not
@@ -188,6 +189,26 @@ func (f *YouTubeDataFeed) Uploads(ctx context.Context, req UploadsRequest) (Chan
 	if len(out.Videos) > n {
 		out.Videos = out.Videos[:n]
 	}
+	return out, nil
+}
+
+// ChannelByHandle implements VideoFeed: channels.list by forHandle (1
+// unit); one channel of a valid ID, else ErrChannelNotFound.
+func (f *YouTubeDataFeed) ChannelByHandle(ctx context.Context, handle string) (ChannelHandle, error) {
+	var out ChannelHandle
+	if !youtubeAtHandleRe.MatchString(handle) {
+		return out, ErrChannelNotFound
+	}
+	var ch ytChannels
+	out.Units = handleUnits
+	if err := f.get(ctx, "channels", url.Values{"part": {"id"}, "forHandle": {handle}, "maxResults": {"1"}},
+		&ch); err != nil {
+		return out, err
+	}
+	if len(ch.Items) != 1 || !youtubeChannelRe.MatchString(ch.Items[0].ID) {
+		return out, ErrChannelNotFound
+	}
+	out.ChannelID = ch.Items[0].ID
 	return out, nil
 }
 

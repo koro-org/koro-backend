@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,9 +15,11 @@ import (
 type FakeVideoFeed struct {
 	mu       sync.Mutex
 	channels map[string]fakeChannel
+	handles  map[string]string // lower-case handle → channel ID
 	units    int
 	err      error
 	requests []UploadsRequest
+	asked    []string // the handles asked for
 }
 
 // FakeVideo is a seeded video: Private or another Owner channel's video is
@@ -40,7 +43,7 @@ const FakeVideoProvider = "fake"
 
 // NewFakeVideoFeed returns an empty fake.
 func NewFakeVideoFeed() *FakeVideoFeed {
-	return &FakeVideoFeed{channels: map[string]fakeChannel{}, units: uploadsMaxUnits}
+	return &FakeVideoFeed{channels: map[string]fakeChannel{}, handles: map[string]string{}, units: uploadsMaxUnits}
 }
 
 // Name implements VideoFeed.
@@ -51,6 +54,13 @@ func (f *FakeVideoFeed) SetChannel(id, title string, videos ...FakeVideo) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.channels[id] = fakeChannel{title: title, videos: slices.Clone(videos)}
+}
+
+// SetHandle gives a channel a handle (@name; any case, as YouTube's).
+func (f *FakeVideoFeed) SetHandle(handle, channelID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.handles[strings.ToLower(handle)] = channelID
 }
 
 // SetUnits sets what a read costs.
@@ -72,6 +82,13 @@ func (f *FakeVideoFeed) Requests() []UploadsRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.requests)
+}
+
+// HandlesAsked returns the handles asked for so far.
+func (f *FakeVideoFeed) HandlesAsked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
 }
 
 // Uploads implements VideoFeed.
@@ -100,5 +117,26 @@ func (f *FakeVideoFeed) Uploads(_ context.Context, req UploadsRequest) (ChannelU
 	for i := range out.Videos {
 		out.Videos[i].PublishedAt = out.Videos[i].PublishedAt.UTC().Truncate(time.Second)
 	}
+	return out, nil
+}
+
+// ChannelByHandle implements VideoFeed: a handle set costs handleUnits, as
+// any other call (Fail's error included).
+func (f *FakeVideoFeed) ChannelByHandle(_ context.Context, handle string) (ChannelHandle, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !youtubeAtHandleRe.MatchString(handle) {
+		return ChannelHandle{}, ErrChannelNotFound
+	}
+	f.asked = append(f.asked, handle)
+	out := ChannelHandle{Units: handleUnits}
+	if f.err != nil {
+		return out, f.err
+	}
+	id, ok := f.handles[strings.ToLower(handle)]
+	if !ok {
+		return out, ErrChannelNotFound
+	}
+	out.ChannelID = id
 	return out, nil
 }

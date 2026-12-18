@@ -260,4 +260,11 @@ type VideoFeed interface {
 	// ErrVideoQuota, ErrVideoRateLimited, ErrVideoAuth; another error is a
 	// failure of the provider (network, 5xx, an answer it cannot read).
 	Uploads(ctx context.Context, req UploadsRequest) (ChannelUploads, error)
+	// ChannelByHandle returns the channel a handle names (@name, as in
+	// youtube.com/@name; BE-270): a channel's page only names its handle, the
+	// source is its feed by ID. ChannelHandle.Units is what the call cost,
+	// also when it fails. Errors: ErrChannelNotFound (no channel has it, or
+	// it is no handle), ErrVideoQuota, ErrVideoRateLimited, ErrVideoAuth;
+	// another error is a failure of the provider.
+	ChannelByHandle(ctx context.Context, handle string) (ChannelHandle, error)
 }

@@ -273,6 +273,8 @@ func TestService_PlanUploadVerifyCancel_Postgres(t *testing.T) {
 	e.parties.mu.Lock()
 	e.parties.parties[koro] = parties.LegalParty{ID: koro, Kind: parties.KindPlatform, Title: "Koro"}
 	e.parties.parties[sh.payeeParty] = parties.LegalParty{ID: sh.payeeParty, Kind: parties.KindPayee, Title: "Vakıf"}
+	// The party rule of staff reads both legal sides (BE-256).
+	e.parties.parties[sh.buyerParty] = parties.LegalParty{ID: sh.buyerParty, Kind: parties.KindBuyerCompany, OrgID: &sh.company, Title: "Örnek A.Ş."}
 	e.parties.payees[sh.payee] = parties.Payee{ID: sh.payee, LegalPartyID: sh.payeeParty, OrgID: sh.club, Status: parties.PayeeActive}
 	e.parties.platform = &koro
 	e.parties.mu.Unlock()

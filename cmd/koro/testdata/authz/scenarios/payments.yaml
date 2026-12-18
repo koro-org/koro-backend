@@ -161,6 +161,7 @@ scenarios:
       - { persona: company_admin, operation: withdrawRefundRequest, expect: 409, code: payments.invalid_state }
       - { persona: finance_admin_2, operation: adminAcceptRefundRequest, expect: 409, code: payments.invalid_state }
   refund_request_withdraw:
+    config: { orders_seed: true }   # the parties of the request are read from its order (BE-256)
     note: >-
       BE-132: the buyer withdraws a waiting request; finance can then neither take it into review nor reject it (409).
     steps:

@@ -302,6 +302,18 @@ func claimAudit(a authz.Actor, act authz.Action, c ClubClaim, club Club, orgScop
 	return auditEvent(a, act, authz.TypeClubClaim, c.ID, org, "", meta)
 }
 
+// claimDenied is the denied record of a party's refused decision on claim c
+// (audit.CanDecide): the club, marked when sensitive; not scoped to the
+// club's org and without the claimant, as the other records of a claim that
+// was not approved.
+func claimDenied(c ClubClaim, club Club) audit.Event {
+	meta := map[string]any{"club_org_id": c.ClubOrgID.String()}
+	if club.IsSensitive {
+		meta[audit.MetaSensitive] = true
+	}
+	return audit.Event{ResourceType: authz.TypeClubClaim, ResourceID: &c.ID, Metadata: meta}
+}
+
 // CreateClubClaim implements Service. Order: the club (404) → authz (403
 // students.verification_required without a student verification,
 // directory.minor_restricted for a minor; 03 k8) → the club's org (closed
@@ -679,8 +691,9 @@ func (s *service) AdminGetClubClaim(ctx context.Context, a authz.Actor, id uuid.
 // the body (422) → in one transaction: the claim locked (404) → its
 // approver (E-21: the university's rep, else platform_admin) and authz on
 // the real claim (a rep of another university or of a sensitive club 404,
-// platform_admin where a rep approves 403; 03 Y6: a claimant never decides
-// their own claim, 403, club_claims_reviewer_chk backs it) → pending only
+// platform_admin where a rep approves 403, as one who belongs to the club
+// (the party rule, BE-229: recorded as denied); 03 Y6: a claimant never
+// decides their own claim, 403, club_claims_reviewer_chk backs it) → pending only
 // (409) → approval: the club locked, its org not closed (409), the
 // claimant's active verification of the club's university (422 k8), then
 // orgs.OrgAdmin.GrantRole(club_admin) (422
@@ -712,6 +725,7 @@ func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uu
 		return ClaimView{}, err
 	}
 	var ap approval
+	var refused func(context.Context) error // the refusal, to write down outside the transaction it rolls back
 	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		c, err := s.d.Store.LockClaim(ctx, id)
 		if err != nil {
@@ -725,6 +739,9 @@ func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uu
 			return uuid.Nil(), err
 		}
 		if err := authz.Can(ctx, a, authz.DirectoryClubClaimDecide, claimResource(c, ap)); err != nil {
+			refused = func(ctx context.Context) error {
+				return audit.CanDecide(ctx, s.d.Audit, a, authz.DirectoryClubClaimDecide, claimResource(c, ap), claimDenied(c, club))
+			}
 			return uuid.Nil(), err
 		}
 		if c.Status != ClaimPending {
@@ -761,6 +778,9 @@ func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uu
 		}
 		return c.ID, s.d.Outbox.Add(ctx, env)
 	})
+	if refused != nil {
+		return ClaimView{}, refused(ctx)
+	}
 	if err != nil {
 		return ClaimView{}, err
 	}

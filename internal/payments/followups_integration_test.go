@@ -66,6 +66,13 @@ func TestCollection_PostgresRollbackReplayAndConcurrentDecisions(t *testing.T) {
 	if amount, err := e.ledMod.LineReceivable(t.Context(), w.line); err != nil || amount != 0 {
 		t.Fatalf("remaining debt=%d %v", amount, err)
 	}
+	// The party rule's read (BE-229): the claim on a transfer, none on another.
+	if got, found, err := e.store.CollectionOfTransfer(t.Context(), tr.ID); err != nil || !found || got.ID != c.ID || got.OrgID != c.OrgID {
+		t.Fatalf("CollectionOfTransfer=%+v %v %v", got, found, err)
+	}
+	if _, found, err := e.store.CollectionOfTransfer(t.Context(), uuid.NewV7()); err != nil || found {
+		t.Fatalf("CollectionOfTransfer of an unknown transfer=%v %v", found, err)
+	}
 	if n := pgCount(t, d, `SELECT count(*) FROM ledger_transactions WHERE ref_id=$1`, c.ID); n != 1 {
 		t.Fatalf("cash transactions=%d", n)
 	}

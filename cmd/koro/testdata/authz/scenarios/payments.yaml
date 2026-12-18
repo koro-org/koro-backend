@@ -102,6 +102,7 @@ scenarios:
       - { persona: platform_admin_2, operation: adminApproveRefund, path_params: { refund_id: pad_refund }, expect: 403 }
       - { persona: finance_admin, operation: adminApproveRefund, path_params: { refund_id: pad_refund }, expect: 200 }
   refund_reauth:
+    config: { orders_seed: true }
     note: >-
       03 §6.2 (R): the approval of a refund carries the re-authentication proof — without it 403
       identity.reauth_required, with a wrong one 403 identity.reauth_failed; nothing changes until it is right.
@@ -112,6 +113,7 @@ scenarios:
           expect: 403, code: identity.reauth_failed }
       - { persona: finance_admin, operation: adminApproveRefund, expect: 200 }
   refund_reject_by_requester:
+    config: { orders_seed: true }
     note: >-
       A refund request may be rejected by any finance admin — its requester included (no money moves); a rejected
       refund is never approved.

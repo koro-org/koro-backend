@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"uuid"
 )
 
@@ -129,13 +130,13 @@ func ownOrg(a Actor, orgID *uuid.UUID) bool {
 // profile, an event and its registrations and exports, an offering);
 // TestOrgSurfaceParty_StaffActsAsMember checks every one of them against
 // the OpenAPI spec.
-// Staff decisions on an org (the admin surface) follow their own party
-// rule (orgParty).
+// Staff decisions follow their own party rules: on an org orgParty, on
+// money, ownership and rights impartial.
 func asMember(a Actor, r Resource, gs []Grant) []Grant {
 	if !ownOrg(a, r.OrgID) {
 		return gs
 	}
-	return slices.DeleteFunc(slices.Clone(gs), func(g Grant) bool { return staffPaths[g.Role] })
+	return withoutStaff(gs)
 }
 
 // ActsAsStaff reports whether a acts as platform staff on orgID: it holds
@@ -156,19 +157,110 @@ func ActsAsStaff(a Actor, orgID uuid.UUID, roles ...PlatformRole) bool {
 	return slices.ContainsFunc(roles, a.HasPlatformRole)
 }
 
+// AttrPartyOrgIDs is the Attr of a resource decided on by platform staff
+// that names its parties beyond OrgID, comma-separated org IDs: the sellers
+// of a refund, the org a payee's money lands in, the org of an invoice's
+// other side. The services derive every value from the rows (06 H-38).
+const AttrPartyOrgIDs = "party_org_ids"
+
+// DecisionResource is the admin surface naming the record a staff decision
+// is about and its parties (BE-229, Q-77): the second question of an
+// /admin operation whose action has no resource type of its own (a payout
+// to create, a refund to complete, a right to grant, an IBAN to reveal).
+// The first, adminSurface, names nothing and is asked before anything is
+// read (03 §7.2-3).
+func DecisionResource(id uuid.UUID, parties ...uuid.UUID) Resource {
+	return Resource{Type: TypeAdminSurface, ID: id, Attrs: map[string]string{AttrPartyOrgIDs: PartyOrgIDs(parties...)}}
+}
+
+// PartyOrgIDs is the AttrPartyOrgIDs value of orgs.
+func PartyOrgIDs(orgs ...uuid.UUID) string {
+	ids := make([]string, len(orgs))
+	for i, id := range orgs {
+		ids[i] = id.String()
+	}
+	return strings.Join(ids, ",")
+}
+
+// partyAttrs are the Attrs that name the other orgs of a two-sided record:
+// the seller of an order line or a refund request, the sellers of an order,
+// the recipient of an invoice, and AttrPartyOrgIDs. The university that
+// approves an offering or a club claim (university_org_id) is an approver,
+// not a party.
+var partyAttrs = []string{AttrPartyOrgIDs, AttrOrderLineSellerOrgID, AttrOrderSellerOrgIDs, "recipient_org_id"}
+
+// decisionParties returns the orgs r names as the parties of a staff
+// decision: both sides of a two-sided record. Malformed IDs are dropped:
+// they never match a membership.
+func decisionParties(r Resource) []uuid.UUID {
+	var out []uuid.UUID
+	if r.OrgID != nil {
+		out = append(out, *r.OrgID)
+	}
+	for _, k := range partyAttrs {
+		for s := range strings.SplitSeq(r.Attr(k), ",") {
+			if id, err := uuid.Parse(strings.TrimSpace(s)); err == nil && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// PartyOf returns the org that makes a a party to a staff decision on r: one
+// r names on either side that a currently belongs to (any role). The
+// platform org is no party's (ownOrg, BE-214): its members are the staff
+// themselves, and its own offerings, sales and refunds would have no
+// decider left.
+func PartyOf(a Actor, r Resource) (uuid.UUID, bool) {
+	for _, id := range decisionParties(r) {
+		if ownOrg(a, &id) {
+			return id, true
+		}
+	}
+	return uuid.Nil(), false
+}
+
+// impartial is the party rule of the staff decisions on money, ownership
+// and rights (BE-229, Q-77; T-445): a platform staff member who belongs to
+// an org the decided record names (PartyOf) decides nothing about it, as
+// the first or the second eye, and reveals none of its IBANs. The staff
+// paths are dropped from gs; a membership's own grants stay (a buyer's
+// admin who is staff too still cancels the order as the buyer). A resource
+// that names no org (the admin surface before anything is read) is nobody's.
+// TestDecisionParty_EveryStaffDecision holds the list of the actions bound
+// and, with a reason, of those that are not.
+func impartial(a Actor, r Resource, gs []Grant) []Grant {
+	if _, party := PartyOf(a, r); !party {
+		return gs
+	}
+	return withoutStaff(gs)
+}
+
+// withoutStaff drops the platform roles' paths from gs.
+func withoutStaff(gs []Grant) []Grant {
+	return slices.DeleteFunc(slices.Clone(gs), func(g Grant) bool { return staffPaths[g.Role] })
+}
+
 // PartyRefused reports whether err, the refusal of act on r to a, is a
-// party rule's (BE-208, BE-212, BE-214): a belongs to r's org and the same
-// person without that membership would be allowed, so a platform role it
-// holds is what the rule set aside. The services record such a refusal
-// (denied audit, reason org_member); any other refusal reports false.
+// party rule's (BE-208, BE-212, BE-214, BE-229): a belongs to an org r names
+// (either side of a two-sided record) and the same person without that
+// membership would be allowed, so a platform role it holds is what the rule
+// set aside; the four eyes are asked after the rule, so a party they would
+// refuse too counts. The services record such a refusal (denied audit,
+// reason org_member; audit.CanDecide); any other refusal reports false.
 func PartyRefused(ctx context.Context, a Actor, act Action, r Resource, err error) bool {
-	if !errors.Is(err, ErrForbidden) || r.OrgID == nil || !a.MemberOf(*r.OrgID) || !a.HasAnyPlatformRole() {
+	if !errors.Is(err, ErrForbidden) || !a.HasAnyPlatformRole() {
 		return false
 	}
-	org := *r.OrgID
+	orgs := decisionParties(r)
 	outside := a
-	outside.Memberships = slices.DeleteFunc(slices.Clone(a.Memberships), func(m Membership) bool { return m.OrgID == org })
-	return Can(ctx, outside, act, r) == nil
+	outside.Memberships = slices.DeleteFunc(slices.Clone(a.Memberships), func(m Membership) bool { return slices.Contains(orgs, m.OrgID) })
+	if len(outside.Memberships) == len(a.Memberships) {
+		return false
+	}
+	err = Can(ctx, outside, act, r)
+	return err == nil || errors.Is(err, ErrFourEyes)
 }
 
 // AdminSurfaceVisible is the visibility of /admin/** (03 §3.2, §7.2-3): the

@@ -53,6 +53,12 @@ const (
 // lines and to every platform role; anyone else gets 404 (another company's
 // order is never probed). A visible order without the grant is 403.
 //
+// The party rule (BE-229, Q-77; impartial): staff who belong to the buying
+// or the selling org neither cancel the order, mark its line delivered nor
+// resolve its dispute as staff (403 forbidden); their membership's own cell
+// stays (the buyer's admin cancels, the seller's admin marks). Reading an
+// order stays open to staff: it is a transaction between two orgs (BE-214).
+//
 // MFA follows from the role paths (k-mfa: cma, uni, sup, pad, fin; not cmm,
 // cla, career_staff). The status machine, the payment window, k25's party
 // and the seller view of k26 are the service's.
@@ -93,7 +99,7 @@ func ordersPolicy() Policy {
 				case OrdersOrderListAdmin:
 					return []Grant{sup, pad, fin}
 				case OrdersLineResolveDispute:
-					return []Grant{pad, fin}
+					return impartial(a, r, []Grant{pad, fin})
 				}
 			case TypeOrder:
 				return orderGrants(a, act, r, sup, pad, fin)
@@ -164,7 +170,7 @@ func orderGrants(a Actor, act Action, r Resource, sup, pad, fin Grant) []Grant {
 		gs = append(gs, fin)
 	case OrdersOrderCancel:
 		add(admin, Grant{Role: RoleCompanyAdmin})
-		gs = append(gs, pad, fin)
+		gs = impartial(a, r, append(gs, pad, fin))
 	}
 	return gs
 }
@@ -187,7 +193,7 @@ func orderLineGrants(a Actor, act Action, r Resource, pad, fin Grant) []Grant {
 			add(a.HasOrgRole(s, MemberClubAdmin), Grant{Role: RoleClubAdmin})
 			add(a.HasOrgRole(s, MemberUniversityRep), Grant{Role: RoleUniversityRep}) // k-cs: never career_staff
 		}
-		gs = append(gs, pad)
+		gs = impartial(a, r, append(gs, pad))
 	case OrdersLineReadEvidence:
 		// The buyer's admins (they confirm or dispute the delivery), the seller's
 		// markers (they attached it) and the staff of a dispute (BE-093).
@@ -200,7 +206,7 @@ func orderLineGrants(a Actor, act Action, r Resource, pad, fin Grant) []Grant {
 	case OrdersLineConfirm, OrdersLineDispute:
 		add(a.HasOrgRole(buyer, MemberCompanyAdmin, MemberCompanyOwner), Grant{Role: RoleCompanyAdmin})
 	case OrdersLineResolveDispute:
-		gs = append(gs, pad, fin)
+		gs = impartial(a, r, append(gs, pad, fin))
 	}
 	return gs
 }

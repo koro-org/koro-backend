@@ -76,10 +76,11 @@ func newBuyerResource(orgID uuid.UUID) authz.Resource {
 }
 
 // documentResource is the authz view of a document for its verification
-// (the uploader may not verify it).
-func documentResource(d Document) authz.Resource {
+// (the uploader may not verify it, nor may a member of orgs, the orgs of
+// its party: partyOrgs).
+func documentResource(d Document, orgs ...uuid.UUID) authz.Resource {
 	return authz.Resource{Type: authz.TypeLegalPartyDocument, ID: d.ID, Attrs: map[string]string{
-		authz.AttrUploadedBy: d.UploadedBy.String(),
+		authz.AttrUploadedBy: d.UploadedBy.String(), authz.AttrPartyOrgIDs: authz.PartyOrgIDs(orgs...),
 	}}
 }
 

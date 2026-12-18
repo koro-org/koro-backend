@@ -200,3 +200,10 @@ func orgKind(name string) authz.OrgKind {
 	}
 	panic("authztest: unknown org fixture " + name)
 }
+
+// Join returns a with a membership of the org fixture org added: a staff
+// persona who is a party to that org's records (BE-229).
+func Join(a authz.Actor, org string, role authz.MemberRole) authz.Actor {
+	a.Memberships = append(slices.Clone(a.Memberships), authz.Membership{OrgID: ID(org), OrgKind: orgKind(org), Role: role})
+	return a
+}

@@ -216,7 +216,9 @@ func (s *service) AdminQueryPayees(ctx context.Context, a authz.Actor, q PayeeQu
 // AdminCreatePayee implements Service: authz (403 before reading) → body →
 // the seller org (a club or a university: 422; closed: 409) → the legal
 // party (kind payee: 422; a natural person: 422 parties.natural_person_payee,
-// 06 H-54; inactive: 409) → in one transaction: the payee (draft), audit.
+// 06 H-54; inactive: 409) → the party rule (403, BE-229: a member of the
+// seller org or of the org that is the legal party) → in one transaction:
+// the payee (draft), audit.
 func (s *service) AdminCreatePayee(ctx context.Context, a authz.Actor, in PayeeInput) (PayeeView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesPayeeManage, adminSurface); err != nil {
 		return PayeeView{}, err
@@ -256,6 +258,9 @@ func (s *service) AdminCreatePayee(ctx context.Context, a authz.Actor, in PayeeI
 		return PayeeView{}, err
 	}
 	if err := s.checkPayeeParty(party); err != nil {
+		return PayeeView{}, err
+	}
+	if err := s.decidesPayee(ctx, a, authz.PartiesPayeeManage, p, party, "create"); err != nil {
 		return PayeeView{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -305,13 +310,17 @@ func checkPayeeFields(p Payee) error {
 	return nil
 }
 
-// AdminUpdatePayee implements Service: authz (403 before reading) → in one
-// transaction: the payee, locked (404) → closed (409) → If-Match (428/412)
+// AdminUpdatePayee implements Service: authz (403 before reading) → the
+// payee (404) and the party rule (403, BE-229) → in one transaction: the
+// payee, locked → closed (409) → If-Match (428/412)
 // → the patch → audit. Making an active payee the default moves the
 // default in the same transaction; suspending ends its default effect
 // (payees_default_uq counts active rows only); closing ends its validity.
 func (s *service) AdminUpdatePayee(ctx context.Context, a authz.Actor, payeeID uuid.UUID, ifMatch string, pt PayeePatch) (PayeeView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesPayeeManage, adminSurface); err != nil {
+		return PayeeView{}, err
+	}
+	if err := s.decidesPayeeByID(ctx, a, authz.PartiesPayeeManage, payeeID, "update"); err != nil {
 		return PayeeView{}, err
 	}
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
@@ -402,7 +411,8 @@ func (s *service) applyPayeePatch(cur Payee, pt PayeePatch) (Payee, []string, er
 }
 
 // AdminVerifyPayee implements Service: draft, pending_verification or
-// suspended → active (verified by and at). The legal party must be
+// suspended → active (verified by and at), by someone who belongs to no org
+// of the payee (403 before the state, BE-229). The legal party must be
 // verified (422 parties.verification_incomplete) and a legal entity (06
 // H-54); a default payee takes the default over in the same transaction.
 // Anything else is 409 parties.invalid_state. If-Match is required like
@@ -410,6 +420,9 @@ func (s *service) applyPayeePatch(cur Payee, pt PayeePatch) (Payee, []string, er
 // activates the payee they looked at.
 func (s *service) AdminVerifyPayee(ctx context.Context, a authz.Actor, payeeID uuid.UUID, ifMatch string) (PayeeView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesPayeeVerify, adminSurface); err != nil {
+		return PayeeView{}, err
+	}
+	if err := s.decidesPayeeByID(ctx, a, authz.PartiesPayeeVerify, payeeID, "verify"); err != nil {
 		return PayeeView{}, err
 	}
 	hash, err := idempotency.Hash(struct {

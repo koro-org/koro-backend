@@ -142,7 +142,7 @@ func (s *service) ReplaceLineEvidence(ctx context.Context, a authz.Actor, lineID
 	if err != nil {
 		return LineView{}, err
 	}
-	if err := authz.Can(ctx, a, authz.OrdersLineMarkFulfilled, lineResource(l)); err != nil {
+	if err := s.canDecideLine(ctx, a, authz.OrdersLineMarkFulfilled, l, "replace_evidence"); err != nil {
 		return LineView{}, err
 	}
 	if l.FulfillmentEvidenceFileID == nil {

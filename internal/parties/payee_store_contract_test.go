@@ -1,6 +1,7 @@
 package parties_test
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"testing"
@@ -200,6 +201,24 @@ func payeeStoreContract(t *testing.T, newStore func(t *testing.T) (parties.Store
 		rest, err := s.ListPayees(ctx, parties.PayeeFilter{}, &first[1].ID, 2)
 		if err != nil || !slices.Equal(ids(rest), []uuid.UUID{a.ID}) {
 			t.Fatalf("second page = %v, %v", ids(rest), err)
+		}
+		// BE-229: the orgs paid through a legal party, each once, by ID; a
+		// closed payee's org is out (the relation of OrgParties).
+		both := []uuid.UUID{org, other}
+		slices.SortFunc(both, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		if got, err := s.PayeeOrgs(ctx, party.ID); err != nil || !slices.Equal(got, both) {
+			t.Fatalf("PayeeOrgs = %v, %v; want %v", got, err, both)
+		}
+		closed := a
+		closed.Status = parties.PayeeClosed
+		if _, err := s.UpdatePayee(ctx, closed); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.PayeeOrgs(ctx, party.ID); err != nil || !slices.Equal(got, []uuid.UUID{other}) {
+			t.Fatalf("PayeeOrgs without the closed payee = %v, %v", got, err)
+		}
+		if got, err := s.PayeeOrgs(ctx, uuid.NewV7()); err != nil || len(got) != 0 {
+			t.Fatalf("PayeeOrgs of nobody = %v, %v", got, err)
 		}
 	})
 

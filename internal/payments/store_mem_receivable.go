@@ -100,6 +100,16 @@ func (m *MemStore) PendingCollections(_ context.Context, lineID, self uuid.UUID)
 	}
 	return total, nil
 }
+func (m *MemStore) CollectionOfTransfer(_ context.Context, transferID uuid.UUID) (ReceivableCollection, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.collections {
+		if c.IncomingTransferID == transferID && c.Status != CollectionRejected {
+			return c, true, nil
+		}
+	}
+	return ReceivableCollection{}, false, nil
+}
 func (m *MemStore) CollectionsOfUser(_ context.Context, id uuid.UUID) ([]ReceivableCollection, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

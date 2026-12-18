@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/files"
@@ -79,7 +80,7 @@ func registerPayouts(api huma.API, h handler) {
 		OperationID: "adminRevealPayoutIban", Method: http.MethodGet, Path: "/admin/payouts/{payout_id}/iban",
 		Summary: "Reveal the full IBAN of a payout",
 		Description: "The IBAN frozen on the payout at creation (iban_masked's full form), for the EFT at the bank. " +
-			parties.RevealNote,
+			parties.RevealNote + " " + payoutParty,
 	}, op.Meta{Action: string(authz.LedgerIbanReveal), Surface: op.SurfaceAdmin, RateLimit: op.RateBreakGlass, AccessReasonRequired: true}, h.adminRevealIBAN)
 
 	op.Register(api, "ledger", huma.Operation{
@@ -97,7 +98,8 @@ func registerPayouts(api huma.API, h handler) {
 		Description: "Takes the payee's payable lines (all, or the order_line_ids given: each must be payable, 409 " +
 			"ledger.line_not_payable; none: 422 ledger.nothing_payable) into a payout waiting for approval. The IBAN and " +
 			"holder of the payee's approved bank account are frozen on it (none: 409 parties.no_approved_account). " +
-			"Another finance admin approves it.",
+			"Another finance admin approves it. " +
+			payoutParty,
 	}, op.Meta{Action: string(authz.LedgerPayoutCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired}, h.create)
 
 	op.Register(api, "ledger", huma.Operation{
@@ -105,7 +107,8 @@ func registerPayouts(api huma.API, h handler) {
 		Summary: "Approve a payout (second eye)",
 		Description: "Requires re-authentication. The finance admin who created the payout cannot approve it (403 " +
 			"authz.four_eyes_violation). Only a payout waiting for approval (409 ledger.invalid_state); the frozen bank " +
-			"account must still be the payee's approved account (409 ledger.bank_account_changed).",
+			"account must still be the payee's approved account (409 ledger.bank_account_changed). " +
+			payoutParty,
 	}, op.Meta{Action: string(authz.LedgerPayoutApprove), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.approve)
 
@@ -114,7 +117,8 @@ func registerPayouts(api huma.API, h handler) {
 		Summary: "Record the transfer of an approved payout",
 		Description: "After the EFT at the bank: the bank reference and the receipt (a payout_receipt upload) are " +
 			"required. In one transaction the ledger records the payout (payout_paid), the order lines are marked paid " +
-			"out and payout.paid is written. Only an approved payout (409 ledger.invalid_state).",
+			"out and payout.paid is written. Only an approved payout (409 ledger.invalid_state). " +
+			payoutParty,
 	}, op.Meta{Action: string(authz.LedgerPayoutMarkPaid), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.markPaid)
 
 	op.Register(api, "ledger", huma.Operation{
@@ -124,21 +128,24 @@ func registerPayouts(api huma.API, h handler) {
 			"receipt_file_state = rejected; 409 files.not_rejected otherwise) and only for a paid payout (409 " +
 			"ledger.invalid_state). receipt_file_id is a new payout_receipt upload (422 otherwise; 409 files.rejected, " +
 			"files.not_clean or files.already_attached). The payout, its ledger entries and its bank reference do not " +
-			"change; the rejected file stays on record (audit). The same people as adminMarkPayoutPaid.",
+			"change; the rejected file stays on record (audit). The same people as adminMarkPayoutPaid. " +
+			payoutParty,
 	}, op.Meta{Action: string(authz.LedgerPayoutMarkPaid), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.replaceReceipt)
 
 	op.Register(api, "ledger", huma.Operation{
 		OperationID: "adminMarkPayoutFailed", Method: http.MethodPost, Path: "/admin/payouts/{payout_id}/mark-failed",
-		Summary:     "Record that the transfer of an approved payout failed",
-		Description: "Only an approved payout (409 ledger.invalid_state); its lines are payable again.",
+		Summary: "Record that the transfer of an approved payout failed",
+		Description: "Only an approved payout (409 ledger.invalid_state); its lines are payable again. " +
+			payoutParty,
 	}, op.Meta{Action: string(authz.LedgerPayoutMarkFailed), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.markFailed)
 
 	op.Register(api, "ledger", huma.Operation{
 		OperationID: "adminCancelPayout", Method: http.MethodPost, Path: "/admin/payouts/{payout_id}/cancel",
-		Summary:     "Cancel a payout before it is paid",
-		Description: "Only a payout waiting for approval or approved (409 ledger.invalid_state); its lines are payable again.",
+		Summary: "Cancel a payout before it is paid",
+		Description: "Only a payout waiting for approval or approved (409 ledger.invalid_state); its lines are payable again. " +
+			payoutParty,
 	}, op.Meta{Action: string(authz.LedgerPayoutCancel), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.cancel)
 }
 
@@ -690,3 +697,7 @@ func (h handler) cancel(ctx context.Context, in *cancelInput) (*payoutAdminOutpu
 	}
 	return adminOut(v), nil
 }
+
+// payoutParty is the party rule of the payouts (BE-229) in an operation's
+// description.
+var payoutParty = audit.PartyNote("the payee's organization, or to the organization the money is paid to,")

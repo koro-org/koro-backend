@@ -103,7 +103,8 @@ func registerRefundRequests(api huma.API, h handler) {
 		OperationID: "adminReviewRefundRequest", Method: http.MethodPost, Path: "/admin/refund-requests/{refund_request_id}/review",
 		Summary: "Take a refund request into review",
 		Description: "Only an open request (409 payments.invalid_state); never by its requester (403 " +
-			"authz.four_eyes_violation). The buyer is told.",
+			"authz.four_eyes_violation). The buyer is told. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundRequestReview), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.reviewRefundRequest)
 
@@ -115,14 +116,16 @@ func registerRefundRequests(api huma.API, h handler) {
 			"orders.refund_exceeds_paid; a line in an open payout 409 payments.line_in_payout): it draws from payment_id " +
 			"or, when empty, the order's oldest captured bank transfer that still holds the amount (422 when none does); " +
 			"its IBAN is target_iban or the buyer's, its reason refund_reason or the buyer's. Another finance admin " +
-			"approves the refund (four eyes). The buyer and the seller are told.",
+			"approves the refund (four eyes). The buyer and the seller are told. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundRequestAccept), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired},
 		h.acceptRefundRequest)
 
 	op.Register(api, tag, huma.Operation{
 		OperationID: "adminRejectRefundRequest", Method: http.MethodPost, Path: "/admin/refund-requests/{refund_request_id}/reject",
-		Summary:     "Reject a refund request",
-		Description: "A waiting request (409 payments.invalid_state), never by its requester (403); the reason is shown to the buyer and audited.",
+		Summary: "Reject a refund request",
+		Description: "A waiting request (409 payments.invalid_state), never by its requester (403); the reason is shown to the buyer and audited. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundRequestReject), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.rejectRefundRequest)
 }

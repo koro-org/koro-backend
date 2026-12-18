@@ -141,8 +141,9 @@ func heldFile(id *uuid.UUID) (uuid.UUID, error) {
 }
 
 // AdminReplaceTransferReceipt implements EvidenceService: authz (fin; 403
-// before reading) → the new receipt (a transfer_receipt upload; 422) → in
-// one transaction: the transfer locked (404), with a receipt (409
+// before reading) → the new receipt (a transfer_receipt upload; 422) → the
+// transfer (404) and the party rule on the order it paid (403, BE-229) → in
+// one transaction: the transfer locked, with a receipt (409
 // payments.invalid_state) → the replacement (409 files.not_rejected …) →
 // audit. The collections of the transfer take the new receipt with it
 // (receivable_collections_source_fkey, ON UPDATE CASCADE).
@@ -157,8 +158,15 @@ func (s *service) AdminReplaceTransferReceipt(ctx context.Context, a authz.Actor
 	if err := s.checkFile(ctx, rp.loc, fileID, rp.purpose); err != nil {
 		return IncomingTransfer{}, err
 	}
+	t, err := s.d.Store.GetTransfer(ctx, transferID, false)
+	if err != nil {
+		return IncomingTransfer{}, err
+	}
+	if err := s.decidesTransfer(ctx, a, authz.PaymentsTransferCreate, t, "replace_receipt"); err != nil {
+		return IncomingTransfer{}, err
+	}
 	var cur IncomingTransfer
-	err := s.replace(ctx, a, rp, transferID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err = s.replace(ctx, a, rp, transferID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetTransfer(ctx, transferID, true); err != nil {
 			return uuid.Nil(), err
@@ -197,7 +205,7 @@ func (s *service) AdminReplaceReturnReceipt(ctx context.Context, a authz.Actor, 
 	if err := authz.Can(ctx, a, authz.PaymentsTransferMarkReturned, transferResource(t, false)); err != nil {
 		return IncomingTransfer{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
+	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
 		map[string]any{"step": "replace_receipt"}))
 	if err != nil {
 		return IncomingTransfer{}, err
@@ -223,8 +231,9 @@ func (s *service) AdminReplaceReturnReceipt(ctx context.Context, a authz.Actor, 
 }
 
 // AdminReplacePaymentEvidence implements EvidenceService: authz (fin; 403
-// before reading) → the new evidence (a transfer_receipt upload; 422) → in
-// one transaction: the payment locked (404), with evidence (a direct
+// before reading) → the new evidence (a transfer_receipt upload; 422) → the
+// payment (404) and the party rule on its order (403, BE-229) → in one
+// transaction: the payment locked, with evidence (a direct
 // payment; 409 payments.invalid_state otherwise) → the replacement → audit.
 func (s *service) AdminReplacePaymentEvidence(ctx context.Context, a authz.Actor, paymentID, fileID uuid.UUID) (Payment, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsTransferMatch, adminSurface); err != nil {
@@ -237,8 +246,16 @@ func (s *service) AdminReplacePaymentEvidence(ctx context.Context, a authz.Actor
 	if err := s.checkFile(ctx, rp.loc, fileID, rp.purpose); err != nil {
 		return Payment{}, err
 	}
+	p, err := s.d.Store.GetPayment(ctx, paymentID, false)
+	if err != nil {
+		return Payment{}, err
+	}
+	if err := s.decidesOrder(ctx, a, authz.PaymentsTransferMatch, p.OrderID, nil, denied(authz.PaymentsTransferMatch,
+		authz.TypePayment, &p.ID, nil, operation("replace_evidence"))); err != nil {
+		return Payment{}, err
+	}
 	var cur Payment
-	err := s.replace(ctx, a, rp, paymentID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err = s.replace(ctx, a, rp, paymentID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetPayment(ctx, paymentID, true); err != nil {
 			return uuid.Nil(), err
@@ -259,8 +276,9 @@ func (s *service) AdminReplacePaymentEvidence(ctx context.Context, a authz.Actor
 }
 
 // AdminReplaceRefundReceipt implements EvidenceService: authz (fin; 403
-// before reading) → the new receipt (a refund_receipt upload; 422) → in
-// one transaction: the refund locked (404), completed with a receipt (409
+// before reading) → the new receipt (a refund_receipt upload; 422) → the
+// refund (404) and the party rule (403, BE-229) → in one transaction: the
+// refund locked, completed with a receipt (409
 // payments.invalid_state) → the replacement → audit. The refund, its bank
 // reference, the ledger and the order do not change.
 func (s *service) AdminReplaceRefundReceipt(ctx context.Context, a authz.Actor, refundID, fileID uuid.UUID) (Refund, error) {
@@ -272,6 +290,9 @@ func (s *service) AdminReplaceRefundReceipt(ctx context.Context, a authz.Actor, 
 		return Refund{}, err
 	}
 	if err := s.checkFile(ctx, rp.loc, fileID, rp.purpose); err != nil {
+		return Refund{}, err
+	}
+	if _, err := s.decidesRefund(ctx, a, authz.PaymentsRefundComplete, refundID, "replace_receipt"); err != nil {
 		return Refund{}, err
 	}
 	var cur Refund

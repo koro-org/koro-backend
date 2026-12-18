@@ -13,6 +13,10 @@
 # admins' only. company_admin, university_rep, platform_admin and finance_admin sessions are MFA
 # verified (03 §7.3); the policy test and scenarios cover the MFA-less session. Fixtures:
 # fixtures/parties.yaml.
+# BE-229 (Q-77): platform staff who belong to an org the party or the payee names get 403 on the admin writes,
+# both eyes of a bank account, its IBAN and its evidence (before the proof; denied audit org_member). No
+# persona is both staff and a member: the cells do not change; the policy and service tests pin the rule
+# (TestDecisionParty_*, *_Party*).
 version: 1
 groups:
   # signed-in users without a membership in company_a (its org surface is 404).

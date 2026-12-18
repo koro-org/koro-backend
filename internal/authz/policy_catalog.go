@@ -77,6 +77,14 @@ const (
 // else gets 404 (another org's draft is never probed). A visible offering
 // without the grant is 403.
 //
+// The party rule (BE-229, Q-77; impartial): a platform admin who belongs to
+// the seller org does not decide its offering (catalog.offering.decide), and
+// staff who belong to the org a commerce policy is for (the scope's seller
+// org, or the seller of its offering) neither create nor close it; the
+// service asks the policy a second time on the admin surface naming that
+// org (DecisionResource). The university that also approves an offering is
+// an approver, not a party. The platform org's own offerings are nobody's.
+//
 // k-cs: the uni cells of create, update, submit, cancel, review_queue and
 // university_decide are university_rep only, never career_staff. k-po
 // (H-39, T-190): platform_admin creates, edits and submits for the platform
@@ -143,7 +151,7 @@ func catalogPolicy() Policy {
 				case CatalogOfferingReviewQueue:
 					return []Grant{pad}
 				case CatalogPolicyList, CatalogPolicyManage:
-					return []Grant{pad, fin}
+					return impartial(a, r, []Grant{pad, fin})
 				}
 			case TypeOrg:
 				return asMember(a, r, catalogOrgGrants(a, act, r, pad, fin)) // BE-214
@@ -223,7 +231,7 @@ func offeringGrants(a Actor, act Action, r Resource, signedIn []Grant, pad Grant
 		add(uniRep, Grant{Role: RoleUniversityRep})
 		gs = asMember(a, r, append(gs, pad)) // BE-214: the seller's own offering
 	case CatalogOfferingDecide:
-		gs = append(gs, pad) // k24: the core refuses the creator (Attrs created_by)
+		gs = impartial(a, r, append(gs, pad)) // k24: the core refuses the creator (Attrs created_by)
 	case CatalogOfferingUniversityDecide:
 		add(universityReviewer(a, r), Grant{Role: RoleUniversityRep})
 	}

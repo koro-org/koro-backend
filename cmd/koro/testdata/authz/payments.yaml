@@ -16,6 +16,10 @@
 # BE-154b adds the replacement of a rejected receipt or evidence with the cell of its first upload: a transfer's
 # receipt (create, fin), a return's receipt (mark_returned, fin·R), a direct payment's evidence (match, fin), a
 # completed refund's receipt (complete, fin) and a waiting request's evidence (create on the request: the buyer's cma).
+# BE-229 (Q-77): platform staff who belong to the buying or the selling org get 403 on refund requests,
+# refunds (both eyes), matches and collections, and on their IBANs and receipts (before the proof; denied
+# audit org_member). No persona is both staff and a member: the cells do not change; the policy and service
+# tests pin the rule (TestDecisionParty_*, *_Party*).
 version: 1
 groups:
   # signed-in users without a platform role.
@@ -559,6 +563,7 @@ operations:
     method: GET
     path: /api/v1/admin/refunds/{refund_id}/iban
     action: payments.iban.reveal
+    config: { orders_seed: true }   # the parties of the refund are read from its order (BE-229)
     path_params: { refund_id: ref_approved }
     headers: { X-Koro-Access-Reason: "Matris: iade EFT'si için IBAN gerekli" }
     note: BE-129 the refund's target IBAN for the EFT; reason required, audited
@@ -615,6 +620,7 @@ operations:
     method: POST
     path: /api/v1/admin/refunds/{refund_id}/approve
     action: payments.refund.approve
+    config: { orders_seed: true }   # the parties of the refund are read from its order (BE-229)
     path_params: { refund_id: ref_requested }
     body: bodies/payments/reauth.json
     expect:
@@ -655,6 +661,7 @@ operations:
     method: POST
     path: /api/v1/admin/refunds/{refund_id}/reject
     action: payments.refund.reject
+    config: { orders_seed: true }   # the parties of the refund are read from its order (BE-229)
     path_params: { refund_id: ref_requested }
     body: bodies/payments/reject_refund.json
     expect:
@@ -1217,6 +1224,7 @@ operations:
     method: POST
     path: /api/v1/admin/refunds/{refund_id}/replace-receipt
     action: payments.refund.complete
+    config: { orders_seed: true }   # the parties of the refund are read from its order (BE-229)
     path_params: { refund_id: ref_completed }
     body: bodies/payments/replace_refund_receipt.json
     note: a completed refund's rejected EFT receipt; the refund, the ledger and the order stay

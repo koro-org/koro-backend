@@ -594,8 +594,9 @@ func (s *service) RefundRequestEvidence(ctx context.Context, a authz.Actor, id u
 // ---- finance
 
 // decided reads the request of a decision after the "403 before reading"
-// gate: the request (404) → the eyes on it (403 authz.four_eyes_violation
-// for its requester).
+// gate: the request (404) → the party rule on both of its orgs (403
+// forbidden, BE-229) → the eyes (403 authz.four_eyes_violation for its
+// requester, once they left the buying company).
 func (s *service) decided(ctx context.Context, a authz.Actor, act authz.Action, id uuid.UUID) (RefundRequest, error) {
 	if err := authz.Can(ctx, a, act, adminSurface); err != nil {
 		return RefundRequest{}, err
@@ -604,7 +605,7 @@ func (s *service) decided(ctx context.Context, a authz.Actor, act authz.Action, 
 	if err != nil {
 		return RefundRequest{}, err
 	}
-	return r, authz.Can(ctx, a, act, requestResource(r))
+	return r, s.canDecide(ctx, a, act, requestResource(r), denied(act, authz.TypeRefundRequest, &r.ID, &r.OrgID, nil))
 }
 
 // AdminGetRefundRequest implements Service (payments.refund_request.list_admin):

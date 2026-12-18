@@ -83,8 +83,20 @@ func staffWith(ms ...authz.Membership) authz.Actor {
 }
 
 // orgSurfaceActions are the actions of the OpenAPI operations on the org
-// surface (x-koro-surface: org; 03 §3.6, §7.6), read from the generated spec.
+// surface (x-koro-surface: org; 03 §3.6, §7.6).
 func orgSurfaceActions(t *testing.T) []authz.Action {
+	t.Helper()
+	out := specActions(t, func(_, surface, _ string) bool { return surface == "org" })
+	if !slices.Contains(out, authz.OrgsOwnershipTransfer) || !slices.Contains(out, authz.EventsEventCreate) || len(out) < 50 {
+		t.Fatalf("org surface of the spec = %d actions", len(out))
+	}
+	return out
+}
+
+// specActions are the actions of the OpenAPI operations keep keeps (by its
+// method, its x-koro-surface and its operationId), read from the generated
+// spec, sorted.
+func specActions(t *testing.T, keep func(method, surface, id string) bool) []authz.Action {
 	t.Helper()
 	b, err := os.ReadFile("../../openapi/openapi.yaml")
 	if err != nil {
@@ -98,17 +110,18 @@ func orgSurfaceActions(t *testing.T) []authz.Action {
 	}
 	seen := map[authz.Action]bool{}
 	for _, item := range spec.Paths {
-		for _, v := range item {
+		for method, v := range item {
 			op, ok := v.(map[string]any)
-			if !ok || op["x-koro-surface"] != "org" {
+			if !ok {
 				continue
 			}
 			act, _ := op["x-koro-action"].(string)
-			seen[authz.Action(act)] = true
+			surface, _ := op["x-koro-surface"].(string)
+			id, _ := op["operationId"].(string)
+			if act != "" && keep(method, surface, id) {
+				seen[authz.Action(act)] = true
+			}
 		}
-	}
-	if !seen[authz.OrgsOwnershipTransfer] || !seen[authz.EventsEventCreate] || len(seen) < 50 {
-		t.Fatalf("org surface of the spec = %d actions", len(seen))
 	}
 	return slices.Sorted(maps.Keys(seen))
 }
@@ -118,6 +131,7 @@ func orgSurfaceActions(t *testing.T) []authz.Action {
 // a sensitive club, a legal party's scopes, a published offering, a
 // break-glass reason.
 func partyResources(org uuid.UUID, kind authz.OrgKind) []authz.Resource {
+	eye := authztest.ID("party_first_eye").String() // an earlier eye who is nobody in the tests
 	base := map[string]string{
 		"org_kind": string(kind), "org_status": "active", "role": string(authz.MemberMember), authz.AttrStatus: "active",
 		authz.AttrSensitive: "false", "university_id": authztest.ID("party_university").String(),
@@ -127,15 +141,16 @@ func partyResources(org uuid.UUID, kind authz.OrgKind) []authz.Resource {
 		"company_org_id": org.String(), "kind": "buyer_company", "seller_kind": string(kind),
 		authz.AttrOrderSellerOrgIDs: org.String(), authz.AttrOrderLineSellerOrgID: org.String(),
 		"recipient_org_id": org.String(), "issuing_mode": "", "purpose": "org_logo", "type": "access",
-		authz.AttrAccessReason: "Destek talebinin incelenmesi", authz.AttrSubmittedBy: "", authz.AttrVerifiedBy: "",
-		authz.AttrCreatedBy: "", authz.AttrRequestedBy: "", authz.AttrUploadedBy: "", authz.AttrFirstApprover: "",
-		authz.AttrOfferingPublished: "false",
+		authz.AttrAccessReason: "Destek talebinin incelenmesi", authz.AttrSubmittedBy: eye, authz.AttrVerifiedBy: eye,
+		authz.AttrCreatedBy: eye, authz.AttrRequestedBy: eye, authz.AttrUploadedBy: eye, authz.AttrFirstApprover: eye,
+		authz.AttrOfferingPublished: "false", authz.AttrClaimApprover: authz.ClaimApproverPlatformAdmin,
+		authz.AttrAccountingReview: "true",
 	}
 	profiles := []map[string]string{
 		{},
 		{authz.AttrStatus: "draft", authz.AttrSensitive: "true", "scope": authz.PartyScopePayee},
 		{authz.AttrStatus: "published", "scope": authz.PartyScopeOrg, authz.AttrOfferingPublished: "true"},
-		{authz.AttrStatus: "pending_review", "scope": authz.PartyScopeList},
+		{authz.AttrStatus: "pending_review", "scope": authz.PartyScopeList, authz.AttrAccountingReview: "false"},
 	}
 	types := authz.ResourceTypes()
 	var out []authz.Resource

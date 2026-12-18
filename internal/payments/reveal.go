@@ -74,7 +74,8 @@ func (s *service) RevealCollectionAccountIBAN(ctx context.Context, a authz.Actor
 }
 
 // RevealTransferIBAN implements Service (BE-129): authz (403) → the field
-// (422) → the transfer (404) → the IBAN it holds (404: none recorded, no
+// (422) → the transfer (404) → the party rule on the order it paid or the
+// debt it was claimed for (403, BE-229) → the IBAN it holds (404: none recorded, no
 // return requested) → the reveal (422, audited).
 func (s *service) RevealTransferIBAN(ctx context.Context, a authz.Actor, id uuid.UUID, which TransferIBAN, reason string) (string, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsIbanReveal, adminSurface); err != nil {
@@ -87,6 +88,9 @@ func (s *service) RevealTransferIBAN(ctx context.Context, a authz.Actor, id uuid
 	if err != nil {
 		return "", err
 	}
+	if err := s.decidesTransfer(ctx, a, authz.PaymentsIbanReveal, t, ""); err != nil {
+		return "", err
+	}
 	if which == TransferIBANSender {
 		return s.reveal(ctx, a, authz.TypeIncomingTransfer, t.ID, "sender_iban", t.SenderIBAN, reason)
 	}
@@ -94,13 +98,14 @@ func (s *service) RevealTransferIBAN(ctx context.Context, a authz.Actor, id uuid
 }
 
 // RevealRefundIBAN implements Service (BE-129): authz (403) → the refund
-// (404) → its target IBAN (404 without one) → the reveal (422, audited).
+// (404) → the party rule (403 for a member of the buying or the selling
+// org, BE-229) → its target IBAN (404 without one) → the reveal (422, audited).
 // The finance admin types the refund EFT with it.
 func (s *service) RevealRefundIBAN(ctx context.Context, a authz.Actor, id uuid.UUID, reason string) (string, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsIbanReveal, adminSurface); err != nil {
 		return "", err
 	}
-	r, err := s.d.Store.GetRefund(ctx, id, false)
+	r, err := s.decidesRefund(ctx, a, authz.PaymentsIbanReveal, id, "")
 	if err != nil {
 		return "", err
 	}
@@ -108,7 +113,8 @@ func (s *service) RevealRefundIBAN(ctx context.Context, a authz.Actor, id uuid.U
 }
 
 // TransferReceipt implements Service (BE-129): authz
-// (payments.transfer.read, 403) → the transfer (404) → its bank receipt
+// (payments.transfer.read, 403) → the transfer (404) → the party rule as for
+// its IBAN, which the receipt shows (403, BE-229) → its bank receipt
 // (404 without one) → a URL of the clean file valid for 5 minutes (409
 // files.not_clean) → the audit record of the download (IDs only) before
 // the URL leaves.
@@ -118,6 +124,9 @@ func (s *service) TransferReceipt(ctx context.Context, a authz.Actor, id uuid.UU
 	}
 	t, err := s.d.Store.GetTransfer(ctx, id, false)
 	if err != nil {
+		return files.Download{}, err
+	}
+	if err := s.decidesTransfer(ctx, a, authz.PaymentsTransferRead, t, "download_receipt"); err != nil {
 		return files.Download{}, err
 	}
 	if t.ReceiptFileID == nil {

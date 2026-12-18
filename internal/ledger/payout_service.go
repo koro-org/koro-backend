@@ -118,11 +118,58 @@ func orgPayouts(orgID uuid.UUID) authz.Resource {
 }
 
 // payoutResource is the authz view of one payout (03 §3.5: Attrs status and
-// created_by, the four eyes of the approval).
-func payoutResource(p Payout) authz.Resource {
+// created_by, the four eyes of the approval; stakes: the orgs with a stake
+// in it, payeeOrgs).
+func payoutResource(p Payout, stakes ...uuid.UUID) authz.Resource {
 	org := p.OrgID
 	return authz.Resource{Type: authz.TypePayout, ID: p.ID, OrgID: &org,
-		Attrs: map[string]string{authz.AttrStatus: string(p.Status), authz.AttrCreatedBy: p.CreatedBy.String()}}
+		Attrs: map[string]string{authz.AttrStatus: string(p.Status), authz.AttrCreatedBy: p.CreatedBy.String(),
+			authz.AttrPartyOrgIDs: authz.PartyOrgIDs(stakes...)}}
+}
+
+// payeeOrgs returns the orgs with a stake in a payout to payee py: the
+// seller org and the org its money lands in (parties.StakeholderOrgs).
+func (s *service) payeeOrgs(ctx context.Context, py parties.Payee) ([]uuid.UUID, error) {
+	lp, err := s.d.Parties.Get(ctx, py.LegalPartyID)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: legal party of payee %s: %w", py.ID, err)
+	}
+	return parties.StakeholderOrgs(py, lp), nil
+}
+
+// payoutDenied is the denied record of act on payout p, refused for its
+// proof (reauth) or by the party rule; op names the operation of an action
+// that has more than one ("" otherwise).
+func payoutDenied(act authz.Action, p Payout, op string) audit.Event {
+	e := audit.Event{Action: string(act), OrgID: &p.OrgID, ResourceType: authz.TypePayout, ResourceID: &p.ID}
+	if op != "" {
+		e.Metadata = map[string]any{"operation": op}
+	}
+	return e
+}
+
+// decided reads the payout a staff member acts on (404) and asks the party
+// rule of act (BE-229, Q-77): who belongs to an org with a stake in it
+// neither approves it, records its transfer, releases it nor sees its IBAN
+// (403 forbidden, recorded as denied).
+func (s *service) decided(ctx context.Context, a authz.Actor, act authz.Action, id uuid.UUID, op string) (Payout, error) {
+	p, err := s.d.Payouts.GetPayout(ctx, id, false)
+	if err != nil {
+		return Payout{}, err
+	}
+	py, err := s.d.Payees.Get(ctx, p.PayeeID)
+	if err != nil {
+		return Payout{}, fmt.Errorf("ledger: payee of payout %s: %w", p.ID, err)
+	}
+	orgs, err := s.payeeOrgs(ctx, py)
+	if err != nil {
+		return Payout{}, err
+	}
+	r := payoutResource(p, orgs...)
+	if act != authz.LedgerPayoutApprove { // the other actions live on the admin surface
+		r = authz.DecisionResource(p.ID, append(orgs, p.OrgID)...)
+	}
+	return p, audit.CanDecide(ctx, s.d.Audit, a, act, r, payoutDenied(act, p, op))
 }
 
 // payoutEvent is the audit record of a payout write: IDs, states and
@@ -455,14 +502,14 @@ func (s *service) lineOrder(ctx context.Context, orderNo map[uuid.UUID]string, l
 }
 
 // AdminRevealPayoutIBAN implements PayoutService (BE-129): authz (403
-// before reading) → the payout (404) → the access reason (422) and the
-// audit record (parties.RevealIBAN) → the IBAN frozen on it, which the EFT
-// is typed with.
+// before reading) → the payout (404) → the party rule (403, BE-229) → the
+// access reason (422) and the audit record (parties.RevealIBAN) → the IBAN
+// frozen on it, which the EFT is typed with.
 func (s *service) AdminRevealPayoutIBAN(ctx context.Context, a authz.Actor, payoutID uuid.UUID, reason string) (string, error) {
 	if err := s.adminGate(ctx, a, authz.LedgerIbanReveal); err != nil {
 		return "", err
 	}
-	p, err := s.d.Payouts.GetPayout(ctx, payoutID, false)
+	p, err := s.decided(ctx, a, authz.LedgerIbanReveal, payoutID, "")
 	if err != nil {
 		return "", err
 	}
@@ -503,7 +550,9 @@ func (s *service) AdminListPayeeReceivables(ctx context.Context, a authz.Actor, 
 }
 
 // AdminCreatePayout implements PayoutService: authz (403) → the input (422)
-// → in one transaction with the Idempotency-Key: the payee (422 unknown,
+// → the payee (422 unknown) and the party rule (403, BE-229: the first eye
+// belongs to no org with a stake in the payee) → in one transaction with the
+// Idempotency-Key: the payee again (422 unknown,
 // 409 not payable now) and its approved account (409
 // parties.no_approved_account) → the payee is locked → its payable lines
 // without those in a live payout (requested ones must all be there: 409
@@ -528,6 +577,18 @@ func (s *service) AdminCreatePayout(ctx context.Context, a authz.Actor, in Creat
 	case slices.Contains(lines, uuid.Nil()):
 		return PayoutView{}, problem.Field("body.order_line_ids", "must be UUIDs")
 	}
+	py, err := s.payee(ctx, in.PayeeID)
+	if err != nil {
+		return PayoutView{}, err
+	}
+	orgs, err := s.payeeOrgs(ctx, py)
+	if err != nil {
+		return PayoutView{}, err
+	}
+	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.LedgerPayoutCreate, authz.DecisionResource(uuid.Nil(), orgs...), audit.Event{
+		OrgID: &py.OrgID, ResourceType: authz.TypePayout, Metadata: map[string]any{"payee_id": py.ID.String()}}); err != nil {
+		return PayoutView{}, err
+	}
 	hash, err := idempotency.Hash(struct {
 		Op    string
 		Payee uuid.UUID
@@ -545,12 +606,18 @@ func (s *service) AdminCreatePayout(ctx context.Context, a authz.Actor, in Creat
 	return s.reload(ctx, id)
 }
 
+// payee reads the payee of a payout request (422 unknown).
+func (s *service) payee(ctx context.Context, id uuid.UUID) (parties.Payee, error) {
+	py, err := s.d.Payees.Get(ctx, id)
+	if errors.Is(err, parties.ErrNotFound) {
+		return parties.Payee{}, problem.Field("body.payee_id", "is not a payee")
+	}
+	return py, err
+}
+
 func (s *service) createPayout(ctx context.Context, a authz.Actor, payeeID uuid.UUID, want []uuid.UUID) (uuid.UUID, error) {
-	py, err := s.d.Payees.Get(ctx, payeeID)
-	switch {
-	case errors.Is(err, parties.ErrNotFound):
-		return uuid.Nil(), problem.Field("body.payee_id", "is not a payee")
-	case err != nil:
+	py, err := s.payee(ctx, payeeID)
+	if err != nil {
 		return uuid.Nil(), err
 	}
 	active, err := s.d.Payees.IsActive(ctx, py.ID)
@@ -645,7 +712,8 @@ func (s *service) createPayout(ctx context.Context, a authz.Actor, payeeID uuid.
 
 // AdminApprovePayout implements PayoutService, the second eye (03 §6.1):
 // the gate (403 before reading) → the payout (404) → authz on it (403
-// authz.four_eyes_violation for its creator; fin only) → the
+// forbidden by the party rule, BE-229; 403 authz.four_eyes_violation for its
+// creator; fin only) → the
 // re-authentication (403 identity.reauth_required / reauth_failed) → in
 // one transaction: the payout locked, pending only (409), the eyes again
 // on the locked row → the snapshotted account must still be the payee's
@@ -655,11 +723,8 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 	if err := s.adminGate(ctx, a, authz.LedgerPayoutRead); err != nil {
 		return PayoutView{}, err
 	}
-	p, err := s.d.Payouts.GetPayout(ctx, payoutID, false)
+	p, err := s.decided(ctx, a, authz.LedgerPayoutApprove, payoutID, "")
 	if err != nil {
-		return PayoutView{}, err
-	}
-	if err := authz.Can(ctx, a, authz.LedgerPayoutApprove, payoutResource(p)); err != nil {
 		return PayoutView{}, err
 	}
 	if s.d.Reauth == nil {
@@ -668,8 +733,7 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
 		// A refused proof is audited as denied; overload writes nothing (03 §6.2, BE-074).
-		denied := audit.Event{Action: string(authz.LedgerPayoutApprove), OrgID: &p.OrgID, ResourceType: authz.TypePayout, ResourceID: &p.ID}.By(a)
-		return PayoutView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
+		return PayoutView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, payoutDenied(authz.LedgerPayoutApprove, p, "").By(a), err)
 	}
 	hash, err := idempotency.Hash(struct {
 		Op     string
@@ -719,7 +783,8 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 
 // AdminMarkPayoutPaid implements PayoutService (01 §6.3 "Payout ödendi"):
 // authz (403) → bank reference and receipt required (422), the receipt a
-// payout_receipt upload (422) → in one transaction: the payout locked,
+// payout_receipt upload (422) → the payout (404) and the party rule (403,
+// BE-229) → in one transaction: the payout locked,
 // approved only (409) → ledger payout_paid (seller_payable(payee) +amount /
 // koro_bank −amount; 409 ledger.negative_payee_balance) →
 // orders.MarkLinesPaidOut → the receipt attached → paid by, at, with the
@@ -754,6 +819,9 @@ func (s *service) AdminMarkPayoutPaid(ctx context.Context, a authz.Actor, payout
 		givenPaidAt = &paidAt
 	}
 	if err := s.checkReceipt(ctx, receipt); err != nil {
+		return PayoutView{}, err
+	}
+	if _, err := s.decided(ctx, a, authz.LedgerPayoutMarkPaid, payoutID, "mark_paid"); err != nil {
 		return PayoutView{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -851,14 +919,14 @@ func (s *service) markPaid(ctx context.Context, a authz.Actor, payoutID uuid.UUI
 
 // AdminReplacePayoutReceipt implements PayoutService (BE-154, T-393): the
 // role that records the transfer (authz, 403 before reading) → the new
-// receipt a payout_receipt upload (422) → in one transaction: the payout
-// locked (404), paid with a receipt (409 ledger.invalid_state) → its
-// receipt rejected after the upload (409 files.not_rejected) and the new
-// one attached (409 files.rejected, files.not_clean, files.already_attached)
-// → the receipt replaced → audit (the old and the new file; the old row
-// stays attached to the payout). Nothing else of the paid payout changes:
-// no ledger entry, no notice (finance and the seller org were told of the
-// rejection).
+// receipt a payout_receipt upload (422) → the payout (404) and the party rule
+// (403, BE-229) → in one transaction: the payout locked, paid with a receipt
+// (409 ledger.invalid_state) → its receipt rejected after the upload (409
+// files.not_rejected) and the new one attached (409 files.rejected,
+// files.not_clean, files.already_attached) → the receipt replaced → audit
+// (the old and the new file; the old row stays attached to the payout).
+// Nothing else of the paid payout changes: no ledger entry, no notice
+// (finance and the seller org were told of the rejection).
 func (s *service) AdminReplacePayoutReceipt(ctx context.Context, a authz.Actor, payoutID, fileID uuid.UUID) (PayoutView, error) {
 	if err := s.adminGate(ctx, a, authz.LedgerPayoutMarkPaid); err != nil {
 		return PayoutView{}, err
@@ -867,6 +935,9 @@ func (s *service) AdminReplacePayoutReceipt(ctx context.Context, a authz.Actor, 
 		return PayoutView{}, problem.Field("body.receipt_file_id", "is required: the new bank receipt (dekont) of the transfer")
 	}
 	if err := s.checkReceipt(ctx, fileID); err != nil {
+		return PayoutView{}, err
+	}
+	if _, err := s.decided(ctx, a, authz.LedgerPayoutMarkPaid, payoutID, "replace_receipt"); err != nil {
 		return PayoutView{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -924,9 +995,10 @@ func (s *service) AdminCancelPayout(ctx context.Context, a authz.Actor, payoutID
 		})
 }
 
-// release ends a payout without money moving (failed, cancelled): its
-// items are deleted after the transition (payout_items_guard allows that
-// only for a failed or cancelled payout) and its lines are payable again.
+// release ends a payout without money moving (failed, cancelled), once the
+// party rule let a decide it (decided: 404, 403): its items are deleted after
+// the transition (payout_items_guard allows that only for a failed or
+// cancelled payout) and its lines are payable again.
 func (s *service) release(ctx context.Context, a authz.Actor, act authz.Action, payoutID uuid.UUID, loc, reason string,
 	from []PayoutStatus, apply func(next *Payout, why string, now time.Time)) (PayoutView, error) {
 	if err := s.adminGate(ctx, a, act); err != nil {
@@ -938,6 +1010,9 @@ func (s *service) release(ctx context.Context, a authz.Actor, act authz.Action, 
 		return PayoutView{}, problem.Field(loc, "is required")
 	case n > maxReasonRunes:
 		return PayoutView{}, problem.Field(loc, "must be at most 500 characters")
+	}
+	if _, err := s.decided(ctx, a, act, payoutID, ""); err != nil {
+		return PayoutView{}, err
 	}
 	hash, err := idempotency.Hash(struct {
 		Op     string

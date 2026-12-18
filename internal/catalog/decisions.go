@@ -4,6 +4,7 @@ import (
 	"context"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
@@ -19,8 +20,10 @@ const (
 )
 
 // AdminDecideOffering implements Service (catalog.offering.decide, 03 §6.1
-// "Teklif onayı"): a platform admin other than the creator approves or
-// rejects an offering waiting for the platform decision. An approval puts
+// "Teklif onayı"): a platform admin other than the creator who belongs to no
+// org selling it (403 forbidden before the state, recorded as denied; the
+// party rule, BE-229) approves or rejects an offering waiting for the
+// platform decision. An approval puts
 // it on sale (activate) unless the university still has to decide (T-21:
 // it waits, 04 §2.14); a rejection sends it back to draft with the reason.
 func (s *service) AdminDecideOffering(ctx context.Context, a authz.Actor, id uuid.UUID, d Decision) (OfferingView, error) {
@@ -31,7 +34,7 @@ func (s *service) AdminDecideOffering(ctx context.Context, a authz.Actor, id uui
 	if err != nil {
 		return OfferingView{}, err
 	}
-	if _, err := s.authorized(ctx, a, authz.CatalogOfferingDecide, id); err != nil {
+	if err := s.canDecide(ctx, a, id); err != nil {
 		return OfferingView{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -78,6 +81,22 @@ func (s *service) AdminDecideOffering(ctx context.Context, a authz.Actor, id uui
 		return OfferingView{}, err
 	}
 	return s.reload(ctx, a, id)
+}
+
+// canDecide authorises a's platform decision on an offering: the offering
+// (404), its university (authz Attrs), then the party rule and the eyes
+// (audit.CanDecide writes a party's refusal down).
+func (s *service) canDecide(ctx context.Context, a authz.Actor, id uuid.UUID) error {
+	o, err := s.d.Store.GetOffering(ctx, id, false)
+	if err != nil {
+		return err
+	}
+	f, err := s.facts(ctx, o)
+	if err != nil {
+		return err
+	}
+	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogOfferingDecide, offeringResource(o, f),
+		audit.Event{OrgID: &o.OrgID, ResourceType: authz.TypeOffering, ResourceID: &o.ID})
 }
 
 // DecideUniversityApproval implements Service (catalog.offering.university_

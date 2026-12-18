@@ -157,8 +157,9 @@ func (s *service) AdminListPolicies(ctx context.Context, a authz.Actor, f Policy
 	return s.d.Store.ListPolicies(ctx, f)
 }
 
-// AdminCreatePolicy implements Service: authz → body → re-authentication
-// (03 §6.2) → the scope exists → insert (an overlapping period of the scope
+// AdminCreatePolicy implements Service: authz → body → the scope exists
+// (422) and the party rule on the org it is for (403, BE-229) →
+// re-authentication (03 §6.2) → insert (an overlapping period of the scope
 // is 409 catalog.policy_overlap) → audit → every admin is notified.
 func (s *service) AdminCreatePolicy(ctx context.Context, a authz.Actor, in PolicyInput, proof identity.ReauthProof) (CommercePolicy, error) {
 	if err := authz.Can(ctx, a, authz.CatalogPolicyManage, adminSurface); err != nil {
@@ -169,11 +170,14 @@ func (s *service) AdminCreatePolicy(ctx context.Context, a authz.Actor, in Polic
 	if err != nil {
 		return CommercePolicy{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, nil, "created")
-	if err != nil {
+	if err := s.checkScope(ctx, row); err != nil {
 		return CommercePolicy{}, err
 	}
-	if err := s.checkScope(ctx, row); err != nil {
+	if err := s.decidesPolicy(ctx, a, row, "created"); err != nil {
+		return CommercePolicy{}, err
+	}
+	kind, err := s.reauth(ctx, a, proof, nil, "created")
+	if err != nil {
 		return CommercePolicy{}, err
 	}
 	row.ID, row.CreatedBy = uuid.NewV7(), a.UserID
@@ -202,11 +206,12 @@ func (s *service) AdminCreatePolicy(ctx context.Context, a authz.Actor, in Polic
 	return s.d.Store.GetPolicy(ctx, id, false)
 }
 
-// AdminClosePolicy implements Service: an open policy gets its valid_to
-// (the only change a row takes). valid_to is now when not given, never in
-// the past (past resolutions stay as they were) and after valid_from; a
-// policy that has not started is closed at its start + 1 µs (it never
-// applies).
+// AdminClosePolicy implements Service: an open policy gets its valid_to (the
+// only change a row takes). The policy (404) and the party rule on the org it
+// is for (403, BE-229) come before the re-authentication. valid_to is now
+// when not given, never in the past (past resolutions stay as they were) and
+// after valid_from; a policy that has not started is closed at its start + 1
+// µs (it never applies).
 func (s *service) AdminClosePolicy(ctx context.Context, a authz.Actor, id uuid.UUID, validTo *time.Time, proof identity.ReauthProof) (CommercePolicy, error) {
 	if err := authz.Can(ctx, a, authz.CatalogPolicyManage, adminSurface); err != nil {
 		return CommercePolicy{}, err
@@ -214,6 +219,13 @@ func (s *service) AdminClosePolicy(ctx context.Context, a authz.Actor, id uuid.U
 	now := s.now()
 	if validTo != nil && validTo.Before(now) {
 		return CommercePolicy{}, problem.Field("body.valid_to", "must not be in the past")
+	}
+	p, err := s.d.Store.GetPolicy(ctx, id, false)
+	if err != nil {
+		return CommercePolicy{}, err
+	}
+	if err := s.decidesPolicy(ctx, a, p, "closed"); err != nil {
+		return CommercePolicy{}, err
 	}
 	kind, err := s.reauth(ctx, a, proof, &id, "closed")
 	if err != nil {
@@ -262,6 +274,38 @@ func (s *service) AdminClosePolicy(ctx context.Context, a authz.Actor, id uuid.U
 	return s.d.Store.GetPolicy(ctx, id, false)
 }
 
+// policyDenied is the denied record of a refused change of a policy (nil
+// before it exists): the change and nothing else.
+func policyDenied(policyID *uuid.UUID, change string) audit.Event {
+	return audit.Event{Action: string(authz.CatalogPolicyManage), ResourceType: auditPolicy, ResourceID: policyID,
+		Metadata: map[string]any{"change": change}}
+}
+
+// decidesPolicy is the party rule of a commerce policy (BE-229, Q-77): the
+// commission of one seller org, or of one of its offerings, is not set or
+// ended by staff who belong to that org. The default policy and a service's
+// name no org.
+func (s *service) decidesPolicy(ctx context.Context, a authz.Actor, p CommercePolicy, change string) error {
+	var org uuid.UUID
+	switch p.Scope {
+	case ScopeSellerOrg:
+		org = *p.ScopeID
+	case ScopeOffering:
+		o, err := s.d.Store.GetOffering(ctx, *p.ScopeID, false)
+		if err != nil {
+			return err
+		}
+		org = o.OrgID
+	default:
+		return nil
+	}
+	var id *uuid.UUID
+	if p.ID != uuid.Nil() {
+		id = &p.ID
+	}
+	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogPolicyManage, authz.DecisionResource(p.ID, org), policyDenied(id, change))
+}
+
 // reauth verifies the proof of catalog.policy.manage (03 §6.2, 06 H-17).
 // A refused proof is audited as denied with the policy (nil before it
 // exists) and the change; an error without a verdict (overload, a
@@ -272,9 +316,7 @@ func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.Reau
 	}
 	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		denied := audit.Event{Action: string(authz.CatalogPolicyManage), ResourceType: auditPolicy, ResourceID: policyID,
-			Metadata: map[string]any{"change": change}}.By(a)
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
+		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, policyDenied(policyID, change).By(a), err)
 	}
 	return kind, nil
 }

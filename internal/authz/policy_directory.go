@@ -48,7 +48,10 @@ const TypeDirectoryCatalog = "directory_catalog"
 //	                                     (core). Before the claim is read (gate:
 //	                                     approver "unread", nil owner)
 //	                                     platform_admin and any university_rep
-//	                                     pass, everyone else 403
+//	                                     pass, everyone else 403. A
+//	                                     platform_admin who belongs to the club
+//	                                     (any role) does not decide who runs it
+//	                                     (BE-229, Q-77; impartial)
 //
 // Resources (03 §3.5): club (OrgID = the club's org; Attrs sensitive,
 // university_id), university (OrgID = its org; optional Attr is_active),
@@ -168,7 +171,7 @@ func claimApprover(a Actor, r Resource) []Grant {
 		}
 		return gs
 	case ClaimApproverPlatformAdmin:
-		return []Grant{{Role: RolePlatformAdmin}}
+		return impartial(a, r, []Grant{{Role: RolePlatformAdmin}})
 	case ClaimApproverRep:
 		if claimRep(a, r) {
 			return []Grant{{Role: RoleUniversityRep}}

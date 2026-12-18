@@ -63,6 +63,17 @@ func (s gormStore) ListCollections(ctx context.Context, f CollectionFilter, afte
 	return rows, nil
 }
 
+// CollectionOfTransfer implements CollectionStore.
+// cross-org: the claim on one bank receipt, for finance's party rule (BE-229).
+func (s gormStore) CollectionOfTransfer(ctx context.Context, transferID uuid.UUID) (ReceivableCollection, bool, error) {
+	c, err := take[ReceivableCollection]("collection of a transfer",
+		db.Conn(ctx, s.orm).Where("incoming_transfer_id = ? AND status <> ?", transferID, CollectionRejected))
+	if isNotFound(err) {
+		return ReceivableCollection{}, false, nil
+	}
+	return c, err == nil, err
+}
+
 // PendingCollections implements CollectionStore. The caller holds the payee lock.
 // cross-org: one immutable source line of a finance operation.
 func (s gormStore) PendingCollections(ctx context.Context, lineID, self uuid.UUID) (int64, error) {

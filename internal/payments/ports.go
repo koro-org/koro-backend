@@ -65,7 +65,8 @@ type Orders interface {
 	// oldest first: finance opens the refunds from it.
 	RefundsDue(ctx context.Context, limit int) ([]orders.RefundDue, error)
 	// ForBilling returns an order with all its lines (any status;
-	// orders.ErrNotFound): the lines a buyer may ask a refund of (BE-132).
+	// orders.ErrNotFound): the lines a buyer may ask a refund of (BE-132)
+	// and the two sides of its money for the party rule (BE-229).
 	ForBilling(ctx context.Context, orderID uuid.UUID) (orders.Order, []orders.Line, error)
 }
 

@@ -13,6 +13,8 @@ import (
 // CloseRefund releases an approved refund that never completed. Its original
 // approval remains evidence; completed refunds require a separate accounting
 // correction and cannot enter this path. No payment or ledger amounts change.
+// Never by its requester nor by a member of the buying or the selling org
+// (403, the party rule, BE-229).
 func (s *service) CloseRefund(ctx context.Context, a authz.Actor, id uuid.UUID, failed bool, reason string, proof identity.ReauthProof) (Refund, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsRefundList, adminSurface); err != nil {
 		return Refund{}, err
@@ -21,18 +23,18 @@ func (s *service) CloseRefund(ctx context.Context, a authz.Actor, id uuid.UUID, 
 	if failed {
 		act, loc = authz.PaymentsRefundMarkFailed, "body.failure_reason"
 	}
-	r, err := s.d.Store.GetRefund(ctx, id, false)
+	r, orgs, err := s.refundOf(ctx, id)
 	if err != nil {
 		return Refund{}, err
 	}
-	if err := authz.Can(ctx, a, act, refundResource(r)); err != nil {
+	if err := s.canDecide(ctx, a, act, refundResource(r, orgs), denied(act, authz.TypeRefund, &r.ID, nil, nil)); err != nil {
 		return Refund{}, err
 	}
 	why, err := cleanText(loc, reason, 1, 500)
 	if err != nil {
 		return Refund{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(act, authz.TypeRefund, &r.ID, nil, nil))
+	kind, err := s.reauth(ctx, a, proof, denied(act, authz.TypeRefund, &r.ID, nil, nil))
 	if err != nil {
 		return Refund{}, err
 	}
@@ -48,7 +50,7 @@ func (s *service) CloseRefund(ctx context.Context, a authz.Actor, id uuid.UUID, 
 		if cur.Status != RefundStatusApproved {
 			return Refund{}, ErrInvalidState
 		}
-		if err := authz.Can(ctx, a, act, refundResource(cur)); err != nil {
+		if err := authz.Can(ctx, a, act, refundResource(cur, orgs)); err != nil {
 			return Refund{}, err
 		}
 		next, now, by := cur, s.now(), a.UserID

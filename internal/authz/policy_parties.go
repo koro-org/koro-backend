@@ -69,6 +69,16 @@ const (
 // and admin_surface (the /admin operations: 403 without a platform role
 // before anything is read; 03 §7.2-3).
 //
+// The party rule (BE-229, Q-77; impartial): staff who belong to an org the
+// record names decide nothing about it on the admin surface: the payee's
+// seller org and the org that is its legal side, for a legal party its own
+// org and the orgs paid through it. They are neither eye of a bank account
+// (no submission, verification, approval, rejection or revocation), do not
+// see its IBAN or the evidence that shows it, and write or verify no legal
+// party, document or payee of it. The service asks every /admin write a
+// second time, on the account, the document or the admin surface naming
+// those orgs (DecisionResource).
+//
 // Org surface (03 §3.6, §7.6): visible to the org's active members (403
 // without a role) and to every platform role; anyone else gets 404.
 //
@@ -114,7 +124,7 @@ func partiesPolicy() Policy {
 					PartiesDocumentUpload, PartiesDocumentRead, PartiesDocumentVerify,
 					PartiesPayeeList, PartiesPayeeManage, PartiesPayeeVerify, PartiesBankAccountList, PartiesBankAccountSubmit,
 					PartiesBankAccountReject, PartiesBankAccountRevoke, PartiesIbanReveal:
-					return staff
+					return impartial(a, r, staff)
 				}
 				return nil
 			case TypeLegalPartyDocument:
@@ -122,23 +132,23 @@ func partiesPolicy() Policy {
 					return nil
 				}
 				eyes := []string{AttrUploadedBy}
-				return []Grant{{Role: RolePlatformAdmin, FourEyes: eyes}, {Role: RoleFinanceAdmin, FourEyes: eyes}}
+				return impartial(a, r, []Grant{{Role: RolePlatformAdmin, FourEyes: eyes}, {Role: RoleFinanceAdmin, FourEyes: eyes}})
 			case TypeLegalPartyOwnership:
 				if act != PartiesLegalPartyVerify {
 					return nil
 				}
-				return []Grant{{Role: RolePlatformAdmin}} // 06 H-60: a platform admin's decision
+				return impartial(a, r, []Grant{{Role: RolePlatformAdmin}}) // 06 H-60: a platform admin's decision
 			case TypeBankAccount:
 				// The eyes: the core table (fourEyesRules) refuses the submitter
 				// (verify, approve) and the first eye (approve).
 				if act != PartiesBankAccountVerify && act != PartiesBankAccountApprove {
 					return nil
 				}
-				return staff
-			case TypePayee: // the org surface (BE-214: a member as a member)
-				return asMember(a, r, orgPayeeGrants(a, act, r, staff))
+				return impartial(a, r, staff)
+			case TypePayee: // the org surface (BE-214: a member as a member; the other orgs r may name: impartial)
+				return impartial(a, r, asMember(a, r, orgPayeeGrants(a, act, r, staff)))
 			case TypeLegalParty:
-				return asMember(a, r, orgPartyGrants(a, act, r, staff))
+				return impartial(a, r, asMember(a, r, orgPartyGrants(a, act, r, staff)))
 			}
 			return nil
 		},

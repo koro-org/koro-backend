@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/httpx/op"
 	"koro/internal/platform/idempotency"
@@ -44,7 +45,8 @@ func Register(api huma.API, svc Service) {
 		Description: "Grants a right by hand (pilot packages are sold offline; promotions). The grant is " +
 			"active at once and usable inside [valid_from, valid_to). Idempotency-Key is required: a retry " +
 			"replays the first grant. Rights go to companies only: another kind of org is 422 " +
-			"entitlements.org_not_company.",
+			"entitlements.org_not_company. " +
+			companyParty,
 	}, op.Meta{
 		Action: string(authz.EntitlementsEntitlementGrant), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired,
 	}), h.adminGrant)
@@ -54,7 +56,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Revoke an entitlement",
 		Description: "Units already used stay used. Revoking an expired right is 409; a revoked one is returned " +
 			"unchanged. A right bought with an order is revoked without a refund: warning " +
-			"order_refund_not_started tells the admin to start the refund separately.",
+			"order_refund_not_started tells the admin to start the refund separately. " +
+			companyParty,
 	}, op.Meta{
 		Action: string(authz.EntitlementsEntitlementRevoke), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional,
 	}), h.adminRevoke)
@@ -344,3 +347,7 @@ func (h handler) adminRevoke(ctx context.Context, in *adminRevokeInput) (*revoke
 	}
 	return out, nil
 }
+
+// companyParty is the party rule of a company's rights (BE-229) in an
+// operation's description.
+var companyParty = audit.PartyNote("the company")

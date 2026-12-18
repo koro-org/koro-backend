@@ -83,6 +83,10 @@ type CollectionStore interface {
 	UpdateCollection(context.Context, ReceivableCollection) (ReceivableCollection, error)
 	ListCollections(context.Context, CollectionFilter, *TimeCursor, int) ([]ReceivableCollection, error)
 	PendingCollections(context.Context, uuid.UUID, uuid.UUID) (int64, error)
+	// CollectionOfTransfer returns the collection that claims a transfer,
+	// requested or collected (at most one: receivable_collections_transfer_uq);
+	// found is false for a transfer no debt claims.
+	CollectionOfTransfer(ctx context.Context, transferID uuid.UUID) (c ReceivableCollection, found bool, err error)
 	CollectionsOfUser(context.Context, uuid.UUID) ([]ReceivableCollection, error)
 }
 

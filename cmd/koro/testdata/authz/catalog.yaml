@@ -11,6 +11,10 @@
 # only; policy list pad, fin; policy manage pad·R, fin·R (the matrix password); service manage pad·k23, fin.
 # Four eyes, the university flow, MFA, R and If-Match are scenarios (scenarios/catalog.yaml). Fixtures:
 # fixtures/catalog.yaml (offering ETag "1hmhuo3hji000").
+# BE-229 (Q-77): platform staff who belong to the selling org get 403 on deciding its offering and on creating
+# or closing a commerce policy of its own (before the proof; denied audit org_member). No persona is both
+# staff and a member: the cells do not change; the policy and service tests pin the rule (TestDecisionParty_*,
+# *_Party*).
 version: 1
 groups:
   # signed-in users without a membership in club_a.

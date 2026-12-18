@@ -43,7 +43,7 @@ func registerRefunds(api huma.API, h handler) {
 	op.Register(api, "payments", huma.Operation{
 		OperationID: "adminRevealRefundIban", Method: http.MethodGet, Path: "/admin/refunds/{refund_id}/iban",
 		Summary:     "Reveal the full IBAN of a refund",
-		Description: "The target IBAN (target_iban_masked's full form; maybe a natural person's), for the refund EFT. " + parties.RevealNote,
+		Description: "The target IBAN (target_iban_masked's full form; maybe a natural person's), for the refund EFT. " + parties.RevealNote + " " + moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsIbanReveal), Surface: op.SurfaceAdmin, RateLimit: op.RateBreakGlass, AccessReasonRequired: true}, h.revealRefund)
 
 	op.Register(api, "payments", huma.Operation{
@@ -63,33 +63,38 @@ func registerRefunds(api huma.API, h handler) {
 			"before it was paid in full (no order_line_id) or a line of a paid order (order_line_id required). Requested " +
 			"and approved refunds count against every limit (422 orders.refund_exceeds_paid). A line in a payout waiting " +
 			"for approval or for its transfer is 409 payments.line_in_payout; a line already paid out is refunded and its " +
-			"seller part claimed back from the payee.",
+			"seller part claimed back from the payee. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired}, h.createRefund)
 
 	op.Register(api, "payments", huma.Operation{
 		OperationID: "adminApproveRefund", Method: http.MethodPost, Path: "/admin/refunds/{refund_id}/approve",
 		Summary: "Approve a refund",
 		Description: "Requires re-authentication. The requester never approves (403 authz.four_eyes_violation); only a " +
-			"requested refund (409 payments.invalid_state). The approval covers the target IBAN.",
+			"requested refund (409 payments.invalid_state). The approval covers the target IBAN. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundApprove), Surface: op.SurfaceAdmin, Reauth: true,
 		RateLimit: op.RateReauth, Idempotency: op.IdempotencyOptional}, h.approveRefund)
 
 	op.Register(api, "payments", huma.Operation{
 		OperationID: "adminRejectRefund", Method: http.MethodPost, Path: "/admin/refunds/{refund_id}/reject",
-		Summary:     "Reject a refund request",
-		Description: "Only a requested refund (409 payments.invalid_state); the requester may withdraw it this way. The note is audited.",
+		Summary: "Reject a refund request",
+		Description: "Only a requested refund (409 payments.invalid_state); the requester may withdraw it this way. The note is audited. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundReject), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.rejectRefund)
 
 	op.Register(api, "payments", huma.Operation{
 		OperationID: "adminCancelRefund", Method: http.MethodPost, Path: "/admin/refunds/{refund_id}/cancel",
-		Summary:     "Cancel an approved refund before completion",
-		Description: "Requires another finance admin and re-authentication. Only approved refunds; no ledger money moves.",
+		Summary: "Cancel an approved refund before completion",
+		Description: "Requires another finance admin and re-authentication. Only approved refunds; no ledger money moves. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundCancel), Surface: op.SurfaceAdmin, Reauth: true,
 		RateLimit: op.RateReauth, Idempotency: op.IdempotencyOptional}, h.cancelRefund)
 	op.Register(api, "payments", huma.Operation{
 		OperationID: "adminMarkRefundFailed", Method: http.MethodPost, Path: "/admin/refunds/{refund_id}/mark-failed",
-		Summary:     "Record a failed refund before completion",
-		Description: "Requires another finance admin and re-authentication. Only approved refunds; completed refunds cannot be reversed here.",
+		Summary: "Record a failed refund before completion",
+		Description: "Requires another finance admin and re-authentication. Only approved refunds; completed refunds cannot be reversed here. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundMarkFailed), Surface: op.SurfaceAdmin, Reauth: true,
 		RateLimit: op.RateReauth, Idempotency: op.IdempotencyOptional}, h.markRefundFailed)
 
@@ -99,7 +104,8 @@ func registerRefunds(api huma.API, h handler) {
 		Description: "Only an approved refund (409 payments.invalid_state); the receipt (a refund_receipt upload) and the " +
 			"bank reference are required (422). One transaction: the refund completed, the payment's refunded amount, the " +
 			"order (orders.ApplyRefund; not for an overpayment), the ledger (refund_completed) and payment.refunded; any " +
-			"failure leaves the refund approved. Models A2 and B have no ledger template yet (422 ledger.model_not_enabled).",
+			"failure leaves the refund approved. Models A2 and B have no ledger template yet (422 ledger.model_not_enabled). " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundComplete), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.completeRefund)
 }
 

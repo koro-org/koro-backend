@@ -8,6 +8,10 @@
 # approval carries the matrix password (R, identity fixtures). Fixtures: fixtures/ledger.yaml
 # (matrix_ledger_test.go); the payout fixtures are seeded only under ledger_seed: true (set by the
 # BE-044 operations and scenarios): club_a's open payouts would block orgs' closeOrg checks.
+# BE-229 (Q-77): platform staff who belong to the payee's org, or to the org its money lands in, get 403 on
+# creating, approving, marking paid, failing and cancelling a payout, and on its IBAN (before the proof;
+# denied audit org_member). No persona is both staff and a member: the cells do not change; the policy and
+# service tests pin the rule (TestDecisionParty_*, *_Party*).
 version: 1
 config:
   ledger_seed: false

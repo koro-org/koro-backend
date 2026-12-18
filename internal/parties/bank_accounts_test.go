@@ -230,8 +230,10 @@ func TestBankAccount_VerifierApprovesOwn_403FourEyes(t *testing.T) {
 }
 
 // TestBankAccount_SubmitterVerifies_403: the submitter is never the first
-// eye, even when they later became a finance admin (Y6): authz refuses it
-// and the store's CHECK (payee_bank_accounts_verifier_submitter_chk) too.
+// eye, even when they later became a finance admin (Y6) and left the club:
+// authz refuses it and the store's CHECK
+// (payee_bank_accounts_verifier_submitter_chk) too. While they belong to
+// the club the party rule refuses them first (403 forbidden, BE-229).
 func TestBankAccount_SubmitterVerifies_403(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -241,6 +243,10 @@ func TestBankAccount_SubmitterVerifies_403(t *testing.T) {
 	turned := actor(t, "club_admin")
 	turned.PlatformRoles, turned.MFAVerified = []authz.PlatformRole{authz.PlatformFinanceAdmin}, true
 	_, err := e.svc.AdminVerifyBankAccount(ctxOf(t, turned), turned, b.Account.ID,
+		parties.VerifyInput{HolderMatchesParty: true, EvidenceOK: true})
+	problemtest.WantProblem(t, err, http.StatusForbidden, "forbidden")
+	turned.Memberships = nil
+	_, err = e.svc.AdminVerifyBankAccount(ctxOf(t, turned), turned, b.Account.ID,
 		parties.VerifyInput{HolderMatchesParty: true, EvidenceOK: true})
 	problemtest.WantProblem(t, err, http.StatusForbidden, "authz.four_eyes_violation")
 	// The second layer: the store refuses the same row.

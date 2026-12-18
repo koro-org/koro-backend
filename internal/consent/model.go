@@ -257,12 +257,14 @@ func (c Consent) clone() Consent {
 //
 //	held ──► pending        the recipient verified the address (released; BE-267)
 //	  ╲
-//	   ► cancelled          the account was erased first, or a later act superseded it (terminal)
+//	   ► cancelled          the account was erased first, a later act superseded it, or
+//	                        the approval is too late for İYS (terminal; BE-271)
 //	pending ──► sent        İYS accepted the record (terminal)
 //	   │   ╲
 //	   │    ► skipped       no real İYS client configured (terminal; dev)
 //	   ▼
 //	failed ──► sent | failed | skipped   (retried by the task and consent.iys_reconcile)
+//	       ──► cancelled    İYS refused an approval as too late (terminal; BE-271)
 //
 // A submission of an account whose address nobody has verified yet is
 // written held (and a pending or failed one found so is held again): it
@@ -334,6 +336,16 @@ type IYSFeedState struct {
 
 // TableName implements gorm's Tabler.
 func (IYSFeedState) TableName() string { return "iys_change_feeds" }
+
+// CurrentConsent is the newest act of a (purpose, scope) with whether it
+// still has to be given again.
+type CurrentConsent struct {
+	Consent
+	// RenewalRequired: a commercial grant that İYS did not get in time
+	// (BE-271, iys_deadline.go): it counts for no commercial message until
+	// the subject grants it again.
+	RenewalRequired bool
+}
 
 // After is the keyset position of a consent list (occurred_at DESC, id DESC).
 type After struct {

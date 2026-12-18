@@ -58,9 +58,10 @@ type PageQuery struct {
 }
 
 // MyConsents is listMyConsents: the current state of every purpose and
-// scope, and one page of the full history.
+// scope (a commercial grant İYS did not get in time needs a renewal,
+// BE-271), and one page of the full history.
 type MyConsents struct {
-	Current []Consent
+	Current []CurrentConsent
 	Page    Page
 }
 
@@ -340,16 +341,21 @@ func (s *service) HasActive(ctx context.Context, userID uuid.UUID, purpose Purpo
 		return false, nil
 	}
 	c, ok, err := s.consents().Latest(ctx, userID, purpose, scopeID)
-	if err != nil {
+	if err != nil || !ok || c.Action != Granted {
 		return false, err
 	}
-	return ok && c.Action == Granted, nil
+	if !p.RequiresIYS {
+		return true, nil
+	}
+	st, err := s.standing(ctx, c)
+	return st == grantCounts, err
 }
 
 // FilterActive implements Checker. For an İYS purpose it is also the
 // send-time hold of BE-103: while CONSENT_IYS_SYNC_MAX_AGE is set and the
 // channel's last complete İYS reconciliation is older (or never ran), it
-// fails with ErrIYSSyncStale instead of answering.
+// fails with ErrIYSSyncStale instead of answering. A grant İYS did not get
+// in time, or whose address nobody verified, is not in force (BE-271).
 func (s *service) FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose Purpose) ([]uuid.UUID, error) {
 	p, err := s.purposes().Purpose(ctx, purpose)
 	if err != nil {
@@ -363,6 +369,9 @@ func (s *service) FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose
 	}
 	if err := s.iysFresh(ctx, p); err != nil {
 		return nil, err
+	}
+	if p.RequiresIYS {
+		return s.countingAmong(ctx, purpose, userIDs)
 	}
 	return s.consents().GrantedAmong(ctx, purpose, userIDs)
 }
@@ -386,11 +395,15 @@ func (s *service) ListMine(ctx context.Context, a authz.Actor, q PageQuery) (MyC
 		}
 		cur = kept
 	}
+	states, err := s.withRenewals(ctx, cur)
+	if err != nil {
+		return MyConsents{}, err
+	}
 	p, err := s.page(ctx, me, q)
 	if err != nil {
 		return MyConsents{}, err
 	}
-	return MyConsents{Current: cur, Page: p}, nil
+	return MyConsents{Current: states, Page: p}, nil
 }
 
 // page reads one page of a user's consents (limit+1 rows decide Next).

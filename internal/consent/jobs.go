@@ -78,7 +78,10 @@ func (s *service) noSubmission(ctx context.Context, p domainevent.ConsentRecorde
 // consent.iys_reconcile picks up whatever stays open. A submission whose
 // recipient has not verified the address is held instead and nothing is
 // sent (BE-267; the hold of the recording transaction is the rule, this is
-// its second line).
+// its second line). A grant İYS refuses as too late ends cancelled (BE-271):
+// no retry can help, the alarm was raised (watchedIYS) and the subject is
+// asked to grant it again. Koro does not judge the deadline here: İYS's own
+// calendar knows the public holidays.
 func (s *service) deliver(ctx context.Context, sub Submission) error {
 	if !sub.Status.open() {
 		return nil
@@ -122,6 +125,9 @@ func (s *service) deliver(ctx context.Context, sub Submission) error {
 		case sendErr != nil:
 			msg := cut(obs.Scrub(sendErr.Error()), maxLastError)
 			cur.Status, cur.LastError = SubmissionFailed, &msg
+			if c.Action == Granted && errors.Is(sendErr, ErrIYSTooLate) {
+				cur.Status = SubmissionCancelled
+			}
 			cur.Attempts++
 		default:
 			now := s.now()
@@ -142,7 +148,7 @@ func (s *service) deliver(ctx context.Context, sub Submission) error {
 		slog.Int("attempts", final.Attempts), slog.String("client", s.d.IYS.Name()),
 	}
 	switch {
-	case sendErr != nil && final.Status == SubmissionFailed:
+	case sendErr != nil && (final.Status == SubmissionFailed || final.Status == SubmissionCancelled):
 		permanent := errors.Is(sendErr, ErrIYSPermanent)
 		level := slog.LevelWarn
 		if final.Attempts >= alarmAttempts || permanent {
@@ -172,7 +178,8 @@ func (s *service) consentOf(ctx context.Context, id uuid.UUID) (Consent, error) 
 // reconcileJob is consent.iys_reconcile (01 §7): every pending or failed
 // submission untouched for ReconcileGrace is delivered again, and every
 // held one is settled by its recipient's state (BE-267: verified →
-// released, erased → cancelled, unverified → still held).
+// released, or cancelled when it is too late for İYS (BE-271), erased →
+// cancelled, unverified → still held).
 func (s *service) reconcileJob() queue.Job {
 	return queue.Job{
 		Name: ReconcileJobName, Cron: reconcileCron, Queue: queue.Default, Unique: reconcileUnique,
@@ -209,6 +216,7 @@ func (s *service) reconcile(ctx context.Context) error {
 		level = slog.LevelWarn
 	}
 	s.d.Log.LogAttrs(ctx, level, "iys reconcile done", slog.Int("delivered", sent), slog.Int("failed", failed),
-		slog.Int("released", held.released), slog.Int("cancelled", held.cancelled), slog.Int("held", held.kept))
+		slog.Int("released", held.released), slog.Int("cancelled", held.cancelled), slog.Int("late", held.late),
+		slog.Int("held", held.kept))
 	return err
 }

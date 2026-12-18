@@ -420,7 +420,9 @@ func (s *memStore) GrantedChains(_ context.Context, purpose Purpose, after uuid.
 	}
 	var out []Consent
 	for _, id := range slices.SortedFunc(maps.Keys(latest), uuid.UUID.Compare) {
-		if c := latest[id]; c.Action == Granted {
+		c := latest[id]
+		st := s.statusOf(c.ID)
+		if c.Action == Granted && st != SubmissionHeld && st != SubmissionCancelled {
 			out = append(out, c.clone())
 			if len(out) == max(limit, 1) {
 				break
@@ -512,6 +514,34 @@ func (s *memStore) userOf(consentID uuid.UUID) (uuid.UUID, bool) {
 		}
 	}
 	return uuid.Nil(), false
+}
+
+// statusOf returns the status of the submission of consentID, "" without
+// one (the caller holds mu).
+func (s *memStore) statusOf(consentID uuid.UUID) SubmissionStatus {
+	for _, n := range s.subs {
+		if n.ConsentID == consentID {
+			return n.Status
+		}
+	}
+	return ""
+}
+
+func (s *memStore) IYSGrants(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) ([]IYSGrant, error) {
+	var out []IYSGrant
+	for _, id := range sortedIDs(userIDs) {
+		c, ok, err := s.Latest(ctx, id, purpose, nil)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || c.Action != Granted {
+			continue
+		}
+		s.mu.Lock()
+		out = append(out, IYSGrant{UserID: id, OccurredAt: c.OccurredAt, Status: s.statusOf(c.ID)})
+		s.mu.Unlock()
+	}
+	return out, nil
 }
 
 func (s *memStore) HeldSubmissions(_ context.Context, q HeldQuery) ([]HeldSubmission, error) {

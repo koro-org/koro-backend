@@ -742,6 +742,11 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		}
 	})
 
+	t.Run("iys grants (BE-271)", func(t *testing.T) {
+		t.Parallel()
+		iysGrantsContract(t, newWorld)
+	})
+
 	// BE-267: held submissions wait for a verified address; they are paged
 	// with their consent's user, released through Lock/Update and
 	// cancelled per user. Neither held nor cancelled carries İYS's answer.
@@ -830,6 +835,97 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 			t.Fatalf("held after the cancellation = %+v", rest)
 		}
 	})
+}
+
+// iysGrantsContract (BE-271) is the store contract of IYSGrants and of
+// what GrantedChains leaves out: the newest unscoped grant of each user
+// with the status of its submission.
+func iysGrantsContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
+	t.Helper()
+	base := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
+	email, push := consent.PurposeCommercialEmail, consent.PurposeCommercialPush
+	w := newWorld(t)
+	ctx := t.Context()
+	body := "Rıza metni\n"
+	text := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindConsentText, PurposeCode: &email, Audience: consent.AudienceAll,
+		Locale: consent.LocaleTR, Version: "2026.10.01", Title: "Rıza", BodyMD: body, BodySHA256: consent.BodyDigest(body), CreatedAt: base}
+	if err := w.s.InsertNotice(ctx, text); err != nil {
+		t.Fatal(err)
+	}
+	act := func(u uuid.UUID, p consent.Purpose, a consent.Action, minute int, st consent.SubmissionStatus) {
+		t.Helper()
+		c := consent.Consent{ID: uuid.NewV7(), UserID: u, PurposeCode: p, Action: a, ScopeType: consent.ScopeNone,
+			Channel: consent.ChannelWeb, OccurredAt: base.Add(time.Duration(minute) * time.Minute)}
+		if a == consent.Granted {
+			c.NoticeVersionID, c.TextSHA256 = &text.ID, text.BodySHA256
+		}
+		if err := w.s.InsertConsent(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if st == "" {
+			return
+		}
+		n := consent.Submission{ID: uuid.NewV7(), ConsentID: c.ID, Channel: consent.IYSEmail, Status: st}
+		if st == consent.SubmissionSent {
+			n.SentAt = &c.OccurredAt
+		}
+		if err := w.s.InsertSubmission(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users := make([]uuid.UUID, 8)
+	for i := range users {
+		users[i] = w.user(t)
+	}
+	slices.SortFunc(users, uuid.UUID.Compare)
+	act(users[0], email, consent.Granted, 1, consent.SubmissionSent)
+	act(users[1], email, consent.Granted, 2, consent.SubmissionHeld)
+	act(users[2], email, consent.Granted, 3, consent.SubmissionCancelled)
+	act(users[3], email, consent.Granted, 1, consent.SubmissionCancelled) // lapsed, then given again
+	act(users[3], email, consent.Granted, 4, consent.SubmissionPending)
+	act(users[4], email, consent.Granted, 1, consent.SubmissionSent)
+	act(users[4], email, consent.Withdrawn, 5, consent.SubmissionFailed)
+	act(users[5], email, consent.Granted, 6, "")
+	act(users[6], push, consent.Granted, 1, "") // another purpose
+	act(users[7], email, consent.Granted, 7, consent.SubmissionFailed)
+
+	asked := append([]uuid.UUID{users[7], uuid.NewV7(), users[0]}, users[:7]...) // unordered, with duplicates
+	got, err := w.s.IYSGrants(ctx, email, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []consent.IYSGrant{
+		{UserID: users[0], OccurredAt: base.Add(1 * time.Minute), Status: consent.SubmissionSent},
+		{UserID: users[1], OccurredAt: base.Add(2 * time.Minute), Status: consent.SubmissionHeld},
+		{UserID: users[2], OccurredAt: base.Add(3 * time.Minute), Status: consent.SubmissionCancelled},
+		{UserID: users[3], OccurredAt: base.Add(4 * time.Minute), Status: consent.SubmissionPending},
+		{UserID: users[5], OccurredAt: base.Add(6 * time.Minute)},
+		{UserID: users[7], OccurredAt: base.Add(7 * time.Minute), Status: consent.SubmissionFailed},
+	}
+	if !slices.EqualFunc(got, want, func(a, b consent.IYSGrant) bool {
+		return a.UserID == b.UserID && a.OccurredAt.Equal(b.OccurredAt) && a.Status == b.Status
+	}) {
+		t.Fatalf("IYSGrants = %+v\nwant %+v", got, want)
+	}
+	if none, err := w.s.IYSGrants(ctx, email, nil); err != nil || len(none) != 0 {
+		t.Fatalf("IYSGrants of nobody = %+v, %v", none, err)
+	}
+
+	// The grants İYS never got are not the reconciliation's.
+	chains, err := w.s.GrantedChains(ctx, email, uuid.Nil(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := make([]uuid.UUID, len(chains))
+	for i, c := range chains {
+		in[i] = c.UserID
+	}
+	if !slices.Equal(in, []uuid.UUID{users[0], users[3], users[5], users[7]}) {
+		t.Fatalf("GrantedChains = %v, want users 0, 3, 5 and 7 of %v", in, users)
+	}
+	if page, _ := w.s.GrantedChains(ctx, email, users[0], 1); len(page) != 1 || page[0].UserID != users[3] {
+		t.Fatalf("GrantedChains after user 0, limit 1 = %+v", page)
+	}
 }
 
 func TestStore_Contract_Mem(t *testing.T) {

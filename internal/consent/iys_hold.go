@@ -41,9 +41,11 @@ import (
 //
 // İYS registers a consent taken outside İYS within three business days
 // only (Yönetmelik m.7/11–12); the consent date stays the act's
-// (occurred_at). An address verified later than that is refused by İYS as
-// too late (the too_late alarm, BE-105): the grant is not valid for
-// commercial messages until the subject grants it again.
+// (occurred_at). The approval of an address verified later than that is
+// not sent: the release cancels it (BE-271, T-471), the grant counts for no
+// commercial message (iys_deadline.go) and the subject is asked to grant
+// it again (listMyConsents, renewal_required). A refusal has no such
+// limit here: it always goes, İYS's own calendar decides.
 
 // Topics and task names of the hold (01 §6.2).
 const (
@@ -62,6 +64,8 @@ const (
 const (
 	cancelErased     = "cancelled: the account was erased before its address was verified (BE-267)"
 	cancelSuperseded = "cancelled: a later act of the consent superseded it before the address was verified (BE-267)"
+	cancelTooLate    = "cancelled: the address was verified after the three business days İYS has to register the consent; " +
+		"it must be granted again (BE-271)"
 )
 
 // recipientStates returns identity's view of the users' addresses; without
@@ -121,13 +125,15 @@ const (
 	releaseNone       releaseOutcome = iota // no longer held (settled meanwhile)
 	releaseReleased                         // held → pending, consent.submission_released written
 	releaseSuperseded                       // held → cancelled: a later act of the chain decides
+	releaseTooLate                          // held → cancelled: an approval İYS would refuse as too late (BE-271)
 )
 
 // release settles one held submission of a verified recipient under its
 // row lock: the latest act of its consent chain goes on (held → pending
-// with consent.submission_released in the same transaction), an earlier one is
-// cancelled. Only the transaction that finds the row held writes, so a
-// submission is released (and delivered) once.
+// with consent.submission_released in the same transaction), an earlier one
+// and an approval past İYS's registration deadline (BE-271) are cancelled.
+// Only the transaction that finds the row held writes, so a submission is
+// released (and delivered) once.
 func (s *service) release(ctx context.Context, id uuid.UUID) (releaseOutcome, error) {
 	out := releaseNone
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
@@ -148,6 +154,11 @@ func (s *service) release(ctx context.Context, id uuid.UUID) (releaseOutcome, er
 			cur.Status, cur.LastError, out = SubmissionCancelled, &msg, releaseSuperseded
 			return s.submissions().UpdateSubmission(ctx, cur)
 		}
+		if c.Action == Granted && tooLateForIYS(c.OccurredAt, s.now()) {
+			msg := cancelTooLate
+			cur.Status, cur.LastError, out = SubmissionCancelled, &msg, releaseTooLate
+			return s.submissions().UpdateSubmission(ctx, cur)
+		}
 		cur.Status, out = SubmissionPending, releaseReleased
 		if err := s.submissions().UpdateSubmission(ctx, cur); err != nil {
 			return err
@@ -163,12 +174,13 @@ func (s *service) release(ctx context.Context, id uuid.UUID) (releaseOutcome, er
 
 // heldTally counts what settleHeld did (logged; never personal data).
 type heldTally struct {
-	released, cancelled, kept int
+	released, cancelled, late, kept int
 }
 
 // settleHeld settles the held submissions (of userID only when it is not
-// nil) by their recipients' states, in ID order: verified → release,
-// erased → cancelled, unverified → kept.
+// nil) by their recipients' states, in ID order: verified → release (an
+// approval past İYS's deadline is cancelled: late), erased → cancelled,
+// unverified → kept.
 func (s *service) settleHeld(ctx context.Context, userID *uuid.UUID) (heldTally, error) {
 	var t heldTally
 	for after := uuid.Nil(); ; {
@@ -203,6 +215,8 @@ func (s *service) settleHeld(ctx context.Context, userID *uuid.UUID) (heldTally,
 					t.released++
 				case releaseSuperseded:
 					t.cancelled++
+				case releaseTooLate:
+					t.late++
 				}
 			case RecipientGone: // CancelHeldIYS takes every held submission of the user
 				if !cancelling[h.UserID] {
@@ -243,7 +257,8 @@ func (s *service) CancelHeldIYS(ctx context.Context, userIDs []uuid.UUID) (int, 
 }
 
 // handleEmailVerified is consent.release_iys (user.email_verified): the
-// held submissions of the user are released (or cancelled when superseded).
+// held submissions of the user are released (or cancelled when superseded
+// or too late for İYS).
 // Idempotent: a second run finds nothing held.
 func (s *service) handleEmailVerified(ctx context.Context, e domainevent.Envelope) error {
 	p, err := domainevent.Decode[domainevent.UserEmailVerified](e)
@@ -254,9 +269,10 @@ func (s *service) handleEmailVerified(ctx context.Context, e domainevent.Envelop
 	if err != nil {
 		return err
 	}
-	if t.released+t.cancelled > 0 {
+	if t.released+t.cancelled+t.late > 0 {
 		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "iys submissions released: the recipient verified the address",
-			slog.String("user_id", p.UserID.String()), slog.Int("released", t.released), slog.Int("cancelled", t.cancelled))
+			slog.String("user_id", p.UserID.String()), slog.Int("released", t.released), slog.Int("cancelled", t.cancelled),
+			slog.Int("late", t.late))
 	}
 	return nil
 }

@@ -398,7 +398,7 @@ func (h handler) listMine(ctx context.Context, in *listMineInput) (*listMineOutp
 	}}
 	for i, c := range m.Current {
 		out.Body.Current[i] = ConsentStateDTO{PurposeCode: string(c.PurposeCode), ScopeID: httpx.IDStr(c.ScopeID),
-			State: string(c.Action), Since: c.OccurredAt}
+			State: string(c.Action), Since: c.OccurredAt, RenewalRequired: c.RenewalRequired}
 	}
 	for i, c := range m.Page.Items {
 		out.Body.Items[i] = toConsentDTO(c)

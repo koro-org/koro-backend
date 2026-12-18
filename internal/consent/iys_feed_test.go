@@ -238,8 +238,9 @@ func TestIYSStatusSync_AdapterCapabilities(t *testing.T) {
 
 // TestIYS_TooLateAndAlreadyHeld (BE-105): a consent İYS refuses as older
 // than three business days fails permanently with the too_late alarm
-// (logged and counted) whatever adapter said so; a refusal of a recipient
-// İYS has no record of is delivered as a success.
+// (logged and counted) whatever adapter said so and ends cancelled: it is
+// not tried (nor alarmed) again and the subject has to renew it (BE-271). A
+// refusal of a recipient İYS has no record of is delivered as a success.
 func TestIYS_TooLateAndAlreadyHeld(t *testing.T) {
 	t.Parallel()
 	var logs logSink
@@ -256,8 +257,20 @@ func TestIYS_TooLateAndAlreadyHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	sub, _ := e.store.SubmissionOf(ctx, lateID)
-	if sub.Status != consent.SubmissionFailed || sub.LastError == nil || !strings.Contains(*sub.LastError, "three business days") {
-		t.Fatalf("late grant submission = %+v", sub)
+	if sub.Status != consent.SubmissionCancelled || sub.LastError == nil || !strings.Contains(*sub.LastError, "three business days") ||
+		sub.SentAt != nil {
+		t.Fatalf("late grant submission = %+v, want cancelled", sub)
+	}
+	attempts := sub.Attempts
+	e.clk.Advance(24 * time.Hour)
+	if err := e.job(t, consent.ReconcileJobName).Handle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sub, _ = e.store.SubmissionOf(ctx, lateID); sub.Attempts != attempts {
+		t.Fatalf("a too late grant was sent again: %+v", sub)
+	}
+	if got := e.renewals(t, "student"); !slices.Equal(got, []consent.Purpose{consent.PurposeCommercialEmail}) {
+		t.Fatalf("purposes to renew = %v, want commercial_email", got)
 	}
 	if got := alarmCount(e, consent.IYSAlarmTooLate); got != 1 || !strings.Contains(logs.String(), `"iys_alarm":"too_late"`) {
 		t.Fatalf("too_late alarms = %d; logs %s", got, logs.String())

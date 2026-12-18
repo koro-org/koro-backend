@@ -64,6 +64,8 @@ type ConsentStateDTO struct {
 	ScopeID     string    `json:"scope_id,omitempty" format:"uuid"`
 	State       string    `json:"state" enum:"granted,withdrawn" doc:"The newest act decides"`
 	Since       time.Time `json:"since"`
+
+	RenewalRequired bool `json:"renewal_required" doc:"true only for a granted commercial message purpose that no longer counts: İYS (the commercial message registry) did not get it within three business days, e.g. because the e-mail address was verified later. No commercial message is sent on it. Show the current consent text again, unchecked, and record a new grant with recordMyConsent; a new grant or a withdrawal ends it."`
 }
 
 // MyConsentsDTO is the body of listMyConsents.

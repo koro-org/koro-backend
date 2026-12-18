@@ -202,7 +202,7 @@ func TestWire_ConsentOneClickUnsubscribe(t *testing.T) {
 		t.Fatal("consent links are not wired with CONSENT_UNSUBSCRIBE_BASE_URL")
 	}
 	ctx := t.Context()
-	uid := uuid.NewV7()
+	uid := iysWireUser(t, c, "tek.tik@ogrenci.example.test") // verified: only then does the consent count (BE-267, BE-271)
 	purpose, now := consent.PurposeCommercialEmail, time.Now().UTC().Truncate(time.Microsecond)
 	body := "Ticari elektronik ileti izni (wiring testi)\n"
 	text := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindConsentText, PurposeCode: &purpose, Audience: consent.AudienceAll,
@@ -342,7 +342,7 @@ func TestWire_ConsentIYSStatusSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	uid, purpose := uuid.NewV7(), consent.PurposeCommercialEmail
+	uid, purpose := iysWireUser(t, c, "durum.esleme@ogrenci.example.test"), consent.PurposeCommercialEmail
 	grantCommercial(t, c, uid, purpose)
 	filter := consentFilter{c: c.consent.svc} // notify's port; outreach calls the same method
 	if _, err := filter.FilterActive(ctx, []uuid.UUID{uid}, string(purpose)); !errors.Is(err, consent.ErrIYSSyncStale) {

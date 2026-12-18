@@ -208,8 +208,17 @@ func ValidType(t Type) bool { return t == Email || t == Message || t == Call }
 
 // RegistrationDeadline is the end of the third business day after
 // consentDate in Turkish time (Yönetmelik m.7/11, m.4/1-i: weekends are not
-// business days). Public holidays are not modelled: the doubles use it to
-// refuse older consents as İYS does (H467); İYS's own calendar decides live.
+// business days): from this instant on İYS refuses the consent (H467).
+//
+// Public holidays are not modelled on purpose. They are not business days
+// either, but the religious ones move every year and the half days and the
+// extra days the government grants are announced late: a list would have to
+// be maintained, and a stale one fails silently. Leaving them out errs on
+// one side only: every holiday postpones İYS's deadline, so this one is
+// never later than İYS's. consent treats a grant past it as too late
+// (BE-271) and asks the user again, at worst a few days early; İYS's own
+// calendar still decides what is sent before it (ErrTooLate). The doubles
+// refuse older consents by it as İYS does.
 func RegistrationDeadline(consentDate time.Time) time.Time {
 	loc := clock.Istanbul()
 	d := consentDate.In(loc)

@@ -32,6 +32,19 @@ type submissionStore interface {
 	// CancelHeld cancels every held submission of the consents of userIDs
 	// with reason as last_error and returns how many (BE-267).
 	CancelHeld(ctx context.Context, userIDs []uuid.UUID, reason string) (int, error)
+	// IYSGrants returns those of userIDs whose newest unscoped row of
+	// purpose is a grant, once each and in ascending user ID order, with
+	// the date of the grant and the status of its submission (BE-271:
+	// whether the grant counts for commercial messages).
+	IYSGrants(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) ([]IYSGrant, error)
+}
+
+// IYSGrant is the grant in the ledger of a user with the status of its İYS
+// submission ("" when it has none).
+type IYSGrant struct {
+	UserID     uuid.UUID
+	OccurredAt time.Time
+	Status     SubmissionStatus
 }
 
 // HeldQuery pages Store.HeldSubmissions.

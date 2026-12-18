@@ -32,6 +32,11 @@
 //     (consent.submission_released → delivery), an account erased first
 //     cancels it (CancelHeldIYS, or consent.iys_reconcile). The ledger row
 //     itself never waits.
+//   - A commercial grant counts only while İYS has it or can still take it
+//     in time (iys_deadline.go, BE-271, T-471): an approval whose address
+//     was verified after İYS's three business days is never sent, counts
+//     for no commercial message and is the subject's to renew
+//     (listMyConsents, renewal_required).
 //   - Every commercial e-mail carries a one-click unsubscribe link
 //     (unsubscribe.go, BE-062, BE-153): an opaque, expiring token per
 //     e-mail whose digest maps to the user and the purpose; following it
@@ -84,7 +89,10 @@ type Recorder interface {
 
 // Checker answers whether a user's consent is in force (01 §4.3). The
 // newest row of (user, purpose, scope) decides; an inactive purpose is never
-// in force.
+// in force. A grant of an İYS purpose (commercial e-mail, SMS) must also
+// have reached İYS, or still be able to in time (iys_deadline.go, BE-271):
+// every sender and targeting of commercial messages asks here, never the
+// ledger.
 type Checker interface {
 	// HasActive reports whether userID's current consent for purpose (and
 	// scopeID, for per-registration purposes; nil otherwise) is a grant.

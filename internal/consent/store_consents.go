@@ -29,7 +29,10 @@ type consentStore interface {
 	// GrantedChains returns up to limit newest unscoped rows of purpose that
 	// are grants (one per user: the consent in force), with a user ID
 	// greater than after, in ascending user ID order
-	// (consent.iys_status_sync, BE-103).
+	// (consent.iys_status_sync, BE-103). A grant whose İYS submission is
+	// held or cancelled is left out: İYS never got it, so there is nothing
+	// to reconcile and no reason to ask İYS about the address (BE-267,
+	// BE-271).
 	GrantedChains(ctx context.Context, purpose Purpose, after uuid.UUID, limit int) ([]Consent, error)
 	// ListConsents returns up to q.Limit rows of a user, newest first
 	// (occurred_at DESC, id DESC), after q.After.

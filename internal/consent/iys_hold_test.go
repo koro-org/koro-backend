@@ -77,7 +77,8 @@ func (e *env) submission(t *testing.T, consentID uuid.UUID) consent.Submission {
 // TestIYSHold_UnverifiedRecipientIsNotSent (BE-267, T-465): the commercial
 // consent of an account whose address nobody proved is recorded as always,
 // but its İYS submission is held: neither consent.submit_iys nor
-// consent.iys_reconcile sends it.
+// consent.iys_reconcile sends it, and it counts for no commercial message
+// until the address is verified (BE-271).
 func TestIYSHold_UnverifiedRecipientIsNotSent(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -87,8 +88,11 @@ func TestIYSHold_UnverifiedRecipientIsNotSent(t *testing.T) {
 	e.recipients.set(user, consent.RecipientUnverified)
 	id := e.record(t, grant(user, text, consent.ChannelWeb))
 
-	if ok, err := e.svc.HasActive(ctx, user, consent.PurposeCommercialEmail, nil); err != nil || !ok {
-		t.Fatalf("the ledger did not record the grant: %v, %v", ok, err)
+	if c := e.latestOf(t, user, consent.PurposeCommercialEmail); c.ID != id || c.Action != consent.Granted {
+		t.Fatalf("the ledger did not record the grant: %+v", c)
+	}
+	if ok, err := e.svc.HasActive(ctx, user, consent.PurposeCommercialEmail, nil); err != nil || ok {
+		t.Fatalf("HasActive of an unverified address = %v, %v; want no commercial message yet", ok, err)
 	}
 	if sub := e.submission(t, id); sub.Status != consent.SubmissionHeld || sub.Attempts != 0 || sub.SentAt != nil {
 		t.Fatalf("submission = %+v, want held", sub)

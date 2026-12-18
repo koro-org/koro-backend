@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -403,14 +404,16 @@ func (s gormStore) GrantedAmong(ctx context.Context, purpose Purpose, userIDs []
 
 // GrantedChains implements Store over the consent_current view: the
 // purpose_code, scope_id and user_id predicates are pushed into the
-// DISTINCT ON (they are its keys; consents_current_idx), action is
-// filtered after it.
+// DISTINCT ON (they are its keys; consents_current_idx), action and the
+// submission are filtered after it.
 //
 // cross-org: platform job over every user.
 func (s gormStore) GrantedChains(ctx context.Context, purpose Purpose, after uuid.UUID, limit int) ([]Consent, error) {
 	var rows []consentRow
 	err := db.Conn(ctx, s.orm).Table("consent_current").Select(consentCols).
 		Where("purpose_code = ? AND scope_id IS NULL AND action = 'granted' AND user_id > ?", string(purpose), after).
+		Where(`NOT EXISTS (SELECT 1 FROM iys_submissions s WHERE s.consent_id = consent_current.id
+			AND s.status IN ('held','cancelled'))`).
 		Order("user_id").Limit(max(limit, 1)).Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("consent: granted chains: %w", err)
@@ -592,6 +595,42 @@ func (s gormStore) CancelHeld(ctx context.Context, userIDs []uuid.UUID, reason s
 		n += int(res.RowsAffected)
 	}
 	return n, nil
+}
+
+// iysGrantRow is a grant in the ledger with its submission's status.
+type iysGrantRow struct {
+	UserID     uuid.UUID `gorm:"column:user_id"`
+	OccurredAt time.Time `gorm:"column:occurred_at"`
+	Status     *string   `gorm:"column:status"`
+}
+
+// IYSGrants implements Store over the consent_current view (its keys are
+// pushed into the DISTINCT ON, as in GrantedAmong) and the submission of
+// each row (iys_submissions_consent_id_uq), in batches of grantedBatch
+// users.
+//
+// cross-org: personal ledger addressed by user.
+func (s gormStore) IYSGrants(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) ([]IYSGrant, error) {
+	ids := sortedIDs(userIDs)
+	out := make([]IYSGrant, 0, len(ids))
+	for batch := range slices.Chunk(ids, grantedBatch) {
+		var rows []iysGrantRow
+		err := db.Conn(ctx, s.orm).Table("consent_current c").Select("c.user_id, c.occurred_at, s.status").
+			Joins("LEFT JOIN iys_submissions s ON s.consent_id = c.id").
+			Where("c.purpose_code = ? AND c.scope_id IS NULL AND c.action = 'granted' AND c.user_id IN ?", string(purpose), batch).
+			Order("c.user_id").Find(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("consent: iys grants: %w", err)
+		}
+		for _, r := range rows {
+			g := IYSGrant{UserID: r.UserID, OccurredAt: r.OccurredAt.UTC()}
+			if r.Status != nil {
+				g.Status = SubmissionStatus(*r.Status)
+			}
+			out = append(out, g)
+		}
+	}
+	return out, nil
 }
 
 // IYSSync implements Store.

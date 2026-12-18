@@ -3,12 +3,15 @@ package ingest
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -246,7 +249,274 @@ func TestFetch_SocialAndShortenerHostsNeverFetched(t *testing.T) {
 	if err != nil || p.Status != 200 || !strings.HasSuffix(p.URL, "/etkinlikler") {
 		t.Fatalf("same-site redirect = %+v %v", p, err)
 	}
-	if club.Load() != 4 {
-		t.Fatalf("club site requests = %d, want 4", club.Load())
+	// Four pages and the robots.txt asked for /etkinlikler (BE-249).
+	if club.Load() != 5 {
+		t.Fatalf("club site requests = %d, want 5", club.Load())
+	}
+}
+
+// robotsWeb is a local web of several hosts for the redirect tests: every
+// name reaches one loopback server, which answers by host and path and
+// records the requests ("host/path") in order. A route is a status, a body
+// or a redirect target; an unknown path is a 404 (robots.txt: allow all).
+type robotsWeb struct {
+	routes map[string]robotsRoute
+
+	mu   sync.Mutex
+	seen []string
+}
+
+type robotsRoute struct {
+	status   int
+	location string
+	ctype    string
+	body     string
+}
+
+func (w *robotsWeb) requests() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.seen)
+}
+
+func newRobotsWeb(t *testing.T, routes map[string]robotsRoute) (*robotsWeb, *HTTPFetcher) {
+	t.Helper()
+	web := &robotsWeb{routes: routes}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Host + r.URL.RequestURI()
+		web.mu.Lock()
+		web.seen = append(web.seen, key)
+		web.mu.Unlock()
+		route, ok := web.routes[key]
+		switch {
+		case !ok:
+			w.WriteHeader(http.StatusNotFound)
+		case route.location != "":
+			http.Redirect(w, r, route.location, http.StatusFound)
+		default:
+			if route.ctype == "" {
+				route.ctype = "text/html"
+			}
+			w.Header().Set("Content-Type", route.ctype)
+			w.WriteHeader(max(route.status, http.StatusOK))
+			_, _ = w.Write([]byte(route.body))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	f := newHTTPFetcher(testFetcherConfig(), func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, u.Host)
+	})
+	return web, f
+}
+
+// TestFetch_RedirectTargetAsksRobots (BE-249, DOC-004 K-f): every hop of a
+// redirect chain is asked of its own host's robots.txt, with its own path
+// and query, before the request is sent: a refused hop is never requested.
+func TestFetch_RedirectTargetAsksRobots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		routes map[string]robotsRoute
+		never  string // must not be requested
+	}{
+		{"another host", map[string]robotsRoute{
+			"a.example.org/start":      {location: "http://b.example.org/closed/x"},
+			"b.example.org/robots.txt": {body: "User-agent: KoroBot\nDisallow: /closed\n"},
+			"b.example.org/closed/x":   {body: "read"},
+		}, "b.example.org/closed/x"},
+		{"same host, another path", map[string]robotsRoute{
+			"a.example.org/robots.txt": {body: "User-agent: *\nDisallow: /closed\n"},
+			"a.example.org/start":      {location: "/closed/x"},
+			"a.example.org/closed/x":   {body: "read"},
+		}, "a.example.org/closed/x"},
+		{"the query counts", map[string]robotsRoute{
+			"a.example.org/robots.txt":   {body: "User-agent: *\nDisallow: /*?print=\n"},
+			"a.example.org/start":        {location: "/page?print=1"},
+			"a.example.org/page?print=1": {body: "read"},
+		}, "a.example.org/page?print=1"},
+		{"a middle hop", map[string]robotsRoute{
+			"a.example.org/start":      {location: "http://b.example.org/via"},
+			"b.example.org/robots.txt": {body: "User-agent: *\nDisallow: /via\n"},
+			"b.example.org/via":        {location: "http://c.example.org/open"},
+			"c.example.org/open":       {body: "read"},
+		}, "b.example.org/via"},
+		{"the last hop", map[string]robotsRoute{
+			"a.example.org/start":      {location: "http://b.example.org/via"},
+			"b.example.org/via":        {location: "http://c.example.org/closed"},
+			"c.example.org/robots.txt": {body: "User-agent: *\nDisallow: /\n"},
+			"c.example.org/closed":     {body: "read"},
+		}, "c.example.org/closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			web, f := newRobotsWeb(t, tc.routes)
+			start := "http://a.example.org/start"
+			if v, err := f.Robots(t.Context(), start); err != nil || !v.Allowed {
+				t.Fatalf("start = %+v %v, want allowed", v, err)
+			}
+			p, err := f.Fetch(t.Context(), FetchRequest{URL: start, Accept: acceptHTML})
+			if !errors.Is(err, ErrRobotsDenied) || p.Status != 0 || len(p.Body) != 0 {
+				t.Errorf("fetch = %q %v, want ErrRobotsDenied", p.Body, err)
+			}
+			if seen := web.requests(); slices.Contains(seen, tc.never) {
+				t.Errorf("refused hop requested: %v", seen)
+			}
+		})
+	}
+}
+
+// TestFetch_RedirectRobotsAllowedAndCached (BE-249): an allowed chain is
+// read to its end; a host's robots.txt is asked once before its first page
+// and kept for the next hop and the next fetch; a missing one (404) allows.
+func TestFetch_RedirectRobotsAllowedAndCached(t *testing.T) {
+	t.Parallel()
+	web, f := newRobotsWeb(t, map[string]robotsRoute{
+		"a.example.org/start":      {location: "http://b.example.org/one"},
+		"b.example.org/robots.txt": {body: "User-agent: *\nDisallow: /closed\n"},
+		"b.example.org/one":        {location: "/two"},
+		"b.example.org/two":        {body: "read"},
+	})
+	for range 2 {
+		p, err := f.Fetch(t.Context(), FetchRequest{URL: "http://a.example.org/start", Accept: acceptHTML})
+		if err != nil || string(p.Body) != "read" || p.URL != "http://b.example.org/two" {
+			t.Fatalf("fetch = %+v %v", p, err)
+		}
+	}
+	want := []string{"a.example.org/start", "b.example.org/robots.txt", "b.example.org/one", "b.example.org/two",
+		"a.example.org/start", "b.example.org/one", "b.example.org/two"}
+	if seen := web.requests(); !slices.Equal(seen, want) {
+		t.Fatalf("requests = %v, want %v", seen, want)
+	}
+}
+
+// TestFetch_RedirectRobotsUnreachable (BE-249): a target whose robots.txt
+// answers 5xx is not requested this time, as for a source's own host; it is
+// asked again on the next fetch (a failure is not kept).
+func TestFetch_RedirectRobotsUnreachable(t *testing.T) {
+	t.Parallel()
+	web, f := newRobotsWeb(t, map[string]robotsRoute{
+		"a.example.org/start":      {location: "http://b.example.org/page"},
+		"b.example.org/robots.txt": {status: http.StatusServiceUnavailable},
+		"b.example.org/page":       {body: "read"},
+	})
+	for range 2 {
+		if _, err := f.Fetch(t.Context(), FetchRequest{URL: "http://a.example.org/start"}); !errors.Is(err, ErrRobotsUnreachable) {
+			t.Fatalf("fetch = %v, want ErrRobotsUnreachable", err)
+		}
+	}
+	want := []string{"a.example.org/start", "b.example.org/robots.txt", "a.example.org/start", "b.example.org/robots.txt"}
+	if seen := web.requests(); !slices.Equal(seen, want) {
+		t.Fatalf("requests = %v, want %v", seen, want)
+	}
+}
+
+// TestFetch_RedirectGuardBeforeRobots (BE-249): the guard comes first. A
+// target it refuses (private address, social network, odd port) gets no
+// robots.txt request either, and a page's chain keeps its bound.
+func TestFetch_RedirectGuardBeforeRobots(t *testing.T) {
+	t.Parallel()
+	for _, to := range []string{"http://169.254.169.254/latest/meta-data/", "http://www.instagram.com/kulup/",
+		"http://b.example.org:8080/x", "http://intranet/x"} {
+		web, f := newRobotsWeb(t, map[string]robotsRoute{"a.example.org/start": {location: to}})
+		if _, err := f.Fetch(t.Context(), FetchRequest{URL: "http://a.example.org/start"}); !errors.Is(err, ErrBlocked) {
+			t.Errorf("redirect to %s = %v, want ErrBlocked", to, err)
+		}
+		if seen := web.requests(); len(seen) != 1 {
+			t.Errorf("redirect to %s requested %v", to, seen)
+		}
+	}
+	web, f := newRobotsWeb(t, map[string]robotsRoute{"a.example.org/loop": {location: "/loop"}})
+	if _, err := f.Fetch(t.Context(), FetchRequest{URL: "http://a.example.org/loop"}); !errors.Is(err, ErrBlocked) {
+		t.Errorf("loop = %v, want ErrBlocked", err)
+	}
+	pages := slices.DeleteFunc(web.requests(), func(s string) bool { return strings.HasSuffix(s, "/robots.txt") })
+	if len(pages) != maxPageRequests {
+		t.Errorf("loop requested %d pages, want %d", len(pages), maxPageRequests)
+	}
+}
+
+// TestRobots_RedirectedRobotsFile (BE-249; RFC 9309 §2.3.1.2): a robots.txt
+// is followed through five redirects, to another host without asking there,
+// and its rules hold for the host first asked; a sixth redirect or a target
+// the guard refuses leaves it unreachable (nothing is fetched).
+func TestRobots_RedirectedRobotsFile(t *testing.T) {
+	t.Parallel()
+	_, f := newRobotsWeb(t, map[string]robotsRoute{
+		"a.example.org/robots.txt":    {location: "http://www.example.org/r1"},
+		"www.example.org/robots.txt":  {body: "User-agent: *\nDisallow: /\n"},
+		"www.example.org/r1":          {location: "/r2"},
+		"www.example.org/r2":          {location: "/r3"},
+		"www.example.org/r3":          {location: "/r4"},
+		"www.example.org/r4":          {location: "/r5"},
+		"www.example.org/r5":          {body: "User-agent: *\nDisallow: /closed\n"},
+		"six.example.org/robots.txt":  {location: "http://six.example.org/r0"},
+		"six.example.org/r0":          {location: "http://www.example.org/r1"},
+		"ig.example.org/robots.txt":   {location: "http://www.instagram.com/robots.txt"},
+		"gone.example.org/robots.txt": {location: "/missing"},
+	})
+	for _, tc := range []struct {
+		url  string
+		want RobotsVerdict
+	}{
+		{"http://a.example.org/open", RobotsVerdict{Allowed: true}},
+		{"http://a.example.org/closed/x", RobotsVerdict{}},
+		{"http://www.example.org/open", RobotsVerdict{}}, // its own file, not the one a's leads to
+		{"http://six.example.org/open", RobotsVerdict{Unreachable: true}},
+		{"http://ig.example.org/open", RobotsVerdict{Unreachable: true}},
+		{"http://gone.example.org/open", RobotsVerdict{Allowed: true}},
+	} {
+		if v, err := f.Robots(t.Context(), tc.url); err != nil || v != tc.want {
+			t.Errorf("Robots(%s) = %+v %v, want %+v", tc.url, v, err, tc.want)
+		}
+	}
+}
+
+// TestFetch_ProviderMediaRobots (BE-249): an image address a provider
+// answered with is not asked of robots.txt while its redirects stay on the
+// platforms' CDNs; a redirect leaving them is asked like any page; without
+// the flag the CDN is asked too.
+func TestFetch_ProviderMediaRobots(t *testing.T) {
+	t.Parallel()
+	_, f := newRobotsWeb(t, map[string]robotsRoute{
+		"b.example.org/robots.txt": {body: "User-agent: *\nDisallow: /\n"},
+	})
+	cdn, _ := url.Parse("https://scontent.cdninstagram.com/v/a.jpg")
+	web, _ := url.Parse("http://b.example.org/a.jpg")
+	media := FetchRequest{ProviderMedia: true}
+	if err := f.hopAllowed(t.Context(), media, cdn); err != nil {
+		t.Errorf("a hop within the CDN = %v, want no robots question", err)
+	}
+	if err := f.hopAllowed(t.Context(), media, web); !errors.Is(err, ErrRobotsDenied) {
+		t.Errorf("a hop off the CDN = %v, want ErrRobotsDenied", err)
+	}
+	// The test server speaks no TLS: the https robots.txt is unreachable,
+	// which shows it was asked.
+	if err := f.hopAllowed(t.Context(), FetchRequest{}, cdn); !errors.Is(err, ErrRobotsUnreachable) {
+		t.Errorf("a page's hop to the CDN = %v, want its robots.txt asked", err)
+	}
+}
+
+// requestRecorder is a Fetcher that records its requests and answers 404.
+type requestRecorder struct{ reqs []FetchRequest }
+
+func (r *requestRecorder) Robots(context.Context, string) (RobotsVerdict, error) {
+	return RobotsVerdict{}, errors.New("robots.txt asked for a provider's image")
+}
+
+func (r *requestRecorder) Fetch(_ context.Context, req FetchRequest) (Page, error) {
+	r.reqs = append(r.reqs, req)
+	return Page{URL: req.URL, Status: http.StatusNotFound}, nil
+}
+
+// TestPostImages_MarksProviderMedia (BE-249): a post's images are fetched
+// as a provider's media, only from the CDNs.
+func TestPostImages_MarksProviderMedia(t *testing.T) {
+	t.Parallel()
+	rec := &requestRecorder{}
+	s := &service{d: Deps{Fetcher: rec, Log: slog.New(slog.DiscardHandler)}}
+	s.postImages(t.Context(), Source{}, []string{"https://scontent.cdninstagram.com/a.jpg", "https://b.example.org/a.jpg"})
+	if len(rec.reqs) != 1 || !rec.reqs[0].ProviderMedia || !cdnImage(rec.reqs[0].URL) {
+		t.Fatalf("requests = %+v, want the CDN image as provider media", rec.reqs)
 	}
 }

@@ -310,6 +310,44 @@ func TestPipeline_RobotsFailuresAndHostGap(t *testing.T) {
 	}
 }
 
+// TestPipeline_RedirectRobotsOutcomes (BE-249): a redirect to an address
+// its robots.txt refuses ends like a source robots.txt refuses (robots_denied,
+// paused until an admin); a target whose robots.txt is unreachable is a
+// failed run that pauses nothing yet.
+func TestPipeline_RedirectRobotsOutcomes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ingest.Config{FailLimit: 5})
+	uni := e.university(t, "YTU", "Yıldız Teknik Üniversitesi", "yildiz.example.org")
+	for _, tc := range []struct {
+		host, code string
+		err        error
+		outcome    ingest.Outcome
+		paused     bool
+	}{
+		{"denied.example.org", "", ingest.ErrRobotsDenied, ingest.OutcomeRobotsDenied, true},
+		{"unreachable.example.org", "robots_unreachable", ingest.ErrRobotsUnreachable, ingest.OutcomeFetchError, false},
+	} {
+		src := e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage,
+			URL: "https://" + tc.host + "/etkinlikler", UniversityID: uni.ID})
+		e.fetch.Fail(src.URL, tc.err)
+		e.run(t)
+		got, err := e.svc.AdminGetSource(t.Context(), admin(t), src.ID)
+		if err != nil || len(got.Runs) != 1 {
+			t.Fatalf("%s = %+v %v", tc.host, got, err)
+		}
+		run, code := got.Runs[0], ""
+		if run.ErrorCode != nil {
+			code = *run.ErrorCode
+		}
+		if run.Outcome != tc.outcome || code != tc.code || got.Source.FailCount != 1 || got.Source.Enabled == tc.paused {
+			t.Errorf("%s: outcome %s code %q source %+v", tc.host, run.Outcome, code, got.Source)
+		}
+		if tc.paused && (got.Source.PausedReason == nil || *got.Source.PausedReason != ingest.PausedRobots) {
+			t.Errorf("%s: paused reason %v, want robots", tc.host, got.Source.PausedReason)
+		}
+	}
+}
+
 func hasCounter(cs []ingest.Counter, name, label string, atLeast int64) bool {
 	for _, c := range cs {
 		if c.Name == name && c.Label == label && c.Value >= atLeast {

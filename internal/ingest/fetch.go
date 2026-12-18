@@ -28,6 +28,12 @@ var (
 	ErrTooLarge = errors.New("ingest: response too large")
 	// ErrContentType: the answer is not a type the adapter reads.
 	ErrContentType = errors.New("ingest: unexpected content type")
+	// ErrRobotsDenied: the robots.txt of a redirect's target refuses it;
+	// the target was not requested (BE-249).
+	ErrRobotsDenied = errors.New("ingest: robots.txt refuses the redirect target")
+	// ErrRobotsUnreachable: the robots.txt of a redirect's target answered
+	// 5xx or not at all; the target was not requested (BE-249).
+	ErrRobotsUnreachable = errors.New("ingest: robots.txt of the redirect target unreachable")
 )
 
 // FetcherConfig configures HTTPFetcher.
@@ -46,8 +52,13 @@ type FetcherConfig struct {
 // robotsAgent is the product token matched in robots.txt groups.
 const robotsAgent = "korobot"
 
-// maxRedirects bounds a redirect chain.
-const maxRedirects = 5
+// maxPageRequests bounds the redirect chain of a page, its first request
+// included.
+const maxPageRequests = 5
+
+// maxRobotsRequests bounds the chain of a robots.txt: the first request and
+// the five redirects a crawler should follow (RFC 9309 §2.3.1.2).
+const maxRobotsRequests = 1 + 5
 
 // maxRobotsBytes bounds a robots.txt (Google's limit is 500 KiB).
 const maxRobotsBytes = 512 << 10
@@ -61,6 +72,13 @@ const maxRobotsBytes = 512 << 10
 // and dialled through the same guard; DNS rebinding cannot slip through).
 // robots.txt is read once per host per RobotsTTL (a 4xx means "allow all",
 // a 5xx or a network error "disallow" for this run, RFC 9309 §2.3.1).
+//
+// The pipeline asks Robots for the URL it fetches; Fetch asks it for every
+// redirect target, on the same host too, before the target is requested
+// (BE-249; hopAllowed). A robots.txt that redirects itself is followed to
+// another host without asking there, and its rules hold for the host first
+// asked (§2.3.1.2); a chain too long or refused by the guard counts as
+// unreachable.
 type HTTPFetcher struct {
 	cfg    FetcherConfig
 	client *http.Client
@@ -98,12 +116,7 @@ func newHTTPFetcher(cfg FetcherConfig, dial func(ctx context.Context, network, a
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   cfg.Timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return fmt.Errorf("%w: too many redirects", ErrBlocked)
-			}
-			return checkURL(req.URL)
-		},
+		// CheckRedirect: per request (get, fetchPolicy).
 	}
 	return &HTTPFetcher{cfg: cfg, client: client, robots: map[string]robotsEntry{}}
 }
@@ -191,7 +204,7 @@ func profileHost(host string) bool {
 // checkURL refuses what the guard never fetches: another scheme, user
 // info, a port other than the scheme's, an IP literal of a non-public
 // address, a host without a dot ("localhost", intranet names), a social
-// network or a link shortener (profileHost). CheckRedirect runs it on every
+// network or a link shortener (profileHost). get runs it on every redirect
 // hop, so a club site redirecting to Instagram or to a short link is
 // refused (ErrBlocked) instead of read.
 func checkURL(u *url.URL) error {
@@ -270,7 +283,8 @@ func (f *HTTPFetcher) Robots(ctx context.Context, rawURL string) (RobotsVerdict,
 // loadRobots fetches key/robots.txt: 2xx parsed, 4xx allow all, anything
 // else "unreachable" (disallow).
 func (f *HTTPFetcher) loadRobots(ctx context.Context, key string) robotsEntry {
-	p, err := f.get(ctx, FetchRequest{URL: key + "/robots.txt"}, maxRobotsBytes)
+	p, err := f.get(ctx, FetchRequest{URL: key + "/robots.txt"},
+		fetchPolicy{maxBytes: maxRobotsBytes, maxRequests: maxRobotsRequests})
 	switch {
 	case err != nil:
 		return robotsEntry{fail: true}
@@ -284,7 +298,8 @@ func (f *HTTPFetcher) loadRobots(ctx context.Context, key string) robotsEntry {
 
 // Fetch implements Fetcher.
 func (f *HTTPFetcher) Fetch(ctx context.Context, req FetchRequest) (Page, error) {
-	p, err := f.get(ctx, req, f.cfg.MaxBytes)
+	p, err := f.get(ctx, req, fetchPolicy{maxBytes: f.cfg.MaxBytes, maxRequests: maxPageRequests,
+		hop: func(ctx context.Context, u *url.URL) error { return f.hopAllowed(ctx, req, u) }})
 	if err != nil || p.Status < 200 || p.Status > 299 || len(req.Accept) == 0 {
 		return p, err
 	}
@@ -294,8 +309,41 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, req FetchRequest) (Page, error)
 	return p, nil
 }
 
-// get performs one guarded GET.
-func (f *HTTPFetcher) get(ctx context.Context, req FetchRequest, maxBytes int64) (Page, error) {
+// hopAllowed asks the robots.txt of a redirect target's own host (its own
+// path and query) whether req may go on to u. A provider's media stays
+// exempt while it is on a platform's CDN (FetchRequest.ProviderMedia).
+func (f *HTTPFetcher) hopAllowed(ctx context.Context, req FetchRequest, u *url.URL) error {
+	if req.ProviderMedia && cdnImage(u.String()) {
+		return nil
+	}
+	v, err := f.Robots(ctx, u.String())
+	switch {
+	case err != nil:
+		return err
+	case v.Unreachable:
+		return ErrRobotsUnreachable
+	case !v.Allowed:
+		return ErrRobotsDenied
+	}
+	return nil
+}
+
+// fetchPolicy bounds one get. The guard (checkURL, the dialer) is not part
+// of it: it holds for every request.
+type fetchPolicy struct {
+	maxBytes int64
+	// maxRequests bounds the redirect chain, the first request included.
+	maxRequests int
+	// hop, when set, decides on a redirect target the guard let through,
+	// before it is requested.
+	hop func(ctx context.Context, u *url.URL) error
+}
+
+// get performs one guarded GET, its redirects (and what hop asks for them)
+// within one Timeout.
+func (f *HTTPFetcher) get(ctx context.Context, req FetchRequest, pol fetchPolicy) (Page, error) {
+	ctx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
+	defer cancel()
 	u, err := url.Parse(req.URL)
 	if err != nil {
 		return Page{}, fmt.Errorf("%w: malformed URL", ErrBlocked)
@@ -316,10 +364,22 @@ func (f *HTTPFetcher) get(ctx context.Context, req FetchRequest, maxBytes int64)
 	if req.LastModified != "" {
 		r.Header.Set("If-Modified-Since", req.LastModified)
 	}
-	resp, err := f.client.Do(r)
+	client := *f.client // the transport is shared, the redirect policy is this request's
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= pol.maxRequests {
+			return fmt.Errorf("%w: too many redirects", ErrBlocked)
+		}
+		if err := checkURL(next.URL); err != nil || pol.hop == nil {
+			return err
+		}
+		return pol.hop(ctx, next.URL)
+	}
+	resp, err := client.Do(r)
 	if err != nil {
-		if errors.Is(err, ErrBlocked) {
-			return Page{}, ErrBlocked
+		for _, refusal := range []error{ErrBlocked, ErrRobotsDenied, ErrRobotsUnreachable} {
+			if errors.Is(err, refusal) {
+				return Page{}, refusal
+			}
 		}
 		return Page{}, err
 	}
@@ -336,14 +396,14 @@ func (f *HTTPFetcher) get(ctx context.Context, req FetchRequest, maxBytes int64)
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		return p, nil
-	case resp.ContentLength > maxBytes:
+	case resp.ContentLength > pol.maxBytes:
 		return p, ErrTooLarge
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, pol.maxBytes+1))
 	if err != nil {
 		return p, err
 	}
-	if int64(len(body)) > maxBytes {
+	if int64(len(body)) > pol.maxBytes {
 		return p, ErrTooLarge
 	}
 	p.Body = body

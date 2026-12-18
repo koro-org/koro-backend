@@ -33,6 +33,9 @@ const (
 	// codeContentMismatch: a club's own site no longer reads as the
 	// club's (health.go); the source pauses (content_mismatch).
 	codeContentMismatch = "content_mismatch"
+	// codeRobotsUnreachable: the robots.txt of the source's host or of a
+	// redirect's target could not be read; nothing is decided.
+	codeRobotsUnreachable = "robots_unreachable"
 )
 
 // TickResult summarises one fetch_due run.
@@ -90,7 +93,7 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 		case errors.Is(err, ErrBlocked):
 			outcome = OutcomeBlocked
 		case err != nil, verdict.Unreachable:
-			outcome, code = OutcomeFetchError, "robots_unreachable"
+			outcome, code = OutcomeFetchError, codeRobotsUnreachable
 		case !verdict.Allowed:
 			outcome, pause = OutcomeRobotsDenied, ptr(PausedRobots)
 		}
@@ -199,6 +202,9 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 	switch {
 	case errors.Is(err, ErrBlocked):
 		st.run.Outcome = OutcomeBlocked
+	case errors.Is(err, ErrRobotsDenied):
+		// A redirect's target (BE-249): as if the source named it (RunDue).
+		st.run.Outcome, st.pause = OutcomeRobotsDenied, ptr(PausedRobots)
 	case err != nil:
 		st.run.Outcome, st.run.ErrorCode = OutcomeFetchError, ptr(fetchErrorCode(err))
 	case page.NotModified:
@@ -275,6 +281,8 @@ func fetchErrorCode(err error) string {
 		return "too_large"
 	case errors.Is(err, ErrContentType):
 		return "content_type"
+	case errors.Is(err, ErrRobotsUnreachable):
+		return codeRobotsUnreachable
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	}

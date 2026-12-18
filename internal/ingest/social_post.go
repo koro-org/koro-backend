@@ -282,14 +282,15 @@ var postImageTypes = []string{"image/jpeg", "image/png", "image/webp"}
 
 // postImages reads a post's images into memory through the SSRF-guarded
 // fetcher, only from the platforms' CDNs (cdnImage); nothing is written to
-// disk or kept after the call. An image that fails is left out.
+// disk or kept after the call. An image that fails is left out. The CDN's
+// robots.txt is not asked (FetchRequest.ProviderMedia).
 func (s *service) postImages(ctx context.Context, src Source, urls []string) []DraftImage {
 	var out []DraftImage
 	for _, u := range urls {
 		if len(out) == maxPostImages || !cdnImage(u) {
 			continue
 		}
-		page, err := s.d.Fetcher.Fetch(ctx, FetchRequest{URL: u, Accept: postImageTypes})
+		page, err := s.d.Fetcher.Fetch(ctx, FetchRequest{URL: u, Accept: postImageTypes, ProviderMedia: true})
 		if err != nil || page.Status < 200 || page.Status > 299 || len(page.Body) == 0 ||
 			len(page.Body) > maxDraftImageBytes {
 			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest social image not read", slog.String("source_id", src.ID.String()),

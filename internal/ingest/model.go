@@ -72,7 +72,7 @@ const (
 	PausedAdmin    PausedReason = "admin"    // a platform admin turned it off
 	PausedFailures PausedReason = "failures" // fail_count reached the limit
 	PausedClaimed  PausedReason = "claimed"  // the club claimed its profile
-	PausedRobots   PausedReason = "robots"   // robots.txt refuses the URL
+	PausedRobots   PausedReason = "robots"   // robots.txt refuses the URL or a redirect's target
 	// PausedContentMismatch: a club's own site no longer reads as the
 	// club's (its name missing, another script, another domain; BE-216,
 	// saha testi B-07): a platform admin checks it before it runs again.
@@ -90,7 +90,7 @@ const (
 	OutcomeOK           Outcome = "ok"            // fetched, parsed, items written
 	OutcomeUnchanged    Outcome = "unchanged"     // same body hash: nothing parsed or extracted
 	OutcomeNotModified  Outcome = "not_modified"  // 304 to the conditional GET
-	OutcomeRobotsDenied Outcome = "robots_denied" // robots.txt refuses the URL: not fetched
+	OutcomeRobotsDenied Outcome = "robots_denied" // robots.txt refuses the URL or a redirect's target: not fetched
 	OutcomeBlocked      Outcome = "blocked"       // SSRF guard: the address is not public
 	OutcomeHTTPError    Outcome = "http_error"    // non-2xx answer
 	OutcomeFetchError   Outcome = "fetch_error"   // network, size, time or content type

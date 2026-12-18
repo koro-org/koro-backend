@@ -57,7 +57,7 @@
 //     failures in a row (alarm log), and a source that used to yield and
 //     yields nothing INGEST_ZERO_YIELD_ALARM runs in a row raises an alarm
 //     ("getiri sıfırlandı": the site changed).
-//   - Politeness: robots.txt, one fetch per host per tick, at least
+//   - Politeness: robots.txt (of every redirect target too), one fetch per host per tick, at least
 //     INGEST_HOST_GAP (and the host's Crawl-delay) between two fetches of a
 //     host, the KoroBot/1.0 User-Agent with the bot page URL.
 //   - Quick import (BE-211, quickimport.go; research Aşama 2): a club's

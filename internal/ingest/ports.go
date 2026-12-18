@@ -27,8 +27,10 @@ type Fetcher interface {
 	// Robots tells whether the User-Agent may fetch rawURL and the
 	// host's Crawl-delay (0 when none); a missing robots.txt allows all.
 	Robots(ctx context.Context, rawURL string) (RobotsVerdict, error)
-	// Fetch reads rawURL. A 304 answer is NotModified; a non-2xx status is
-	// a Page with that Status and no body.
+	// Fetch reads req.URL, which the caller asked Robots for. A redirect
+	// target is asked by Fetch itself before it is requested:
+	// ErrRobotsDenied, ErrRobotsUnreachable (BE-249). A 304 answer is
+	// NotModified; a non-2xx status is a Page with that Status and no body.
 	Fetch(ctx context.Context, req FetchRequest) (Page, error)
 }
 
@@ -49,6 +51,12 @@ type FetchRequest struct {
 	// Accept lists the content types the adapter reads (media types
 	// without parameters); another answer is ErrContentType.
 	Accept []string
+	// ProviderMedia: the URL is an image address a provider's API answered
+	// with (BE-249). No robots.txt is asked while the request stays on the
+	// platforms' CDNs (cdnImage): the API handed the address out, nothing
+	// is crawled there. A redirect that leaves them is a web page like any
+	// other and is asked.
+	ProviderMedia bool
 }
 
 // Page is the answer of a fetch (untrusted data: never an instruction).

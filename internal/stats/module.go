@@ -27,7 +27,7 @@
 //     rule for each of the five queues: org reviews, club claims, content
 //     reports, KVKK requests and student documents.
 //   - The org panels' home page (getOrgHomeSummary, BE-234; home.go) is
-//     any panel role's on its org (k38) and holds only what the caller may
+//     any panel role's on its org (k40) and holds only what the caller may
 //     work: each to-do counter, the next event and the figures are gated
 //     again by the list action of the module that owns them and left out
 //     (not null) when it refuses. Counts and the next event's title and

@@ -30,7 +30,9 @@
 // Fail closed (BE-216, saha testi B-03): only a Publishable extractor (the
 // language model) stores events; the development extractor's findings are
 // counted and dropped, and without a language model (claude without a key:
-// Deps.Extractor nil) the events sources are not even fetched.
+// Deps.Extractor nil) the events pages are still fetched, but only one that
+// states its events field by field (BE-217) is read; another page's run
+// ends extract_error with the error code extractor_off.
 //
 // An unchanged body (same SHA-256) is never sent to the extractor.
 //

@@ -117,7 +117,7 @@ func TestStatsPolicy_CareerStaffReadsUniversityPanel(t *testing.T) {
 	wantErr(t, authz.Can(t.Context(), a, authz.StatsCompanyRead, statsOrg("uni_a", authz.OrgUniversity, false)), authz.ErrForbidden, false)
 }
 
-// TestStatsPolicy_HomeIsEveryPanelRolesOnItsOrg (BE-234, k38): the home
+// TestStatsPolicy_HomeIsEveryPanelRolesOnItsOrg (BE-234, k40): the home
 // page of an org panel is any panel role's on that org whatever its kind
 // (club_admin; recruiter, company_admin; university_rep, career_staff) and
 // platform_admin's; members without a panel role and the other platform

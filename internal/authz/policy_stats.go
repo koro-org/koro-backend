@@ -15,7 +15,7 @@ const TypeStatsPublic = "stats_public"
 //	stats.university.read  S: university_rep, career_staff; platform_admin
 //	stats.queues.read      every platform role (admin surface; BE-196)
 //	stats.home.read        S: the panel roles of the three panels above on the org; platform_admin
-//	                       (not on a sensitive club) (BE-234, k38)
+//	                       (not on a sensitive club) (BE-234, k40)
 //	stats.public_summary.read  P (everyone, anonymous included; BE-232)
 //
 // Resources (03 §3.5): the org panels pass the TypeOrg resource of the
@@ -29,7 +29,7 @@ const TypeStatsPublic = "stats_public"
 // 403 without the role. The queue sizes are open to every platform role:
 // each counter is gated again by its queue's own list action (k37), so the
 // action only says "may ask which of the queues it works are how long".
-// The org panels' home page (stats.home.read, k38) is any panel role's on
+// The org panels' home page (stats.home.read, k40) is any panel role's on
 // its org, whatever the org's kind: the roles are kind-bound, so a club's
 // home is its club_admin's, a company's its recruiter's, company_admin's and
 // owner's, a university's its university_rep's and career_staff's; it
@@ -80,7 +80,7 @@ func statsPolicy() Policy {
 				return gs
 			}
 			org := *r.OrgID
-			home := act == StatsHomeRead // k38: every panel role of the org, whatever its kind
+			home := act == StatsHomeRead // k40: every panel role of the org, whatever its kind
 			if !home && act != StatsClubRead && act != StatsCompanyRead && act != StatsUniversityRead {
 				return nil
 			}

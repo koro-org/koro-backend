@@ -23,7 +23,7 @@ import (
 	"koro/internal/platform/problem"
 )
 
-// The org panels' home page (getOrgHomeSummary; BE-234, k38; 07 §4.7 PA,
+// The org panels' home page (getOrgHomeSummary; BE-234, k40; 07 §4.7 PA,
 // research "kurum panelleri" §4.1): "what should I do today". One read for
 // the three panels: the to-do counters of the org's kind, a club's next
 // event and four figures of the last 30 days. The page holds only what the

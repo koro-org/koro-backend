@@ -34,6 +34,68 @@ func TestStore_SocialContract_Mem(t *testing.T) {
 // event's other sources (replaced on a later sighting, gone with the
 // event); the opt-outs once each.
 func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
+	t.Run("discovered sources", func(t *testing.T) {
+		// BE-223: a discovered source keeps its path and score, may wait for
+		// its match (match_review), the match queue lists the club sources
+		// not verified, and confirming the match is written; a Linktree page
+		// is a club's one-off events source; a score needs a club.
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		club := w.club(t, uni)
+		via, score, reason := ingest.FoundClubSite, 60, ingest.PausedMatchReview
+		a := socialSource(uni, club, "kesif_"+next())
+		a.FoundVia, a.ClubMatchScore, a.PausedReason = &via, &score, &reason
+		if _, created, err := st.InsertSource(ctx, a); err != nil || !created {
+			t.Fatalf("insert discovered = %v %v", created, err)
+		}
+		got, err := st.GetSource(ctx, a.ID)
+		if err != nil || got.FoundVia == nil || *got.FoundVia != via || got.ClubMatchScore == nil || *got.ClubMatchScore != 60 ||
+			got.PausedReason == nil || *got.PausedReason != reason || got.ClubVerified {
+			t.Fatalf("discovered = %+v %v", got, err)
+		}
+		f, tr := false, true
+		q, err := st.ListSources(ctx, ingest.SourceFilter{ClubOrgID: &club, ClubVerified: &f}, nil, 10)
+		if err != nil || len(q) != 1 || q[0].ID != a.ID {
+			t.Fatalf("match queue = %+v %v", q, err)
+		}
+		got.ClubVerified, got.Enabled, got.PausedReason = true, true, nil
+		if err := st.UpdateSource(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if q, _ := st.ListSources(ctx, ingest.SourceFilter{ClubOrgID: &club, ClubVerified: &tr}, nil, 10); len(q) != 1 ||
+			!q[0].ClubVerified {
+			t.Fatalf("verified = %+v", q)
+		}
+		lt := src(uni, ingest.KindEvents, ingest.AdapterLinktree)
+		lt.URL, lt.Host, lt.ClubOrgID, lt.IntervalSeconds = "https://linktr.ee/kesif"+next(), "linktr.ee", &club, 0
+		if _, _, err := st.InsertSource(ctx, lt); err != nil {
+			t.Fatalf("linktree = %v", err)
+		}
+		bad := []func(s *ingest.Source){
+			func(s *ingest.Source) { s.ClubOrgID = nil },
+			func(s *ingest.Source) { s.IntervalSeconds = 86400 },
+		}
+		for i, mut := range bad {
+			x := lt
+			x.ID, x.URL = uuid.NewV7(), "https://linktr.ee/kesifbad"+next()
+			mut(&x)
+			if _, _, err := st.InsertSource(ctx, x); err == nil {
+				t.Errorf("bad linktree %d was stored", i)
+			}
+		}
+		noClub := src(uni, ingest.KindEvents, ingest.AdapterHTMLPage)
+		noClub.ClubMatchScore = &score
+		if _, _, err := st.InsertSource(ctx, noClub); err == nil {
+			t.Error("a score without a club was stored")
+		}
+		over := socialSource(uni, club, "kesif_"+next())
+		over.ClubMatchScore = new(101)
+		if _, _, err := st.InsertSource(ctx, over); err == nil {
+			t.Error("a score over 100 was stored")
+		}
+	})
 	t.Run("social sources", func(t *testing.T) {
 		t.Parallel()
 		st, w := mk(t)

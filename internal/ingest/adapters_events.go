@@ -78,8 +78,13 @@ func (htmlPageAdapter) Parse(_ context.Context, src Source, p Page) (Parsed, err
 		return Parsed{}, fmt.Errorf("%w: %w", errParse, err)
 	}
 	var links []Link
+	var profiles []string
 	if src.ClubOrgID != nil {
 		links = feedLinks(root, p)
+		if src.ParentID == nil {
+			// The club's own site names its accounts (BE-223 discovery path 2).
+			profiles = profileLinks(root, p, true)
+		}
 	}
 	for _, read := range pageEventReaders {
 		if read.eventPageOnly && src.ParentID == nil {
@@ -87,15 +92,15 @@ func (htmlPageAdapter) Parse(_ context.Context, src Source, p Page) (Parsed, err
 		}
 		if out := read.read(p, root); out.stated() || len(out.Links) > 0 {
 			ownPage(src, &out)
-			out.Links = append(out.Links, links...)
+			out.Links, out.Profiles = append(out.Links, links...), profiles
 			return out, nil
 		}
 	}
 	text := nodeText(mainNode(root), false)
 	if utf8.RuneCountInString(text) < minPageText && !mentionsDate(text) {
-		return Parsed{Links: links}, nil
+		return Parsed{Links: links, Profiles: profiles}, nil
 	}
-	return Parsed{Docs: []Document{{URL: p.URL, Text: text}}, Links: links}, nil
+	return Parsed{Docs: []Document{{URL: p.URL, Text: text}}, Links: links, Profiles: profiles}, nil
 }
 
 // feedTypes are the feed media types a page may name.

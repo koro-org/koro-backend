@@ -116,15 +116,29 @@ func Register(api huma.API, svc Service) {
 		h.adminBulkAddSocial)
 
 	op.Register(api, "ingest", huma.Operation{
+		OperationID: "adminImportSocialSources", Method: http.MethodPost, Path: "/admin/ingest/social-sources/import",
+		Summary: "Import a university's club CSV of social accounts", MaxBodyBytes: 2 * MaxSocialImportBytes,
+		Description: "The research's club CSV of one university as it is: each non-empty platform cell (instagram, " +
+			"x_twitter, facebook, linkedin, tiktok, linktree) is a row of adminBulkAddSocialSources for the club of its " +
+			"line (kulup_adi or club_name, matched within the university; club_id when given), reported with its line " +
+			"and column. A name match is not verified (club_verified=false); a Linktree page is read once and the " +
+			"accounts it links wait for their match (match_review). Up to 1000 accounts per file.",
+	}, op.Meta{Action: string(authz.IngestSourceCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
+		h.adminImportSocial)
+
+	op.Register(api, "ingest", huma.Operation{
 		OperationID: "adminGetIngestSource", Method: http.MethodGet, Path: "/admin/ingest/sources/{source_id}",
 		Summary: "Get a collection source with its latest runs",
 	}, op.Meta{Action: string(authz.IngestSourceRead), Surface: op.SurfaceAdmin}, h.adminGetSource)
 
 	op.Register(api, "ingest", huma.Operation{
 		OperationID: "adminUpdateIngestSource", Method: http.MethodPost, Path: "/admin/ingest/sources/{source_id}/settings",
-		Summary: "Enable, disable or reschedule a collection source",
-		Description: "Enabling clears the pause (failures, robots, claimed) and makes the source due now; disabling " +
-			"records paused_reason admin.",
+		Summary: "Enable, disable, reschedule or confirm the club match of a collection source",
+		Description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; " +
+			"disabling records paused_reason admin. club_verified=true confirms a club source's match (the match " +
+			"queue: adminListIngestSources?club_verified=false): what it finds no longer waits for review for its " +
+			"match, and a source waiting for it (match_review) starts unless enabled is given; false withdraws it. " +
+			"422 on body.club_verified for a source of no club.",
 	}, op.Meta{Action: string(authz.IngestSourceUpdate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminUpdateSource)
 
@@ -203,13 +217,35 @@ func (h handler) adminBulkAddSocial(ctx context.Context, in *adminBulkAddSocialI
 	if err != nil {
 		return nil, err
 	}
+	return toBulkOutput(r), nil
+}
+
+type adminImportSocialInput struct {
+	Body SocialImportDTO
+}
+
+func (h handler) adminImportSocial(ctx context.Context, in *adminImportSocialInput) (*bulkSocialOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r, err := h.svc.AdminImportSocialSources(ctx, a, SocialImportInput{UniversityID: httpx.ParseID(in.Body.UniversityID),
+		CSV: in.Body.CSV})
+	if err != nil {
+		return nil, err
+	}
+	return toBulkOutput(r), nil
+}
+
+func toBulkOutput(r BulkSocialResult) *bulkSocialOutput {
 	out := &bulkSocialOutput{Body: BulkSocialResultDTO{Created: r.Created, Existing: r.Existing, Skipped: r.Skipped,
 		Rows: make([]BulkSocialRowDTO, len(r.Rows))}}
 	for i, row := range r.Rows {
-		out.Body.Rows[i] = BulkSocialRowDTO{Index: row.Index, Handle: row.Handle, Status: string(row.Status),
-			Reason: row.Reason, ClubID: row.ClubID, ClubVerified: row.ClubVerified, SourceID: row.SourceID}
+		out.Body.Rows[i] = BulkSocialRowDTO{Index: row.Index, Line: row.Line, Column: row.Column, Handle: row.Handle,
+			Status: string(row.Status), Reason: row.Reason, ClubID: row.ClubID, ClubVerified: row.ClubVerified,
+			SourceID: row.SourceID}
 	}
-	return out, nil
+	return out
 }
 
 type handler struct{ svc Service }
@@ -483,6 +519,7 @@ type adminListSourcesInput struct {
 	Kind         string `query:"kind" enum:"club_list,events,social"`
 	Enabled      string `query:"enabled" enum:"true,false"`
 	Health       string `query:"health" enum:"healthy,silent,failing,paused"`
+	ClubVerified string `query:"club_verified" enum:"true,false" doc:"The club sources whose match is (true) or is not (false: the match queue, BE-223) verified"`
 }
 
 type sourceListOutput struct{ Body IngestSourceList }
@@ -504,13 +541,15 @@ func (h handler) adminListSources(ctx context.Context, in *adminListSourcesInput
 	if err != nil {
 		return nil, err
 	}
-	fp := page.Fingerprint("adminListIngestSources", in.UniversityID, in.ClubID, in.Kind, in.Enabled, in.Health)
+	fp := page.Fingerprint("adminListIngestSources", in.UniversityID, in.ClubID, in.Kind, in.Enabled, in.Health,
+		in.ClubVerified)
 	after, err := idCursor(in.Cursor, fp)
 	if err != nil {
 		return nil, err
 	}
 	p, err := h.svc.AdminListSources(ctx, a, SourceQuery{Filter: SourceFilter{
 		UniversityID: uni, ClubOrgID: club, Kind: Kind(in.Kind), Enabled: optBool(in.Enabled), Health: health,
+		ClubVerified: optBool(in.ClubVerified),
 	}, Limit: in.Limit, After: after})
 	if err != nil {
 		return nil, err
@@ -540,7 +579,7 @@ func (h handler) adminGetSource(ctx context.Context, in *SourcePath) (*sourceOut
 type adminCreateSourceInput struct {
 	Body struct {
 		Kind          string `json:"kind" enum:"club_list,events,social"`
-		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,tiktok_public,linkedin_public"`
+		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,tiktok_public,linkedin_public,linktree"`
 		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed"`
 		Label         string `json:"label" minLength:"1" maxLength:"120"`
 		UniversityID  string `json:"university_id" format:"uuid"`
@@ -600,6 +639,7 @@ type adminUpdateSourceInput struct {
 	Body struct {
 		Enabled       *bool `json:"enabled,omitempty"`
 		IntervalHours *int  `json:"interval_hours,omitempty" minimum:"1" maximum:"720"`
+		ClubVerified  *bool `json:"club_verified,omitempty" doc:"Confirm (true) or withdraw (false) the club match (BE-223)"`
 	}
 }
 
@@ -608,7 +648,7 @@ func (h handler) adminUpdateSource(ctx context.Context, in *adminUpdateSourceInp
 	if err != nil {
 		return nil, err
 	}
-	p := SourcePatch{Enabled: in.Body.Enabled}
+	p := SourcePatch{Enabled: in.Body.Enabled, ClubVerified: in.Body.ClubVerified}
 	if in.Body.IntervalHours != nil {
 		d := time.Duration(*in.Body.IntervalHours) * time.Hour
 		p.Interval = &d

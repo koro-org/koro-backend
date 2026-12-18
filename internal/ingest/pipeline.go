@@ -88,7 +88,9 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 		// A channel read through a VideoFeed is no crawl: its robots.txt is
 		// not asked (BE-262).
 		verdict, err := RobotsVerdict{Allowed: true}, error(nil)
-		if s.videoChannel(src) == "" {
+		// Nor is a Linktree page's: read once for discovery, knowingly
+		// (R-006 §8 K-8; BE-223).
+		if s.videoChannel(src) == "" && src.Adapter != AdapterLinktree {
 			verdict, err = s.d.Fetcher.Robots(ctx, src.URL)
 		}
 		var outcome Outcome
@@ -285,6 +287,17 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest page looks suspect: its events wait for review",
 					slog.String("source_id", src.ID.String()), slog.String("host", src.Host),
 					slog.String("check", string(st.suspect)))
+			}
+		}
+		if len(parsed.Profiles) > 0 && st.suspect == "" {
+			// The accounts the club's page links (BE-223): never from a page
+			// that does not read as the club's.
+			n, err := s.discoverFromPage(ctx, src, parsed.Profiles)
+			if err != nil {
+				return err
+			}
+			if src.Adapter == AdapterLinktree {
+				st.run.Found, st.run.Created, st.yield = len(parsed.Profiles), n, n
 			}
 		}
 		switch {
@@ -1085,7 +1098,14 @@ func (s *service) importClub(ctx context.Context, src Source, c ClubCandidate) (
 		if err := s.d.Store.UpsertImportedClub(ctx, row); err != nil {
 			return err
 		}
-		return s.clubSiteSource(ctx, src, orgID, name, c.Website)
+		if err := s.clubSiteSource(ctx, src, orgID, name, c.Website); err != nil {
+			return err
+		}
+		// The accounts the official list names are the club's (BE-223
+		// discovery path 1; verified).
+		_, err = s.discoverAccounts(ctx, discovery{universityID: src.UniversityID, clubID: orgID, name: name,
+			abbr: c.Abbr, via: FoundOfficialList, links: slices.Sorted(maps.Values(social))})
+		return err
 	})
 	return created, dropped, err
 }

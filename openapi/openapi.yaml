@@ -639,6 +639,7 @@ components:
             - facebook_public
             - tiktok_public
             - linkedin_public
+            - linktree
           type: string
         club_id:
           description: The club whose own page this is
@@ -2059,6 +2060,9 @@ components:
     AdminUpdateSourceInputBody:
       additionalProperties: false
       properties:
+        club_verified:
+          description: Confirm (true) or withdraw (false) the club match (BE-223)
+          type: boolean
         enabled:
           type: boolean
         interval_hours:
@@ -2930,11 +2934,18 @@ components:
         club_verified:
           description: "true: the row named the club by its ID; false: matched by name (what the source finds waits for review)"
           type: boolean
+        column:
+          description: "adminImportSocialSources: the CSV column of the account"
+          type: string
         handle:
           description: The account read; absent when unreadable
           type: string
         index:
-          description: The row's position in the request, from 0
+          description: "The row's position in the request, from 0 (adminImportSocialSources: the account's position in the file's order)"
+          format: int64
+          type: integer
+        line:
+          description: "adminImportSocialSources: the CSV line of the account (the header is line 1)"
           format: int64
           type: integer
         reason:
@@ -2974,18 +2985,19 @@ components:
           maxLength: 200
           type: string
         handle:
-          description: The account name, @name or the profile URL
+          description: "The account name, @name or the profile URL (linktree: the page's name or URL)"
           maxLength: 300
           minLength: 1
           type: string
         platform:
-          description: Default instagram
+          description: "Default instagram. linktree: the club's Linktree page, read once for the accounts it links (they wait for their match)"
           enum:
             - instagram
             - x
             - facebook
             - tiktok
             - linkedin
+            - linktree
           type: string
         university_id:
           format: uuid
@@ -8847,6 +8859,15 @@ components:
           type: string
         club_id:
           type: string
+        club_match_score:
+          description: How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
+        club_verified:
+          description: "A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"
+          type: boolean
         created_at:
           format: date-time
           type: string
@@ -8855,6 +8876,14 @@ components:
         fail_count:
           format: int64
           type: integer
+        found_via:
+          description: "How discovery found the source; absent: a platform admin added it"
+          enum:
+            - official_list
+            - club_site
+            - linktree
+            - import
+          type: string
         handle:
           description: A social source's account (kind social)
           type: string
@@ -8911,6 +8940,7 @@ components:
           description: The sitemap that named this page (fetched once)
           type: string
         paused_reason:
+          description: "match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"
           enum:
             - admin
             - failures
@@ -8918,6 +8948,7 @@ components:
             - robots
             - content_mismatch
             - optout
+            - match_review
           type: string
         university_id:
           type: string
@@ -8940,6 +8971,7 @@ components:
         - university_id
         - interval_hours
         - enabled
+        - club_verified
         - fail_count
         - zero_yield_runs
         - created_at
@@ -8954,6 +8986,15 @@ components:
           type: string
         club_id:
           type: string
+        club_match_score:
+          description: How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
+        club_verified:
+          description: "A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"
+          type: boolean
         created_at:
           format: date-time
           type: string
@@ -8962,6 +9003,14 @@ components:
         fail_count:
           format: int64
           type: integer
+        found_via:
+          description: "How discovery found the source; absent: a platform admin added it"
+          enum:
+            - official_list
+            - club_site
+            - linktree
+            - import
+          type: string
         handle:
           description: A social source's account (kind social)
           type: string
@@ -9018,6 +9067,7 @@ components:
           description: The sitemap that named this page (fetched once)
           type: string
         paused_reason:
+          description: "match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"
           enum:
             - admin
             - failures
@@ -9025,6 +9075,7 @@ components:
             - robots
             - content_mismatch
             - optout
+            - match_review
           type: string
         runs:
           items:
@@ -9052,6 +9103,7 @@ components:
         - university_id
         - interval_hours
         - enabled
+        - club_verified
         - fail_count
         - zero_yield_runs
         - created_at
@@ -16980,6 +17032,22 @@ components:
       required:
         - code
       type: object
+    SocialImportDTO:
+      additionalProperties: false
+      properties:
+        csv:
+          description: "The research's club CSV with its header row: kulup_adi or club_name (club_id optional) and the platform columns instagram, x_twitter (x, twitter), facebook, linkedin, tiktok, linktree; other columns are ignored. A cell may hold several accounts separated by ';'; a note after a link is dropped; a cell that opens with '(' is a note"
+          maxLength: 1048576
+          minLength: 1
+          type: string
+        university_id:
+          description: The university of every row (the file's own university column is ignored)
+          format: uuid
+          type: string
+      required:
+        - university_id
+        - csv
+      type: object
     SocialOptOutDTO:
       additionalProperties: false
       properties:
@@ -23583,6 +23651,42 @@ paths:
       x-koro-rate-limit: write_default
       x-koro-surface: admin
       x-koro-terms-gate: enforced
+  /api/v1/admin/ingest/social-sources/import:
+    post:
+      description: "The research's club CSV of one university as it is: each non-empty platform cell (instagram, x_twitter, facebook, linkedin, tiktok, linktree) is a row of adminBulkAddSocialSources for the club of its line (kulup_adi or club_name, matched within the university; club_id when given), reported with its line and column. A name match is not verified (club_verified=false); a Linktree page is read once and the accounts it links wait for their match (match_review). Up to 1000 accounts per file."
+      operationId: adminImportSocialSources
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialImportDTO"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkSocialResultDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Import a university's club CSV of social accounts
+      tags:
+        - ingest
+      x-koro-action: ingest.source.create
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: admin
+      x-koro-terms-gate: enforced
   /api/v1/admin/ingest/sources:
     get:
       operationId: adminListIngestSources
@@ -23644,6 +23748,16 @@ paths:
               - silent
               - failing
               - paused
+            type: string
+        - description: "The club sources whose match is (true) or is not (false: the match queue, BE-223) verified"
+          explode: false
+          in: query
+          name: club_verified
+          schema:
+            description: "The club sources whose match is (true) or is not (false: the match queue, BE-223) verified"
+            enum:
+              - "true"
+              - "false"
             type: string
       responses:
         "200":
@@ -23777,7 +23891,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/ingest/sources/{source_id}/settings:
     post:
-      description: Enabling clears the pause (failures, robots, claimed) and makes the source due now; disabling records paused_reason admin.
+      description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; disabling records paused_reason admin. club_verified=true confirms a club source's match (the match queue: adminListIngestSources?club_verified=false): what it finds no longer waits for review for its match, and a source waiting for it (match_review) starts unless enabled is given; false withdraws it. 422 on body.club_verified for a source of no club."
       operationId: adminUpdateIngestSource
       parameters:
         - in: path
@@ -23810,7 +23924,7 @@ paths:
       security:
         - sessionCookie: []
         - bearerAuth: []
-      summary: Enable, disable or reschedule a collection source
+      summary: Enable, disable, reschedule or confirm the club match of a collection source
       tags:
         - ingest
       x-koro-action: ingest.source.update

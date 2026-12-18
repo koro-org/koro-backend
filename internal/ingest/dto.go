@@ -131,17 +131,21 @@ type IngestSourceDTO struct {
 	ParentID      *uuid.UUID `json:"parent_id,omitempty" doc:"The sitemap that named this page (fetched once)"`
 	IntervalHours int        `json:"interval_hours" doc:"0: fetched once"`
 	Enabled       bool       `json:"enabled"`
-	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch,optout"`
-	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
-	FailCount     int        `json:"fail_count"`
-	ZeroYieldRuns int        `json:"zero_yield_runs" doc:"Successful runs in a row that found nothing"`
-	LastError     string     `json:"last_error,omitempty"`
-	LastStatus    *int       `json:"last_status,omitempty"`
-	LastYield     *int       `json:"last_yield,omitempty"`
-	LastFetchedAt *time.Time `json:"last_fetched_at,omitempty"`
-	LastOKAt      *time.Time `json:"last_ok_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch,optout,match_review" doc:"match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"`
+	// BE-223: the club match and how discovery found the source.
+	ClubVerified   bool       `json:"club_verified" doc:"A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"`
+	FoundVia       string     `json:"found_via,omitempty" enum:"official_list,club_site,linktree,import" doc:"How discovery found the source; absent: a platform admin added it"`
+	ClubMatchScore *int       `json:"club_match_score,omitempty" minimum:"0" maximum:"100" doc:"How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery"`
+	NextRunAt      *time.Time `json:"next_run_at,omitempty"`
+	FailCount      int        `json:"fail_count"`
+	ZeroYieldRuns  int        `json:"zero_yield_runs" doc:"Successful runs in a row that found nothing"`
+	LastError      string     `json:"last_error,omitempty"`
+	LastStatus     *int       `json:"last_status,omitempty"`
+	LastYield      *int       `json:"last_yield,omitempty"`
+	LastFetchedAt  *time.Time `json:"last_fetched_at,omitempty"`
+	LastOKAt       *time.Time `json:"last_ok_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 	// BE-231: the chip, the last run and the month's paid calls.
 	Health     string     `json:"health" enum:"healthy,silent,failing,paused" doc:"healthy: enabled, no failure, yields; silent: enabled, no failure, but empty runs in a row (INGEST_ZERO_YIELD_ALARM); failing: its last run failed; paused: disabled"`
 	LastRunAt  *time.Time `json:"last_run_at,omitempty" doc:"The start of its latest run (runs are kept 90 days)"`
@@ -240,6 +244,10 @@ func toSourceDTO(s Source) IngestSourceDTO {
 	if s.PausedReason != nil {
 		d.PausedReason = string(*s.PausedReason)
 	}
+	if s.FoundVia != nil {
+		d.FoundVia = string(*s.FoundVia)
+	}
+	d.ClubVerified, d.ClubMatchScore = s.ClubOrgID != nil && s.ClubVerified, s.ClubMatchScore
 	return d
 }
 
@@ -357,19 +365,27 @@ type BulkSocialSourceDTO struct {
 	UniversityID string `json:"university_id" format:"uuid"`
 	ClubID       string `json:"club_id,omitempty" format:"uuid" doc:"The club; or club_name"`
 	ClubName     string `json:"club_name,omitempty" maxLength:"200" doc:"The club's name, matched within the university (kulübü, topluluğu, the parenthesised abbreviation and case ignored); used without club_id"`
-	Platform     string `json:"platform,omitempty" enum:"instagram,x,facebook,tiktok,linkedin" doc:"Default instagram"`
-	Handle       string `json:"handle" minLength:"1" maxLength:"300" doc:"The account name, @name or the profile URL"`
+	Platform     string `json:"platform,omitempty" enum:"instagram,x,facebook,tiktok,linkedin,linktree" doc:"Default instagram. linktree: the club's Linktree page, read once for the accounts it links (they wait for their match)"`
+	Handle       string `json:"handle" minLength:"1" maxLength:"300" doc:"The account name, @name or the profile URL (linktree: the page's name or URL)"`
 }
 
 // BulkSocialRowDTO is the outcome of one row.
 type BulkSocialRowDTO struct {
-	Index        int        `json:"index" doc:"The row's position in the request, from 0"`
+	Index        int        `json:"index" doc:"The row's position in the request, from 0 (adminImportSocialSources: the account's position in the file's order)"`
+	Line         int        `json:"line,omitempty" doc:"adminImportSocialSources: the CSV line of the account (the header is line 1)"`
+	Column       string     `json:"column,omitempty" doc:"adminImportSocialSources: the CSV column of the account"`
 	Handle       string     `json:"handle,omitempty" doc:"The account read; absent when unreadable"`
 	Status       string     `json:"status" enum:"created,existing,skipped"`
 	Reason       string     `json:"reason,omitempty" enum:"bad_handle,university_not_found,club_missing,club_not_found,club_ambiguous,club_university_mismatch,opted_out,invalid" doc:"Why a row was skipped"`
 	ClubID       *uuid.UUID `json:"club_id,omitempty"`
 	ClubVerified bool       `json:"club_verified" doc:"true: the row named the club by its ID; false: matched by name (what the source finds waits for review)"`
 	SourceID     *uuid.UUID `json:"source_id,omitempty"`
+}
+
+// SocialImportDTO is the body of adminImportSocialSources (BE-223).
+type SocialImportDTO struct {
+	UniversityID string `json:"university_id" format:"uuid" doc:"The university of every row (the file's own university column is ignored)"`
+	CSV          string `json:"csv" minLength:"1" maxLength:"1048576" doc:"The research's club CSV with its header row: kulup_adi or club_name (club_id optional) and the platform columns instagram, x_twitter (x, twitter), facebook, linkedin, tiktok, linktree; other columns are ignored. A cell may hold several accounts separated by ';'; a note after a link is dropped; a cell that opens with '(' is a note"`
 }
 
 // BulkSocialResultDTO is the answer of adminBulkAddSocialSources.

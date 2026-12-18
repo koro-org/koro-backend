@@ -281,3 +281,12 @@ operations:
     action: ingest.source.create
     body: bodies/ingest/bulk_social.json
     expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+
+  # BE-223: the research's club CSV (ingest.source.create). The club name matches no club, so the account is
+  # skipped and reported (200) and every persona's run leaves nothing behind.
+  adminImportSocialSources:
+    method: POST
+    path: /api/v1/admin/ingest/social-sources/import
+    action: ingest.source.create
+    body: bodies/ingest/import_social.json
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }

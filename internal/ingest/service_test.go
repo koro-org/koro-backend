@@ -119,8 +119,10 @@ func TestPipeline_ClubList_OpensUnclaimedClubsOnce(t *testing.T) {
 	}
 	all, _ := e.svc.AdminListSources(ctx, admin(t), ingest.SourceQuery{Limit: 100})
 	for _, s := range all.Items {
-		if strings.Contains(s.Host, "instagram") {
-			t.Fatalf("a social profile became a source: %s", s.URL)
+		// BE-223: a profile the list names is the club's social source,
+		// never a page to fetch.
+		if strings.Contains(s.Host, "instagram") && (s.Kind != ingest.KindSocial || !s.ClubVerified) {
+			t.Fatalf("a social profile became a page source: %+v", s)
 		}
 	}
 

@@ -37,6 +37,9 @@ type SourceFilter struct {
 	SilentAfter int
 	// Handle keeps the social sources of one account (BE-221).
 	Handle string
+	// Domains keeps the sources whose host is one of the domains or a
+	// subdomain of one (BE-225: the sources on a feed platform).
+	Domains []string
 }
 
 // SourceStore persists ingest_sources.

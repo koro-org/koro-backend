@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <title>Örnek Robotik Topluluğu</title>
+ <author><name>Örnek Robotik Topluluğu</name></author>
+ <entry>
+  <yt:videoId>ornek000001</yt:videoId>
+  <title>Robotik Zirvesi 2026 | 12 Aralık 2026 10:00</title>
+  <published>2026-11-09T12:00:00+00:00</published>
+  <media:group><media:title>Robotik Zirvesi</media:title><media:description>Biletler yakında.
+12.12.2026 günü görüşürüz.</media:description></media:group>
+ </entry>
+ <entry>
+  <yt:videoId>ornek000002</yt:videoId>
+  <title>Geçen Haftaki Söyleşinin Kaydı</title>
+  <published>2026-11-10T12:00:00+00:00</published>
+  <media:group><media:description>5 Kasım 2026 günü yaptığımız söyleşi.</media:description></media:group>
+ </entry>
+ <entry>
+  <yt:videoId>ornek000003</yt:videoId>
+  <title>Bahar Kampı</title>
+  <published>2026-11-10T12:00:00+00:00</published>
+  <media:group><media:description>20 Aralık'ta kampımız var!</media:description></media:group>
+ </entry>
+ <entry>
+  <yt:videoId>ornek000004</yt:videoId>
+  <title>Yarışma Duyurusu</title>
+  <published>2026-11-10T12:00:00+00:00</published>
+  <media:group><media:description>Son başvuru: 1 Aralık 2026</media:description></media:group>
+ </entry>
+ <entry>
+  <yt:videoId>ornek000005</yt:videoId>
+  <title>İki Günlük Program</title>
+  <published>2026-11-10T12:00:00+00:00</published>
+  <media:group><media:description>İlk gün 3 Aralık 2026
+Son gün 9 Aralık 2026</media:description></media:group>
+ </entry>
+ <entry>
+  <yt:videoId>ornek000006</yt:videoId>
+  <title>Kulübümüzü Tanıyın</title>
+  <published>2026-11-10T12:00:00+00:00</published>
+ </entry>
+</feed>

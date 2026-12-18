@@ -157,7 +157,7 @@ func (s *MemStore) OptedOut(_ context.Context, p Platform, handles []string) (ma
 
 // InsertOptOut implements Store.
 func (s *MemStore) InsertOptOut(_ context.Context, o SocialOptOut) (bool, error) {
-	if !o.Platform.Valid() || !handleRe.MatchString(o.Handle) {
+	if !slices.Contains(OptOutPlatforms(), o.Platform) || !handleRe.MatchString(o.Handle) {
 		return false, errCheck
 	}
 	s.mu.Lock()

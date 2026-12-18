@@ -324,7 +324,7 @@ func toQuickImportDTO(r QuickImportResult) QuickImportResultDTO {
 
 // SocialOptOutDTO says what an opt-out changed (BE-221).
 type SocialOptOutDTO struct {
-	Platform      string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin"`
+	Platform      string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin,youtube,luma,meetup"`
 	Handle        string `json:"handle"`
 	Created       bool   `json:"created" doc:"false: the account had opted out already"`
 	SourcesPaused int    `json:"sources_paused"`

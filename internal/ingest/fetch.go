@@ -204,7 +204,7 @@ func profileHost(host string) bool {
 // checkURL refuses what the guard never fetches: another scheme, user
 // info, a port other than the scheme's, an IP literal of a non-public
 // address, a host without a dot ("localhost", intranet names), a social
-// network or a link shortener (profileHost). get runs it on every redirect
+// network or a link shortener (profileHost; but youtubeFeedURL). get runs it on every redirect
 // hop, so a club site redirecting to Instagram or to a short link is
 // refused (ErrBlocked) instead of read.
 func checkURL(u *url.URL) error {
@@ -228,7 +228,7 @@ func checkURL(u *url.URL) error {
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return fmt.Errorf("%w: host %s", ErrBlocked, host)
 	}
-	if profileHost(host) {
+	if profileHost(host) && !youtubeFeedURL(u) {
 		return fmt.Errorf("%w: social network or link shortener %s", ErrBlocked, host)
 	}
 	return nil

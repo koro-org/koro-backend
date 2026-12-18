@@ -667,7 +667,7 @@ components:
           format: uuid
           type: string
         url:
-          description: "A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it"
+          description: "A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed"
           maxLength: 2048
           type: string
       required:
@@ -1106,7 +1106,7 @@ components:
       additionalProperties: false
       properties:
         handle:
-          description: The account name, with or without @
+          description: "The account name, with or without @. youtube: the channel ID (UC…); luma: the calendar ID (cal-…) or a page's name; meetup: the group's name in its address"
           maxLength: 65
           minLength: 1
           type: string
@@ -1117,6 +1117,9 @@ components:
             - facebook
             - tiktok
             - linkedin
+            - youtube
+            - luma
+            - meetup
           type: string
       required:
         - platform
@@ -16932,6 +16935,9 @@ components:
             - facebook
             - tiktok
             - linkedin
+            - youtube
+            - luma
+            - meetup
           type: string
         sources_paused:
           format: int64
@@ -23257,7 +23263,7 @@ paths:
       x-koro-surface: admin
   /api/v1/admin/ingest/social-optouts:
     post:
-      description: "The account's owner asked that it not be read (R-006 §4.8): the opt-out is permanent, the account's sources pause (optout) and their public or waiting events are hidden (removal_request). The request's contact details are not stored here."
+      description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that it not be read (R-006 §4.8): the opt-out is permanent, the account's sources pause (optout) and their public or waiting events are hidden (removal_request). The request's contact details are not stored here."
       operationId: adminOptOutSocialAccount
       requestBody:
         content:

@@ -118,6 +118,7 @@ func (s *MemStore) ListSources(_ context.Context, f SourceFilter, after *uuid.UU
 			f.Kind != "" && r.Kind != f.Kind, f.Enabled != nil && r.Enabled != *f.Enabled,
 			f.Health != "" && r.Health(f.SilentAfter) != f.Health,
 			f.Handle != "" && (r.Handle == nil || *r.Handle != f.Handle),
+			len(f.Domains) > 0 && !slices.ContainsFunc(f.Domains, func(d string) bool { return onDomain(r.Host, d) }),
 			after != nil && r.ID.Compare(*after) <= 0:
 			continue
 		}

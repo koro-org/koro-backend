@@ -43,6 +43,9 @@ type structuredEvent struct {
 	Category  Category    // "" → other
 	Organizer string      // the club as written or ""
 	Fields    [][2]string // the source's own field names and values (the evidence; "" name: a line as it is)
+	// Confidence is 0 (structuredConfidence) unless the source itself states
+	// the event with a doubt (doubtfulConfidence).
+	Confidence float64
 }
 
 // eventTime is a local (Europe/Istanbul) date with an optional clock time.
@@ -101,6 +104,9 @@ func (s *eventSet) add(e structuredEvent) {
 	}
 	if e.Category != "" {
 		c.Category = string(e.Category)
+	}
+	if e.Confidence != 0 {
+		c.Confidence = e.Confidence
 	}
 	s.out.Docs = append(s.out.Docs, Document{URL: u, Text: text})
 	s.out.Events = append(s.out.Events, c)
@@ -226,8 +232,8 @@ func (s *service) sinkStructured(ctx context.Context, src Source, parsed Parsed,
 	return s.sinkCandidates(ctx, src, docs, cands, st, true, "structured")
 }
 
-// dayBefore returns the day before an ISO date (an exclusive end: iCal's
-// DTEND of an all-day event).
+// dayBefore returns the day before an ISO date (an exclusive end:
+// FullCalendar's of an all-day event).
 func dayBefore(date string) string {
 	t, err := time.Parse(time.DateOnly, date)
 	if err != nil {

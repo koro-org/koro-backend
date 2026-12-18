@@ -400,7 +400,7 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 	}
 	outcome, created, poster = PostMerged, false, uuid.Nil()
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		known, sim, err := s.knownEvent(ctx, e, ev.StartsAt)
+		known, sim, err := s.knownEvent(ctx, e, ev.StartsAt, nil)
 		if err != nil {
 			return err
 		}
@@ -439,8 +439,9 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 // knownEvent finds the event e may be a copy of: the one of its
 // fingerprint (similarity 1), else the most similar event of its club on
 // its local day whose start is within dupWindow (an all-day one on either
-// side matches the day).
-func (s *service) knownEvent(ctx context.Context, e ImportedEvent, local time.Time) (*ImportedEvent, float64, error) {
+// side matches the day). Events of the source except are no near match: a
+// calendar lists two alike workshops of one day as two events (BE-225).
+func (s *service) knownEvent(ctx context.Context, e ImportedEvent, local time.Time, except *uuid.UUID) (*ImportedEvent, float64, error) {
 	old, err := s.d.Store.EventByFingerprint(ctx, e.Fingerprint)
 	switch {
 	case err == nil:
@@ -458,6 +459,9 @@ func (s *service) knownEvent(ctx context.Context, e ImportedEvent, local time.Ti
 	bestSim := 0.0
 	for i := range near {
 		n := near[i]
+		if except != nil && n.SourceID != nil && *n.SourceID == *except {
+			continue
+		}
 		gap := n.StartsAt.Sub(e.StartsAt)
 		if !n.AllDay && !e.AllDay && (gap > dupWindow || gap < -dupWindow) {
 			continue

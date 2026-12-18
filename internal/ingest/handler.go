@@ -176,7 +176,8 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, "ingest", huma.Operation{
 		OperationID: "adminOptOutSocialAccount", Method: http.MethodPost, Path: "/admin/ingest/social-optouts",
 		Summary: "Stop reading a social account for good",
-		Description: "The account's owner asked that it not be read (R-006 §4.8): the opt-out is permanent, the " +
+		Description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that " +
+			"it not be read (R-006 §4.8): the opt-out is permanent, the " +
 			"account's sources pause (optout) and their public or waiting events are hidden (removal_request). " +
 			"The request's contact details are not stored here.",
 	}, op.Meta{Action: string(authz.IngestSourceUpdate), Surface: op.SurfaceAdmin,
@@ -187,8 +188,8 @@ func Register(api huma.API, svc Service) {
 
 type adminOptOutInput struct {
 	Body struct {
-		Platform string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin"`
-		Handle   string `json:"handle" minLength:"1" maxLength:"65" doc:"The account name, with or without @"`
+		Platform string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin,youtube,luma,meetup"`
+		Handle   string `json:"handle" minLength:"1" maxLength:"65" doc:"The account name, with or without @. youtube: the channel ID (UC…); luma: the calendar ID (cal-…) or a page's name; meetup: the group's name in its address"`
 	}
 }
 
@@ -569,7 +570,7 @@ type adminCreateSourceInput struct {
 	Body struct {
 		Kind          string `json:"kind" enum:"club_list,events,social"`
 		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,tiktok_public,linkedin_public"`
-		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it"`
+		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed"`
 		Label         string `json:"label" minLength:"1" maxLength:"120"`
 		UniversityID  string `json:"university_id" format:"uuid"`
 		ClubID        string `json:"club_id,omitempty" format:"uuid" doc:"The club whose own page this is"`

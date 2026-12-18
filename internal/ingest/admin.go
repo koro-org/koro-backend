@@ -170,8 +170,22 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 		if u, host, handle, err = s.checkSocialSource(ctx, in); err != nil {
 			return Source{}, err
 		}
-	} else if u, host, err = ParseSourceURL(in.URL); err != nil {
-		return Source{}, ErrURLNotAllowed.WithFields(ErrURLNotAllowed.At("body.url"))
+	} else {
+		if in.Adapter == AdapterRSS {
+			if in.URL, err = feedSourceURL(in.URL); err != nil {
+				return Source{}, errFeedURL(err)
+			}
+		}
+		if u, host, err = ParseSourceURL(in.URL); err != nil {
+			return Source{}, errFeedURL(err)
+		}
+		out, err := s.feedOptedOut(ctx, u)
+		switch {
+		case err != nil:
+			return Source{}, err
+		case out:
+			return Source{}, ErrAccountOptedOut
+		}
 	}
 	label := clip(trimLine(in.Label), 120)
 	switch {

@@ -182,7 +182,11 @@ type runState struct {
 	// forget: the page went to an extractor that never publishes: the
 	// conditional GET state and the body hash are cleared so that a
 	// publishing extractor reads the page again (BE-216).
+	// BE-225: so does a source that holds later events than were taken
+	// (Parsed.Rolling).
 	forget bool
+	// quiet: the source said itself that it has no event (Parsed.Quiet).
+	quiet bool
 	// suspect: the page raised a suspicion (review.go siteSuspicion): its
 	// events wait for review (BE-233).
 	suspect siteCheck
@@ -215,6 +219,7 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 	if st.run.Outcome != "" {
 		return s.finish(ctx, src, st)
 	}
+	page.At = s.now()
 	st.etag, st.lastMd = page.ETag, page.LastModified
 	hash := bodyHash(page.Body)
 	if bytes.Equal(hash, src.ContentHash) {
@@ -270,7 +275,11 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 			}
 		}
 	}
-	st.run.Outcome, st.hash = OutcomeOK, hash
+	st.run.Found += parsed.Refused
+	st.run.Rejected += parsed.Refused
+	s.m.rejected.Add(int64(parsed.Refused))
+	st.run.Outcome, st.hash, st.quiet = OutcomeOK, hash, parsed.Quiet
+	st.forget = st.forget || parsed.Rolling
 	return s.finish(ctx, src, st)
 }
 
@@ -355,8 +364,9 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 			}
 		}
 		switch {
-		case o == OutcomeOK && cur.Kind == KindSocial:
-			// A quiet account yields nothing for weeks: no alarm (BE-221).
+		case o == OutcomeOK && (cur.Kind == KindSocial || st.quiet):
+			// A quiet account yields nothing for weeks: no alarm (BE-221);
+			// nor does an empty calendar (BE-225).
 			cur.LastYield, cur.ZeroYieldRuns = &st.yield, 0
 		case o == OutcomeOK:
 			s.yieldWatch(ctx, &cur, st.yield)
@@ -513,7 +523,7 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 		created := false
 		e, err := s.importedEvent(ctx, src, docs[ev.Doc], ev, st.suspect, retention)
 		if err == nil {
-			created, err = s.sinkEvent(ctx, e)
+			created, err = s.sinkEvent(ctx, src, &e, ev.StartsAt)
 		}
 		if err == nil && created && ev.PersonInTitle {
 			// BE-219: a title that may name a person is never public at
@@ -588,19 +598,44 @@ func (s *service) eventRetention(ctx context.Context) (time.Duration, error) {
 // sinkEvent stores one event built by importedEvent: one row per
 // fingerprint (a second sighting completes it and keeps its status and
 // its review reasons: a waiting event is the admin's to decide, a
-// decided one stays decided).
-func (s *service) sinkEvent(ctx context.Context, e ImportedEvent) (bool, error) {
+// decided one stays decided). A club's feed (BE-225) is checked like its
+// social posts (tekilleştirme v2) against the events other sources gave the
+// club: the same event is completed and the sighting kept, a near one waits
+// (possible_duplicate, set on e). local is e's start in the local time zone.
+func (s *service) sinkEvent(ctx context.Context, src Source, e *ImportedEvent, local time.Time) (bool, error) {
 	created := false
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		old, err := s.d.Store.EventByFingerprint(ctx, e.Fingerprint)
-		switch {
-		case errors.Is(err, errNotFound):
-			created = true
-			return s.d.Store.InsertEvent(ctx, e)
-		case err != nil:
+		var known *ImportedEvent
+		sim := 1.0
+		if src.Adapter == AdapterRSS && src.ClubOrgID != nil {
+			var err error
+			if known, sim, err = s.knownEvent(ctx, *e, local, &src.ID); err != nil {
+				return err
+			}
+		} else if old, err := s.d.Store.EventByFingerprint(ctx, e.Fingerprint); err == nil {
+			known = &old
+		} else if !errors.Is(err, errNotFound) {
 			return err
 		}
-		return s.d.Store.RefreshEvent(ctx, refreshed(old, e))
+		if known == nil || sim < dupMerge {
+			row := *e
+			if known != nil && sim >= dupMaybe {
+				holdFor(&row, []ReviewReason{ReviewPossibleDuplicate})
+			}
+			if err := s.d.Store.InsertEvent(ctx, row); err != nil {
+				return err
+			}
+			e.Status, created = row.Status, true
+			return nil
+		}
+		if err := s.d.Store.RefreshEvent(ctx, refreshed(*known, *e)); err != nil {
+			return err
+		}
+		if src.Adapter != AdapterRSS || known.SourceID == nil || *known.SourceID == src.ID {
+			return nil
+		}
+		return s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: known.ID, SourceID: src.ID,
+			URL: e.SourceURL, SeenAt: e.LastSeenAt})
 	})
 	if err != nil && db.IsUnique(err) {
 		return false, nil // a concurrent run stored it first
@@ -789,6 +824,9 @@ func (s *service) clubSiteSource(ctx context.Context, src Source, orgID uuid.UUI
 	u, host, ok := fetchableSite(site)
 	if !ok {
 		return nil // a social profile or a URL the guard never fetches is not a source
+	}
+	if out, err := s.feedOptedOut(ctx, u); err != nil || out {
+		return err // the club's page on a platform it left for good (BE-225)
 	}
 	row := s.newSource(SourceInput{
 		Kind: KindEvents, Adapter: AdapterHTMLPage, URL: u, Label: clip(name, 120), UniversityID: src.UniversityID,

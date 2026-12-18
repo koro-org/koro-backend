@@ -128,6 +128,13 @@ func (s gormStore) ListSources(ctx context.Context, f SourceFilter, after *uuid.
 	if f.Handle != "" {
 		q = q.Where("handle = ?", f.Handle)
 	}
+	if len(f.Domains) > 0 {
+		subs := make(db.TextArray, len(f.Domains))
+		for i, d := range f.Domains {
+			subs[i] = "%." + d
+		}
+		q = q.Where("(host = ANY( ?) OR host LIKE ANY( ?))", db.TextArray(f.Domains), subs)
+	}
 	if after != nil {
 		q = q.Where("id > ?", *after)
 	}

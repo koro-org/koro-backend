@@ -3,6 +3,7 @@ package ingest_test
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -196,6 +197,26 @@ func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, worl
 		}
 		if out, _ := st.OptedOut(ctx, ingest.PlatformX, []string{h}); out[h] {
 			t.Fatal("an opt-out of another platform counted")
+		}
+		for _, p := range ingest.OptOutPlatforms() { // 000200: the feed platforms too
+			if created, err := st.InsertOptOut(ctx, ingest.SocialOptOut{Platform: p, Handle: "all_" + h}); err != nil || !created {
+				t.Errorf("opt-out of %s = %v %v", p, created, err)
+			}
+		}
+
+		// BE-225: the sources on a domain, its subdomains included.
+		domain := "d" + strings.ReplaceAll(next(), "_", "-") + ".example.org"
+		hosts := []string{domain, "api." + domain, "not" + domain}
+		for _, host := range hosts {
+			row := src(uni, ingest.KindEvents, ingest.AdapterRSS)
+			row.Host, row.URL = host, "https://"+host+"/t.ics"
+			if _, _, err := st.InsertSource(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		on, err := st.ListSources(ctx, ingest.SourceFilter{Domains: []string{"other.example.net", domain}}, nil, 10)
+		if err != nil || len(on) != 2 || on[0].Host != hosts[0] || on[1].Host != hosts[1] {
+			t.Fatalf("sources on %s = %+v %v", domain, on, err)
 		}
 	})
 }

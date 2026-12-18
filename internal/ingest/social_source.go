@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"uuid"
 
@@ -157,8 +158,10 @@ type OptOutResult struct {
 }
 
 // AdminOptOutSocialAccount records that an account's owner asked that it
-// not be read (R-006 §4.8; ingest.source.update: a platform admin acting
-// on the owner's request): the opt-out is permanent, the account's sources
+// not be read, a social account or one of a feed platform (feed_sites.go: a
+// Luma calendar, a Meetup group, a YouTube channel; R-006 §4.8;
+// ingest.source.update: a platform admin acting on the owner's request): the
+// opt-out is permanent, the account's sources
 // pause (optout), their events that are public or waiting are hidden
 // (removal_request) and what they left elsewhere (the processed posts, the
 // sightings of other sources' events) is deleted, in one transaction with
@@ -171,7 +174,7 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 	}
 	handle := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(in.Handle)), "@")
 	switch {
-	case !in.Platform.Valid():
+	case !slices.Contains(OptOutPlatforms(), in.Platform):
 		return OptOutResult{}, problem.Field("body.platform", "unknown platform")
 	case !handleRe.MatchString(handle):
 		return OptOutResult{}, problem.Field("body.handle", "is not an account name")
@@ -183,14 +186,11 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 			return err
 		}
 		out.Created = created
-		srcs, err := s.d.Store.ListSources(ctx, SourceFilter{Kind: KindSocial, Handle: handle}, nil, maxAccountSources)
+		srcs, err := s.accountSources(ctx, in.Platform, handle)
 		if err != nil {
 			return err
 		}
 		for _, src := range srcs {
-			if platformOf(src.Adapter) != in.Platform {
-				continue
-			}
 			paused, err := s.pauseOptedOut(ctx, src.ID)
 			if err != nil {
 				return err

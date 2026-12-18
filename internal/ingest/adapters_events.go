@@ -220,7 +220,8 @@ func stripTags(s string) string {
 }
 
 // rssAdapter reads a feed: an iCalendar stream event by event without the
-// extractor (events_ical.go); an RSS 2.0 or Atom feed item by item, each
+// extractor (events_ical.go), a YouTube channel's feed likewise
+// (events_youtube.go); an RSS 2.0 or Atom feed item by item, each
 // item's title, date and description (tags stripped) a document whose
 // source_url is the item's link.
 type rssAdapter struct{}
@@ -254,6 +255,9 @@ type rssFeed struct {
 func (rssAdapter) Parse(_ context.Context, _ Source, p Page) (Parsed, error) {
 	if isICal(p.Body) {
 		return icalEvents(p), nil
+	}
+	if site, _, _ := feedAccountOf(p.URL); site == PlatformYouTube {
+		return youtubeEvents(p)
 	}
 	var f rssFeed
 	dec := xml.NewDecoder(bytes.NewReader(p.Body))

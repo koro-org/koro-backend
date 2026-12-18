@@ -38,6 +38,17 @@ type Parsed struct {
 	// the index in Docs of its evidence document. A page with Events never
 	// goes to the extractor.
 	Events []Candidate
+	// Quiet: the source says itself that it has no event now (a calendar or
+	// a channel read whole): an empty run is no sign of a changed site, so it
+	// never counts towards the zero-yield alarm.
+	Quiet bool
+	// Rolling: the source holds later events than the pipeline takes now (a
+	// series, a date after futureWindow): it is read again next time even
+	// when its body did not change.
+	Rolling bool
+	// Refused counts the events the adapter found but could not read safely
+	// (a recurring event over its bounds): the run's rejected.
+	Refused int
 }
 
 // ClubCandidate is one entry of an official club list: the org's facts

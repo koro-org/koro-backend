@@ -68,6 +68,10 @@ type Page struct {
 	Body         []byte
 	ETag         string
 	LastModified string
+	// At is the time of the fetch, set by the pipeline for the adapters that
+	// read by the calendar (a recurring event's next occurrences); zero: not
+	// known.
+	At time.Time
 }
 
 // Extractor is the language model (extract.go, extract_draft.go: the

@@ -1,0 +1,49 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Koro BE-225//fixture: the form of a Luma calendar feed (built, not copied)//TR
+METHOD:PUBLISH
+X-WR-CALNAME:Örnek Robotik Topluluğu
+BEGIN:VEVENT
+UID:evt-Ornek1@events.lu.ma
+BEGIN:VALARM
+TRIGGER:-PT1H
+SUMMARY:Hatırlatma
+END:VALARM
+DTSTART:20261120T150000Z
+DTEND:20261120T170000Z
+ORGANIZER;CN="Deneme Kişi: Robotik":MAILTO:takvim@example.org
+SUMMARY:Robotik Atölyesi: İlk Adım
+DESCRIPTION:Güncel bilgi: https://luma.com/robotik-ilk-adim?pk=g-misafir\n\nAdres:\nÖrnek Salon\n\nDüzenleyen: Deneme Kişi
+LOCATION;ALTREP="https://harita.example.org/?q=1:2":Örnek Salon\, Ankara
+STATUS:CONFIRMED
+END:VEVENT
+BEGIN:VEVENT
+UID:evt-Ornek2@events.lu.ma
+DTSTART:20261125T160000Z
+DURATION:PT1H30M
+SUMMARY:Çevrim İçi Tanışma
+DESCRIPTION:Profil: https://example.org/kisi ve https://lu.ma/user/deneme-kisi
+LOCATION:https://us02web.zoom.us/j/1?pwd=ornek
+STATUS:CONFIRMED
+END:VEVENT
+BEGIN:VEVENT
+UID:evt-Ornek3@events.lu.ma
+DTSTART:20261202T160000Z
+DTEND:20261202T180000Z
+SUMMARY:Adresi Gizli Buluşma
+LOCATION:https://lu.ma/event/evt-Ornek3
+STATUS:TENTATIVE
+END:VEVENT
+BEGIN:VEVENT
+UID:evt-Ornek4@events.lu.ma
+DTSTART:20261203T160000Z
+SUMMARY:Ekip İçi Toplantı
+CLASS:PRIVATE
+END:VEVENT
+BEGIN:VEVENT
+UID:evt-Ornek5@events.lu.ma
+DTSTART:20251120T150000Z
+DTEND:20251120T170000Z
+SUMMARY:Geçen Yılın Atölyesi
+END:VEVENT
+END:VCALENDAR

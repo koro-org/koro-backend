@@ -275,7 +275,8 @@ func (w *ingestWiring) metrics(m *obs.Metrics) error {
 		{"tokens", "kind", "Extractor tokens by kind (input, output; quick_import_input, quick_import_output; social_input, social_output): the language model's cost."},
 		{"items", "kind", "Ingest items by kind (event_created, event_rejected, event_queued: created pending review, " +
 			"event_withheld: found by an extractor that never publishes, club_created, club_matched, club_rejected, " +
-			"club_field_dropped, removal_request)."},
+			"club_field_dropped, removal_request, event_changed: its source moved it or lists it again, event_held: changed in doubt, " +
+			"event_withdrawn: cancelled by its source)."},
 		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures; rejected_entries: more than a tenth of a list refused; spend_cap: the month's spend cap stopped the collection; social_off: a social poll without a publishing extractor)."},
 		{"quick_imports", "outcome", "Quick imports by outcome (ok, empty, unreadable, failed, rate_limited)."},
 		{"social_posts", "outcome", "Social posts by outcome (unchanged, filtered: no event signal, no_event, imported, queued: pending review, merged: a known event, rejected, failed: the extractor did not answer)."},

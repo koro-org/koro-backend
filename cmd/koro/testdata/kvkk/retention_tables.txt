@@ -129,5 +129,6 @@ receivable_collections     policy:financial_records
 refund_requests             parent:orders
 # ingest (BE-210)
 imported_events             policy:imported_event
+imported_event_records      parent:imported_events
 # ingest (BE-221): an account's objection (R-006 §4.8) is kept while it holds; no period decided yet
 ingest_social_optouts       todo:BE-221

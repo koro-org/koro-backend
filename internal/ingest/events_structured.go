@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"regexp"
 	"strings"
@@ -46,6 +47,9 @@ type structuredEvent struct {
 	// Confidence is 0 (structuredConfidence) unless the source itself states
 	// the event with a doubt (doubtfulConfidence).
 	Confidence float64
+	// Record and Series identify the event in its source (identity.go); "" when
+	// the source gives no identifier.
+	Record, Series string
 }
 
 // eventTime is a local (Europe/Istanbul) date with an optional clock time.
@@ -64,15 +68,26 @@ type eventSet struct {
 	page Page
 	out  Parsed
 	seen map[string]bool
+	cut  string // the day of the first event left out over maxItems
 }
 
 func newEventSet(p Page) *eventSet { return &eventSet{page: p, seen: map[string]bool{}} }
 
 // add keeps one event (a duplicate of title and start, or one without a
-// title or a start, is dropped).
+// title or a start, is dropped; one whose title says that it is off is noted
+// as gone).
 func (s *eventSet) add(e structuredEvent) {
-	e.Title = tidyTitle(e.Title)
-	if e.Title == "" || e.Start.zero() || len(s.out.Events) >= maxItems {
+	title, off := offTitle(tidyTitle(e.Title))
+	if e.Title = title; e.Title == "" || e.Start.zero() {
+		return
+	}
+	e.Record = cmp.Or(e.Record, recordOfDay(e.Start.Date, clip(e.Title, maxStructTitle)))
+	if off {
+		s.withdraw(e.Record, time.Time{})
+		return
+	}
+	if len(s.out.Events) >= maxItems {
+		s.cut = cmp.Or(s.cut, e.Start.Date)
 		return
 	}
 	key := textx.Slug(e.Title, 0) + "|" + e.Start.Date
@@ -100,7 +115,7 @@ func (s *eventSet) add(e structuredEvent) {
 		Doc: len(s.out.Docs), Title: clip(e.Title, maxStructTitle), StartDate: e.Start.Date, StartTime: e.Start.Clock,
 		EndDate: e.End.Date, EndTime: e.End.Clock, YearStated: true, Location: clip(e.Location, maxStructField),
 		Category: string(CategoryOther), Organizer: clip(e.Organizer, maxStructField), Evidence: text,
-		Confidence: structuredConfidence,
+		Confidence: structuredConfidence, Record: e.Record, Series: e.Series,
 	}
 	if e.Category != "" {
 		c.Category = string(e.Category)
@@ -213,7 +228,8 @@ var camelWords = regexp.MustCompile(`(\p{Ll})(\p{Lu})`)
 // sinkStructured stores the events a structured source stated: their
 // documents and fields masked as the extractor's input would be (a person
 // in a title is masked and cleaned out), then validated and stored like the
-// extractor's candidates. Nothing goes to the extractor.
+// extractor's candidates. Nothing goes to the extractor. Last, what the
+// source says is gone leaves the public list (sweep).
 func (s *service) sinkStructured(ctx context.Context, src Source, parsed Parsed, st *runState) error {
 	docs := make([]Document, len(parsed.Docs))
 	for i, d := range parsed.Docs {
@@ -229,7 +245,8 @@ func (s *service) sinkStructured(ctx context.Context, src Source, parsed Parsed,
 		cands = append(cands, c)
 	}
 	s.m.structured.Add(int64(len(cands)))
-	return s.sinkCandidates(ctx, src, docs, cands, st, true, "structured")
+	return s.sinkCandidates(ctx, src, docs, cands, st, reading{publish: true, reader: "structured", gone: parsed.Gone,
+		series: parsed.Series})
 }
 
 // dayBefore returns the day before an ISO date (an exclusive end:

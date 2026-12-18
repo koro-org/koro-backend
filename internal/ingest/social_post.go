@@ -121,6 +121,10 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 	if err != nil {
 		return nil, "", err
 	}
+	book, err := s.openBook(ctx, src)
+	if err != nil {
+		return nil, "", err
+	}
 	for _, post := range posts {
 		st.run.Found++
 		sum := sha256.Sum256([]byte(post.Caption))
@@ -130,7 +134,7 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 			cursor = &t
 			continue
 		}
-		outcome, stop, err := s.socialPost(ctx, src, post, st, res, retention)
+		outcome, stop, err := s.socialPost(ctx, src, post, st, res, retention, book)
 		switch {
 		case errors.Is(err, errPostExtract):
 			s.m.post("failed")
@@ -158,7 +162,7 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 
 // socialPost reads one new (or edited) post and stores its events.
 func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, st *runState, res *SocialResult,
-	retention time.Duration) (PostOutcome, string, error) {
+	retention time.Duration, book *recordBook) (PostOutcome, string, error) {
 	if post.PostedAt.Before(s.d.Clock.Now().Add(-maxPostAge)) {
 		return PostFiltered, "", nil
 	}
@@ -205,7 +209,7 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 			s.m.rejected.Add(1)
 			continue
 		}
-		o, created, target, err := s.sinkSocialEvent(ctx, src, post, masked, ev, verified, retention)
+		o, created, target, err := s.sinkSocialEvent(ctx, src, post, masked, ev, verified, len(x.Drafts) == 1, retention, book)
 		switch {
 		case err != nil && problem.IsClientError(err):
 			st.run.Rejected++
@@ -360,18 +364,26 @@ func (s *service) socialEvent(c DraftCandidate, masked string, hasImages bool, p
 }
 
 // sinkSocialEvent stores one validated event of a club's post: the known
-// event when it is the same (same fingerprint, or a near one: dupMerge),
-// else a new row, public or waiting with its review reasons
-// (socialReviewReasons, or a possible copy). masked is the caption the
-// extractor read; quoted: the evidence is a quote of it. poster is the
-// event that wants the post's poster (BE-238): the new one (public or
-// waiting for review), or a known public or waiting one without a poster;
-// uuid.Nil() for none.
+// event when it is the same (the post's own, the same fingerprint, or a near
+// one: dupMerge), else a new row, public or waiting with its review reasons
+// (socialReviewReasons, or a possible copy). The post's own event follows an
+// edit of its caption; a caption that speaks of a cancellation or a change
+// sends the event it is about to review (BE-250, changes.go). masked is the
+// caption the extractor read; quoted: the evidence is a quote of it; only: the
+// post gives no other event. poster is the event that wants the post's poster
+// (BE-238): the new one (public or waiting for review), or a known public or
+// waiting one without a poster; uuid.Nil() for none.
 func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPost, masked string, ev ValidEvent,
-	quoted bool, retention time.Duration) (outcome PostOutcome, created bool, poster uuid.UUID, err error) {
+	quoted, only bool, retention time.Duration, book *recordBook) (outcome PostOutcome, created bool, poster uuid.UUID, err error) {
 	club := src.ClubOrgID
 	if club == nil {
 		return "", false, uuid.Nil(), ErrAdapterMismatch // a social source is a club's (000196 CHECK)
+	}
+	ref := recordRef{id: recordID(recordPost, post.ExternalID), model: true, text: masked,
+		off: speaksOfChange(ev.Title + "\n" + post.Caption)}
+	ev.Title, _ = offTitle(ev.Title)
+	if !only {
+		ref.id += "|" + recordOfDay(ev.StartsAt.Format(time.DateOnly), ev.Title)
 	}
 	e := ImportedEvent{
 		ID: uuid.NewV7(), SourceID: &src.ID, UniversityID: src.UniversityID, ClubOrgID: club, Status: StatusImported,
@@ -398,42 +410,55 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 	if err != nil {
 		return "", false, uuid.Nil(), err
 	}
-	outcome, created, poster = PostMerged, false, uuid.Nil()
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		known, sim, err := s.knownEvent(ctx, e, ev.StartsAt, nil)
-		if err != nil {
-			return err
-		}
-		if known != nil && sim >= dupMerge {
-			if err := s.d.Store.RefreshEvent(ctx, refreshed(*known, e)); err != nil {
-				return err
-			}
-			if known.ImageFileID == nil && wantsPoster(known.Status) {
-				poster = known.ID
-			}
-			if known.SourceID != nil && *known.SourceID == src.ID {
-				return nil
-			}
-			return s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: known.ID, SourceID: src.ID,
-				URL: e.SourceURL, SeenAt: e.LastSeenAt})
-		}
-		if known != nil && sim >= dupMaybe {
-			reasons = withReason(reasons, ReviewPossibleDuplicate)
-		}
-		holdFor(&e, reasons)
-		outcome, created, poster = PostImported, true, e.ID
-		if e.Status == StatusPendingReview {
-			outcome = PostQueued
-		}
-		return s.d.Store.InsertEvent(ctx, e)
-	})
-	if err != nil && db.IsUnique(err) {
-		return PostMerged, false, uuid.Nil(), nil // a concurrent run stored it first
-	}
+	holdFor(&e, reasons)
+	clear(book.stated) // each post is a statement of its own
+	got, err := s.sinkEvent(ctx, src, e, ref, book, dedupe{near: true})
 	if err != nil {
-		poster = uuid.Nil()
+		return "", false, uuid.Nil(), err
 	}
-	return outcome, created, poster, err
+	if got.created && ref.off {
+		if err := s.holdAnnounced(ctx, src, e, got.event); err != nil {
+			return "", false, uuid.Nil(), err
+		}
+	}
+	outcome = PostMerged
+	switch {
+	case got.created && got.status == StatusPendingReview, got.changed == changeHeld:
+		outcome = PostQueued
+	case got.created, got.changed == changeUpdated:
+		outcome = PostImported
+	}
+	// A poster once dropped is the one that shows the old date: the same post
+	// does not give it again.
+	if got.created || !got.known && got.changed == changeNone && !got.poster && wantsPoster(got.status) {
+		poster = got.event
+	}
+	return outcome, got.created, poster, nil
+}
+
+// holdAnnounced sends to the review queue the club's public event on another
+// day that a post which speaks of a change is most likely about ("12
+// Aralık'taki söyleşimiz 19 Aralık'a ertelendi"): the most alike title of at
+// least dupMerge. The post's own event (itself) waits too; an admin keeps the
+// right one.
+func (s *service) holdAnnounced(ctx context.Context, src Source, e ImportedEvent, itself uuid.UUID) error {
+	now := s.now()
+	evs, err := s.d.Store.ListEvents(ctx, EventFilter{ClubOrgID: e.ClubOrgID, Statuses: []Status{StatusImported},
+		EndsAfter: &now}, nil, maxItems)
+	if err != nil {
+		return err
+	}
+	var best uuid.UUID
+	bestSim := 0.0
+	for _, x := range evs {
+		if sim := titleSimilarity(x.Title, e.Title); x.ID != itself && sim >= dupMerge && sim > bestSim {
+			best, bestSim = x.ID, sim
+		}
+	}
+	if bestSim == 0 {
+		return nil
+	}
+	return s.holdListed(ctx, src, best)
 }
 
 // knownEvent finds the event e may be a copy of: the one of its

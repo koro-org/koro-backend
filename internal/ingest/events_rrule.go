@@ -54,26 +54,39 @@ func newSeriesSpan(at time.Time) *seriesSpan {
 	return &seriesSpan{from: today.Add(-pastWindow), to: today.Add(futureWindow), zones: icalZones{}}
 }
 
+// occurrences are a VEVENT's times within the span.
+type occurrences struct {
+	at      []icalMoment // by time
+	repeats bool         // the VEVENT states more than its own start
+	refused bool         // a series over its bounds
+	// until is the time until which at holds every occurrence of the series
+	// (an event without a rule is its own only one); zero when that is not
+	// known: a rule not read whole, an exception nobody can read.
+	until time.Time
+}
+
 // occurrences returns the occurrences of v within the span, by time;
-// replaced are the ones with a VEVENT of their own. repeats says that v
-// states more than its own start. An EXDATE that cannot be read for sure
+// replaced are the ones with a VEVENT of their own. An EXDATE that cannot be read for sure
 // makes every occurrence unsure: any of them may be the cancelled one.
-func (s *seriesSpan) occurrences(v vevent, start icalMoment, replaced map[int64]bool) (out []icalMoment, repeats bool) {
+func (s *seriesSpan) occurrences(v vevent, start icalMoment, replaced map[int64]bool) (out occurrences) {
 	if s.from.IsZero() {
-		return []icalMoment{start}, false
+		out.at = []icalMoment{start}
+		return out
 	}
 	single := len(v["RECURRENCE-ID"]) > 0
 	if !single && (dateCount(v["RDATE"]) > maxSeriesDates || dateCount(v["EXDATE"]) > maxSeriesDates) {
 		s.refused++
-		return nil, false
+		out.refused = true
+		return out
 	}
 	times := []time.Time{start.t}
+	whole := !single && v.line("RRULE").value == ""
 	if r, ok := parseRRule(v.line("RRULE").value, start.t.Location()); ok && !single && s.walked < maxSeries &&
 		s.to.Sub(start.t) < maxSeriesAge {
 		s.walked++
 		var more bool
 		times, more = r.expand(start.t, s.to)
-		s.more, repeats = s.more || more, true
+		s.more, out.repeats, whole = s.more || more, true, true
 	}
 	skip := map[int64]bool{}      // the instants left out or given already
 	skipDays := map[string]bool{} // the local days a timed series leaves out whole
@@ -81,9 +94,10 @@ func (s *seriesSpan) occurrences(v vevent, start icalMoment, replaced map[int64]
 	if single {
 		replaced = nil
 	} else {
-		added, _ := s.moments(v["RDATE"])
+		added, read := s.moments(v["RDATE"])
+		whole = whole && read
 		for _, m := range added {
-			times, repeats = append(times, m.t), true
+			times, out.repeats = append(times, m.t), true
 		}
 		left, sure := s.moments(v["EXDATE"])
 		unsure = unsure || !sure
@@ -94,20 +108,29 @@ func (s *seriesSpan) occurrences(v vevent, start icalMoment, replaced map[int64]
 			}
 		}
 	}
+	if whole && !unsure {
+		out.until = s.to
+	}
 	slices.SortFunc(times, time.Time.Compare)
 	for _, t := range times {
 		at := t.Unix()
 		switch {
 		case t.Before(s.from) || skip[at] || replaced[at] || len(skipDays) > 0 && skipDays[icalMoment{t: t}.local().Date]:
-		case t.After(s.to) || len(out) == maxOccurrences:
+		case t.After(s.to):
 			s.more = true
-			return out, repeats
+			return out
+		case len(out.at) == maxOccurrences:
+			s.more = true
+			if !out.until.IsZero() {
+				out.until = out.at[len(out.at)-1].t
+			}
+			return out
 		default:
 			skip[at] = true // an RDATE of the rule's own day
-			out = append(out, icalMoment{t: t, allDay: start.allDay, unsure: unsure})
+			out.at = append(out.at, icalMoment{t: t, allDay: start.allDay, unsure: unsure})
 		}
 	}
-	return out, repeats
+	return out
 }
 
 // dateCount is how many values RDATE or EXDATE lines list, none read yet.

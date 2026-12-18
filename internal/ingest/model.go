@@ -164,12 +164,17 @@ const (
 	// similarity between dupMaybe and dupMerge; BE-221 tekilleştirme v2,
 	// 000196).
 	ReviewPossibleDuplicate ReviewReason = "possible_duplicate"
+	// ReviewSourceChanged: the source changed or cancelled an event in a way
+	// that cannot be read for sure, or its text speaks of a cancellation or a
+	// change (BE-250, changes.go): the event was public, or another date of
+	// it is.
+	ReviewSourceChanged ReviewReason = "source_changed"
 )
 
 // ReviewReasons lists the review reasons (imported_events_review_reasons_chk).
 func ReviewReasons() []ReviewReason {
 	return []ReviewReason{ReviewLowConfidence, ReviewEvidenceIncomplete, ReviewSensitiveClub, ReviewClubUnreviewed,
-		ReviewUnverifiedClub, ReviewSiteSuspect, ReviewPersonInTitle, ReviewPossibleDuplicate}
+		ReviewUnverifiedClub, ReviewSiteSuspect, ReviewPersonInTitle, ReviewPossibleDuplicate, ReviewSourceChanged}
 }
 
 // RejectReason is imported_events.reject_reason: the platform admin's
@@ -203,6 +208,10 @@ type HiddenReason string
 const (
 	HiddenByAdmin   HiddenReason = "admin"
 	HiddenByRequest HiddenReason = "removal_request"
+	// HiddenBySource: the source cancelled the event, or no longer lists it as
+	// it was (BE-250). The source may bring it back; an admin's or a
+	// requester's hide it never undoes.
+	HiddenBySource HiddenReason = "source_withdrawn"
 )
 
 // Category is imported_events.category: the events.category values (an
@@ -311,6 +320,10 @@ func (Source) TableName() string { return "ingest_sources" }
 
 // Interval returns the fetch period (0: fetched once).
 func (s Source) Interval() time.Duration { return time.Duration(s.IntervalSeconds) * time.Second }
+
+// oneOff reports whether s is a page a list or a sitemap named: an event's
+// own page.
+func (s Source) oneOff() bool { return s.ParentID != nil && s.IntervalSeconds == 0 }
 
 // Run is one ingest_runs row.
 type Run struct {
@@ -461,6 +474,37 @@ type ImportedEventSource struct {
 
 // TableName implements gorm's Tabler.
 func (ImportedEventSource) TableName() string { return "imported_event_sources" }
+
+// RecordKind is imported_event_records.kind.
+type RecordKind string
+
+// Record kinds.
+const (
+	// RecordCurrent: what a source last said of an event.
+	RecordCurrent RecordKind = "record"
+	// RecordFormer: the fingerprint an event had before its source moved it.
+	RecordFormer RecordKind = "former"
+)
+
+// EventRecord is one imported_event_records row (BE-250): the last statement
+// of a source about an event, found again by the source's own identity of it.
+type EventRecord struct {
+	Key             []byte     `gorm:"column:record_key;primaryKey"`
+	Kind            RecordKind `gorm:"column:kind;primaryKey"`
+	SourceID        uuid.UUID  `gorm:"type:uuid;column:source_id"`
+	ImportedEventID uuid.UUID  `gorm:"type:uuid;column:imported_event_id"`
+	GroupKey        []byte     `gorm:"column:group_key"` // the series it belongs to; nil for none
+	Title           string     `gorm:"column:title"`
+	StartsAt        time.Time  `gorm:"column:starts_at"`
+	EndsAt          *time.Time `gorm:"column:ends_at"`
+	AllDay          bool       `gorm:"column:all_day"`
+	LocationText    *string    `gorm:"column:location_text"`
+	Withdrawn       bool       `gorm:"column:withdrawn"`
+	SeenAt          time.Time  `gorm:"column:seen_at"`
+}
+
+// TableName implements gorm's Tabler.
+func (EventRecord) TableName() string { return "imported_event_records" }
 
 // SocialOptOut is one ingest_social_optouts row: an account whose owner
 // asked that it not be read (R-006 §4.8). Permanent: a source of it never

@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -18,6 +20,7 @@ import (
 // jsonShape names the fields of one kind of JSON event list.
 type jsonShape struct {
 	name                                       string
+	id                                         string // the item's own identifier
 	title, start, end, category, location, url string
 	endExclusive                               bool // an all-day end is the day after (FullCalendar)
 }
@@ -27,10 +30,10 @@ type jsonShape struct {
 var jsonShapes = []jsonShape{
 	// İTÜ's etkinlik embed (saha testi B-04): EtkinlikList1 (recent) and
 	// EtkinlikList2 (upcoming) share items; the date window drops the past.
-	{name: "itu", title: "EtkinlikAdı", start: "EtkinlikBaslangicTarihi", end: "EtkinlikBitisTarihi",
+	{name: "itu", id: "EtkinlikId", title: "EtkinlikAdı", start: "EtkinlikBaslangicTarihi", end: "EtkinlikBitisTarihi",
 		category: "EtkinlikKategoriAdi"},
 	// FullCalendar's event source format (many university calendars).
-	{name: "fullcalendar", title: "title", start: "start", end: "end", location: "location", url: "url", endExclusive: true},
+	{name: "fullcalendar", id: "id", title: "title", start: "start", end: "end", location: "location", url: "url", endExclusive: true},
 	// schema.org-shaped JSON.
 	{name: "schema", title: "name", start: "startDate", end: "endDate", location: "location", url: "url"},
 }
@@ -74,11 +77,36 @@ func jsonStructuredEvents(p Page, items []map[string]any) Parsed {
 			if v, ok := m[sh.url].(string); ok && sh.url != "" {
 				e.URL = sameHostURL(base, v)
 			}
+			e.Record = cmp.Or(recordID(recordItem, jsonID(m[sh.id])), ownRecord(p, e.URL))
+			if status, _ := m["eventStatus"].(string); offStatus(status) {
+				set.withdraw(cmp.Or(e.Record, recordOfDay(st.Date, tidyTitle(title))), time.Time{})
+				break
+			}
 			set.add(e)
 			break
 		}
 	}
-	return set.out
+	return set.parsed()
+}
+
+// jsonID is a JSON identifier: a string or a number.
+func jsonID(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	}
+	return ""
+}
+
+// ownRecord is the record ID of an event by its own page u; "" when it names
+// none but the page it is listed on.
+func ownRecord(p Page, u string) string {
+	if u == p.URL {
+		return ""
+	}
+	return recordID(recordURL, u)
 }
 
 // sameHostURL resolves href against the page and keeps it only on the
@@ -190,7 +218,7 @@ func kimEvents(p Page, root *html.Node) Parsed {
 		e.Category = eventCategory(m[3])
 		set.add(e)
 	}
-	return set.out
+	return set.parsed()
 }
 
 // civilDate returns y-m-d as an ISO date when it is a real day.

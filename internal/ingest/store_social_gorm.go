@@ -155,5 +155,9 @@ func (s gormStore) ForgetSourcePosts(ctx context.Context, sourceID uuid.UUID) (i
 	if seen.Error != nil {
 		return 0, wrap("forget source sightings", seen.Error)
 	}
-	return int(posts.RowsAffected + seen.RowsAffected), nil
+	recs := db.Conn(ctx, s.orm).Exec(`DELETE FROM imported_event_records WHERE source_id = ?`, sourceID)
+	if recs.Error != nil {
+		return 0, wrap("forget source records", recs.Error)
+	}
+	return int(posts.RowsAffected + seen.RowsAffected + recs.RowsAffected), nil
 }

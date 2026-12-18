@@ -1,8 +1,10 @@
 package ingest
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -12,7 +14,7 @@ import (
 // (WordPress event plugins, Drupal, Eventbrite-like pages) state their
 // events as JSON-LD for search engines. Such a page is read in code: name,
 // startDate, endDate, location, organizer and url, never the description.
-// A cancelled or postponed event is skipped.
+// A cancelled or postponed event is noted as gone (BE-250).
 
 // maxJSONLDDepth bounds the walk of one JSON-LD block.
 const maxJSONLDDepth = 6
@@ -32,15 +34,20 @@ func jsonLDEvents(p Page, root *html.Node) Parsed {
 			continue // a broken block is skipped, the page is still read
 		}
 		walkJSONLD(v, 0, func(m map[string]any) {
-			if e, ok := jsonLDEvent(m); ok {
-				if u, _ := m["url"].(string); u != "" {
-					e.URL = sameHostURL(base, u)
-				}
+			e, off, ok := jsonLDEvent(m)
+			if u, _ := m["url"].(string); u != "" && (ok || off) {
+				e.URL = sameHostURL(base, u)
+				e.Record = ownRecord(p, e.URL)
+			}
+			switch {
+			case off && (e.Record != "" || !e.Start.zero()):
+				set.withdraw(cmp.Or(e.Record, recordOfDay(e.Start.Date, tidyTitle(e.Title))), time.Time{})
+			case ok:
 				set.add(e)
 			}
 		})
 	}
-	return set.out
+	return set.parsed()
 }
 
 // walkJSONLD calls visit for every object of a JSON-LD value: the top
@@ -88,9 +95,10 @@ func isEventType(t string) bool {
 	return strings.HasSuffix(t, "Event") || t == "Festival" || t == "Hackathon"
 }
 
-// jsonLDEvent reads one object as an event (ok=false when it is not an
-// Event, has no name or start, or is cancelled or postponed).
-func jsonLDEvent(m map[string]any) (structuredEvent, bool) {
+// jsonLDEvent reads one object as an event: ok=false when it is not an Event
+// or has no name or start; off when it is an Event that is cancelled or
+// postponed (its name and start, if it states them).
+func jsonLDEvent(m map[string]any) (e structuredEvent, off, ok bool) {
 	types := jsonLDTypes(m)
 	isEvent := false
 	for _, t := range types {
@@ -98,24 +106,28 @@ func jsonLDEvent(m map[string]any) (structuredEvent, bool) {
 	}
 	name, _ := m["name"].(string)
 	start, _ := m["startDate"].(string)
-	if !isEvent || name == "" || start == "" {
-		return structuredEvent{}, false
-	}
-	if status, _ := m["eventStatus"].(string); strings.Contains(status, "Cancelled") || strings.Contains(status, "Postponed") {
-		return structuredEvent{}, false
+	if !isEvent {
+		return structuredEvent{}, false, false
 	}
 	st, ok := parseISOTime(start)
-	if !ok {
-		return structuredEvent{}, false
+	status, _ := m["eventStatus"].(string)
+	if offStatus(status) {
+		return structuredEvent{Title: name, Start: st}, true, false
 	}
-	e := structuredEvent{Title: name, Start: st, Fields: [][2]string{{"name", name}, {"startDate", start}}}
+	if name == "" || !ok {
+		return structuredEvent{}, false, false
+	}
+	e = structuredEvent{Title: name, Start: st, Fields: [][2]string{{"name", name}, {"startDate", start}}}
 	if raw, _ := m["endDate"].(string); raw != "" {
 		if end, ok := parseISOTime(raw); ok {
 			e.End = end
 			e.Fields = append(e.Fields, [2]string{"endDate", raw})
 		}
 	}
-	if loc := jsonLDName(m["location"], true); loc != "" {
+	if strings.HasSuffix(status, "EventMovedOnline") {
+		e.Location = "online"
+		e.Fields = append(e.Fields, [2]string{"eventStatus", "online (EventMovedOnline)"})
+	} else if loc := jsonLDName(m["location"], true); loc != "" {
 		e.Location = loc
 		e.Fields = append(e.Fields, [2]string{"location", loc})
 	}
@@ -124,7 +136,7 @@ func jsonLDEvent(m map[string]any) (structuredEvent, bool) {
 		e.Fields = append(e.Fields, [2]string{"organizer", org})
 	}
 	e.Category = eventCategory(append(types, name)...)
-	return e, true
+	return e, false, true
 }
 
 // jsonLDName returns the text of a Place or an Organization: a string,

@@ -113,7 +113,7 @@ func detailEvents(p Page, root *html.Node) Parsed {
 	e.Category = eventCategory(values[labelType], title)
 	set := newEventSet(p)
 	set.add(e)
-	return set.out
+	return set.parsed()
 }
 
 // pageTitle is the page's only <h1>, else its <title> cut before the site

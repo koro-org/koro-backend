@@ -21,6 +21,7 @@ type Store interface {
 	RunStore
 	ClubStore
 	EventStore
+	RecordStore
 	UsageStore
 	SocialStore
 }
@@ -170,6 +171,11 @@ type EventStore interface {
 	// RefreshEvent updates the facts a later sighting may complete (ends_at,
 	// location_text, category, expires_at) and last_seen_at.
 	RefreshEvent(ctx context.Context, e ImportedEvent) error
+	// UpdateEvent writes what a source's change touches (BE-250): the source
+	// columns, the facts, the fingerprint, the evidence, expires_at,
+	// last_seen_at, the status with its hidden_reason and the review reasons;
+	// never the poster, the reject reason or the promoted event.
+	UpdateEvent(ctx context.Context, e ImportedEvent) error
 	// GetEvent returns an event or errNotFound.
 	GetEvent(ctx context.Context, id uuid.UUID) (ImportedEvent, error)
 	// LockEvent returns an event FOR UPDATE (in a transaction) or errNotFound.
@@ -196,6 +202,18 @@ type EventStore interface {
 	// or before now and that still have a poster (BE-238: the purge drops
 	// the posters before the events), locked in the transaction.
 	ExpiredEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error)
+}
+
+// RecordStore persists imported_event_records (BE-250): what each source last
+// said of an event.
+type RecordStore interface {
+	// SourceRecords returns the records (kind record) of a source.
+	SourceRecords(ctx context.Context, sourceID uuid.UUID) ([]EventRecord, error)
+	// UpsertRecord writes a record (a later statement replaces it).
+	UpsertRecord(ctx context.Context, r EventRecord) error
+	// EventByFormerFingerprint returns the event that had the fingerprint fp
+	// before a source moved it, and that source; or errNotFound.
+	EventByFormerFingerprint(ctx context.Context, fp []byte) (e ImportedEvent, movedBy uuid.UUID, err error)
 }
 
 // EventImage is an imported event's poster reference.
@@ -261,8 +279,8 @@ type SocialStore interface {
 	// InsertOptOut records an opt-out; created is false when it existed.
 	InsertOptOut(ctx context.Context, o SocialOptOut) (created bool, err error)
 	// ForgetSourcePosts deletes what a source's account left: its
-	// processed posts and its sightings of other sources' events (an
-	// opt-out; Meta Platform Terms 3.d: delete on request). It returns how
+	// processed posts, its sightings of other sources' events and its
+	// records (an opt-out; Meta Platform Terms 3.d: delete on request). It returns how
 	// many rows went.
 	ForgetSourcePosts(ctx context.Context, sourceID uuid.UUID) (int, error)
 }

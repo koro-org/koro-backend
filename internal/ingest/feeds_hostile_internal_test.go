@@ -67,6 +67,10 @@ func TestFeeds_HostileInput(t *testing.T) {
 			}
 			return vevent(s)
 		})), 2, 0},
+		{"a long history of cancelled events", ical(fill(func(i int) string {
+			return vevent(fmt.Sprintf("UID:%d\nSUMMARY:Eski\nSTATUS:CANCELLED\nRRULE:FREQ=DAILY\nDTSTART:20200101T180000Z\n", i))
+		})), 1, 0},
+		{"a title of marks", ical(vevent("SUMMARY:" + fill(same("[iptal] ")) + "\nDTSTART:20261112T180000Z\n")), 1, 0},
 		{"time zones", ical(fill(func(i int) string {
 			return vevent(fmt.Sprintf("SUMMARY:Dilim\nDTSTART;TZID=%s%d:20261112T180000\n", strings.Repeat("a/", 40), i))
 		})), 2, 0},

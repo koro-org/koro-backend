@@ -358,7 +358,8 @@ func hasCounter(cs []ingest.Counter, name, label string, atLeast int64) bool {
 }
 
 // TestPipeline_SitemapPagesFetchedOnce (BE-210): a sitemap adds its pages
-// on its own host as one-off sources; each is fetched once.
+// on its own host as one-off sources; each is fetched once, the page of an
+// event that has not ended once a day until it has (BE-250).
 func TestPipeline_SitemapPagesFetchedOnce(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, ingest.Config{})
@@ -386,9 +387,37 @@ func TestPipeline_SitemapPagesFetchedOnce(t *testing.T) {
 	e.run(t)
 	for _, p := range pages {
 		s, _ := e.svc.AdminGetSource(ctx, admin(t), p.ID)
-		if len(s.Runs) != 1 || s.Source.NextRunAt != nil {
-			t.Fatalf("one-off page %s: runs %d next %v", p.URL, len(s.Runs), s.Source.NextRunAt)
+		if len(s.Runs) != 1 {
+			t.Fatalf("one-off page %s: runs %d", p.URL, len(s.Runs))
 		}
+	}
+	// Both pages name one event: the first is its page.
+	next := func() (due []ingest.Source) {
+		for _, p := range pages {
+			if s, _ := e.store.GetSource(ctx, p.ID); s.NextRunAt != nil {
+				due = append(due, s)
+			}
+		}
+		return due
+	}
+	due := next()
+	if len(due) != 1 || due[0].NextRunAt.Sub(*due[0].LastFetchedAt) != 24*time.Hour {
+		t.Fatalf("pages read again = %+v", due)
+	}
+	e.fetch.Fail(due[0].URL, errors.New("down")) // a page gone now is no broken source, and no cancellation
+	e.clk.Advance(25 * time.Hour)
+	e.run(t)
+	if s, _ := e.store.GetSource(ctx, due[0].ID); s.FailCount != 0 || !s.Enabled || s.NextRunAt == nil {
+		t.Fatalf("after a failed second read = %+v", s)
+	}
+	if ev := e.importedEvents(t)["Kış Konseri"].Event; ev.Status != ingest.StatusImported {
+		t.Fatalf("event = %+v", ev)
+	}
+	e.fetch.Fail(due[0].URL, nil)
+	e.clk.Advance(60 * 24 * time.Hour) // the event is over
+	e.run(t)
+	if due := next(); len(due) != 0 {
+		t.Fatalf("the page of an event that is over is still read: %+v", due)
 	}
 }
 

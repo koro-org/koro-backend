@@ -179,4 +179,6 @@ ingest_usage                none      ingest        -
 # (a club's, or a person's who objected: kept while the objection holds, nothing else of them)
 ingest_social_posts         none      ingest        -
 imported_event_sources      none      ingest        -
+# BE-250: what each source last said of an event: the same masked public facts as imported_events, gone with the event
+imported_event_records      personal  ingest        exempt:public event facts of official pages (as imported_events); persons masked, no subject to export; deleted with the event
 ingest_social_optouts       personal  ingest        exempt:an objection record (m.11) holding only the account name it stops; no user, nothing to export

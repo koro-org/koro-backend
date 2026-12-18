@@ -49,7 +49,20 @@ type Parsed struct {
 	// Refused counts the events the adapter found but could not read safely
 	// (a recurring event over its bounds): the run's rejected.
 	Refused int
+	// Gone are the events the source names but does not list as they were
+	// (BE-250), by record ID (Candidate.Record): the zero time for a cancelled
+	// or private one, its day for one outside the window the pipeline takes.
+	Gone map[string]time.Time
+	// Series are the recurring events read whole, by Candidate.Series: the span
+	// in which every occurrence the source still lists is in Events or Gone. A
+	// known occurrence within it that is in neither no longer takes place. An
+	// event missing without such a statement is not gone.
+	Series map[string]dateSpan
 }
+
+// stated reports whether a reader found the events of the page field by
+// field, the ones that are off included.
+func (p Parsed) stated() bool { return len(p.Events)+len(p.Gone)+len(p.Series) > 0 }
 
 // ClubCandidate is one entry of an official club list: the org's facts
 // only. A board member's name or address is never read (Sabancı's detail

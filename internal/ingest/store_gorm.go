@@ -53,6 +53,9 @@ var constraints = db.Constraints{
 	"ingest_social_posts_source_id_fkey":            problem.ErrNotFound,
 	"imported_event_sources_imported_event_id_fkey": problem.ErrNotFound,
 	"imported_event_sources_source_id_fkey":         problem.ErrNotFound,
+	// 000203 (BE-250)
+	"imported_event_records_source_id_fkey":         problem.ErrNotFound,
+	"imported_event_records_imported_event_id_fkey": problem.ErrNotFound,
 }
 
 func wrap(op string, err error) error {

@@ -66,11 +66,12 @@ func youtubeEvents(p Page) (Parsed, error) {
 		}
 		if youtubeVideoRe.MatchString(v.ID) {
 			e.URL = "https://www.youtube.com/watch?v=" + v.ID
+			e.Record = recordID(recordURL, e.URL)
 		}
 		set.add(e)
 	}
 	set.out.Quiet = true
-	return set.out, nil
+	return set.parsed(), nil
 }
 
 // announcement is the one day a text announces and the line that writes it.

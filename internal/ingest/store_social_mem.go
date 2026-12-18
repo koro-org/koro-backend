@@ -13,6 +13,7 @@ type memSocial struct {
 	posts   map[socialRowKey]SocialPostRow
 	sources map[eventSourceKey]ImportedEventSource
 	optouts map[socialRowKey]SocialOptOut
+	records map[recordRowKey]EventRecord // 000203 (store_records_mem.go)
 }
 
 type socialRowKey struct {
@@ -24,7 +25,7 @@ type eventSourceKey struct{ event, source uuid.UUID }
 
 func newMemSocial() memSocial {
 	return memSocial{posts: map[socialRowKey]SocialPostRow{}, sources: map[eventSourceKey]ImportedEventSource{},
-		optouts: map[socialRowKey]SocialOptOut{}}
+		optouts: map[socialRowKey]SocialOptOut{}, records: map[recordRowKey]EventRecord{}}
 }
 
 // dropSource applies the cascades of a deleted source.
@@ -39,6 +40,11 @@ func (m memSocial) dropSource(id uuid.UUID) {
 			delete(m.sources, k)
 		}
 	}
+	for k, r := range m.records {
+		if r.SourceID == id {
+			delete(m.records, k)
+		}
+	}
 }
 
 // dropEvent applies the cascade of a deleted event.
@@ -46,6 +52,11 @@ func (m memSocial) dropEvent(id uuid.UUID) {
 	for k := range m.sources {
 		if k.event == id {
 			delete(m.sources, k)
+		}
+	}
+	for k, r := range m.records {
+		if r.ImportedEventID == id {
+			delete(m.records, k)
 		}
 	}
 }
@@ -177,7 +188,8 @@ func (s *MemStore) InsertOptOut(_ context.Context, o SocialOptOut) (bool, error)
 func (s *MemStore) ForgetSourcePosts(_ context.Context, sourceID uuid.UUID) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := len(s.social.posts) + len(s.social.sources)
+	left := func() int { return len(s.social.posts) + len(s.social.sources) + len(s.social.records) }
+	n := left()
 	s.social.dropSource(sourceID)
-	return n - len(s.social.posts) - len(s.social.sources), nil
+	return n - left(), nil
 }

@@ -238,6 +238,13 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 		if err := s.sinkChildren(ctx, src, parsed.Links, &st); err != nil {
 			return err
 		}
+		if len(parsed.Docs) == 0 && parsed.stated() {
+			// Nothing but what is gone: too little to judge the club's site by, so
+			// a site that does not read as the club's is only not believed.
+			if st.suspect = siteSuspicion(src.ClubOrgID != nil, page, nil); st.suspect == "" {
+				st.suspect = s.clubSiteMismatch(ctx, src, page, nil)
+			}
+		}
 		if len(parsed.Docs) > 0 { // an extractor's text or a structured event's evidence
 			if why := s.clubSiteMismatch(ctx, src, page, parsed.Docs); why != "" {
 				// A hijacked or moved club site (B-07): never read.
@@ -254,7 +261,7 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 			}
 		}
 		switch {
-		case len(parsed.Events) > 0:
+		case parsed.stated():
 			// Fields read in code (BE-217): never sent to the extractor,
 			// read even without one.
 			if err := s.sinkStructured(ctx, src, parsed, &st); err != nil {
@@ -373,9 +380,19 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 		}
 		if cur.IntervalSeconds == 0 && o != OutcomeUnsupported {
 			cur.NextRunAt = nil // a one-off page is done
+			if err := s.recheck(ctx, &cur); err != nil {
+				return err
+			}
 		}
 	case st.noFault:
 		cur.LastError = &code
+	case cur.oneOff() && cur.LastOKAt != nil && st.pause == nil:
+		// An event's page that could be read before (recheck): its event stays
+		// as it is, and the page is no broken source.
+		cur.LastError, cur.NextRunAt = &code, nil
+		if err := s.recheck(ctx, &cur); err != nil {
+			return err
+		}
 	default:
 		cur.FailCount++
 		cur.LastError = &code
@@ -395,6 +412,30 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 		return err
 	}
 	return s.d.Store.InsertRun(ctx, st.run)
+}
+
+// recheckInterval is how often the page of an event that has not ended is read
+// again (BE-250): its organiser may cancel or move it.
+const recheckInterval = 24 * time.Hour
+
+// recheck makes an event's own page due again while its event has not ended,
+// unless an admin, a request or the club decided on it. An unchanged page
+// costs a request (a conditional one when the site allows it), never the
+// language model.
+func (s *service) recheck(ctx context.Context, cur *Source) error {
+	if !cur.oneOff() {
+		return nil
+	}
+	now := s.now()
+	evs, err := s.d.Store.ListEvents(ctx, EventFilter{SourceID: &cur.ID, EndsAfter: &now,
+		Statuses: []Status{StatusImported, StatusPendingReview, StatusHidden}}, nil, maxItems)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(evs, func(e ImportedEvent) bool { return listed(e) || withdrawn(e) }) {
+		cur.NextRunAt = ptr(now.Add(recheckInterval))
+	}
+	return nil
 }
 
 // yieldWatch keeps the yield of a successful run and raises the "getiri
@@ -486,7 +527,22 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 	if err != nil {
 		return err
 	}
-	return s.sinkCandidates(ctx, src, docs, x.Candidates, st, s.d.Extractor.Publishable(), s.d.Extractor.Name())
+	modelRecords(src, docs, x.Candidates)
+	return s.sinkCandidates(ctx, src, docs, x.Candidates, st, reading{publish: s.d.Extractor.Publishable(), model: true,
+		reader: s.d.Extractor.Name()})
+}
+
+// reading is how the candidates of a page were read.
+type reading struct {
+	// publish is false for an extractor that never publishes (the fake one):
+	// nothing is stored, the valid candidates are counted as withheld (BE-216).
+	publish bool
+	model   bool   // the language model read them
+	reader  string // who read them (logs)
+	// gone and series are what a structured source says no longer takes place
+	// (Parsed.Gone, Parsed.Series; BE-250).
+	gone   map[string]time.Time
+	series map[string]dateSpan
 }
 
 // sinkCandidates validates the candidates against their (masked)
@@ -495,16 +551,20 @@ func (s *service) extractEvents(ctx context.Context, src Source, docs []Document
 // pending_review with their reasons for a platform admin (Q-82,
 // review.go: a structured event's 0.95 confidence does not let a
 // sensitive or unreviewed club, an unverified club match, a suspect page
-// or an evidence that does not show its facts through). When !publish (an
-// extractor that never publishes: the fake one) nothing is stored: the
-// valid candidates are counted as withheld (BE-216). reader names who
-// read them (logs).
-func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Document, cands []Candidate, st *runState,
-	publish bool, reader string) error {
+// or an evidence that does not show its facts through). A known event follows
+// its source (BE-250, changes.go); after them all, what the source says is
+// gone leaves the public list, unless the page is suspect.
+func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Document, cands []Candidate, st *runState, how reading) error {
 	today := s.d.Clock.Now().In(s.loc)
 	retention, err := s.eventRetention(ctx)
 	if err != nil {
 		return err
+	}
+	var book *recordBook
+	if how.publish {
+		if book, err = s.openBook(ctx, src); err != nil {
+			return err
+		}
 	}
 	withheld := 0
 	for _, c := range cands {
@@ -513,19 +573,27 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 		if reason != "" {
 			st.run.Rejected++
 			s.m.rejected.Add(1)
+			if start, ok := candidateStart(c, s.loc); reason == rejectWindow && !how.model && ok {
+				how.leave(c.Record, start)
+			}
 			continue
 		}
-		if !publish {
+		if !how.publish {
 			withheld++
 			s.m.withheld.Add(1)
 			continue
 		}
-		created := false
+		ref := recordRef{id: c.Record, series: c.Series, model: how.model, text: docs[ev.Doc].Text,
+			off: how.model && speaksOfChange(ev.Title+"\n"+ev.Evidence)}
+		if how.model {
+			ev.Title, _ = offTitle(ev.Title)
+		}
+		var got sunk
 		e, err := s.importedEvent(ctx, src, docs[ev.Doc], ev, st.suspect, retention)
 		if err == nil {
-			created, err = s.sinkEvent(ctx, src, &e, ev.StartsAt)
+			got, err = s.sinkEvent(ctx, src, e, ref, book, s.webDedupe(src))
 		}
-		if err == nil && created && ev.PersonInTitle {
+		if err == nil && got.created && ev.PersonInTitle {
 			// BE-219: a title that may name a person is never public at
 			// once (person_in_title); the log carries no title.
 			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest event held for review: its title may name a person",
@@ -537,26 +605,70 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 			s.m.rejected.Add(1)
 		case err != nil:
 			return err
-		case created:
+		case got.created:
 			st.run.Created++
 			s.m.created.Add(1)
-			if e.Status == StatusPendingReview {
+			if got.status == StatusPendingReview {
 				s.m.queued.Add(1)
 			}
 		default:
 			st.run.Updated++
 		}
 	}
+	if how.publish && st.suspect == "" {
+		if err := s.sweep(ctx, src, book, how.gone, how.series); err != nil {
+			return err
+		}
+		if !src.oneOff() && len(cands) < maxItems { // a full list says nothing of what it left out
+			if err := s.queueMoved(ctx, src, book, dayWritten(how.model, docs)); err != nil {
+				return err
+			}
+		}
+	}
 	st.yield += st.run.Created + st.run.Updated + withheld
 	// What an extractor that never publishes read is not remembered: a
 	// publishing one must read the page again, even an unchanged one.
-	st.forget = !publish
+	st.forget = !how.publish
 	if withheld > 0 {
 		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest candidates withheld: this extractor never publishes",
-			slog.String("source_id", src.ID.String()), slog.String("extractor", reader),
+			slog.String("source_id", src.ID.String()), slog.String("extractor", how.reader),
 			slog.Int("withheld", withheld))
 	}
 	return nil
+}
+
+// leave notes that the event id is on a day outside the window.
+func (r *reading) leave(id string, start time.Time) {
+	if r.gone == nil {
+		r.gone = map[string]time.Time{}
+	}
+	r.gone[id] = start
+}
+
+// candidateStart is the start a structured candidate states.
+func candidateStart(c Candidate, loc *time.Location) (time.Time, bool) {
+	day, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(c.StartDate), loc)
+	if h, m, ok := clockTime(c.StartTime); ok {
+		day = time.Date(day.Year(), day.Month(), day.Day(), h, m, 0, 0, loc)
+	}
+	return day.UTC(), err == nil
+}
+
+// dayWritten reports whether a text the language model read still writes a day
+// (it may have missed an event); a structured source lists what it has.
+func dayWritten(model bool, docs []Document) func(time.Time) bool {
+	var texts [][]string
+	return func(day time.Time) bool {
+		if !model {
+			return false
+		}
+		if texts == nil {
+			for _, d := range docs {
+				texts = append(texts, factTokens(d.Text))
+			}
+		}
+		return slices.ContainsFunc(texts, func(toks []string) bool { return dayShown(day, toks) })
+	}
 }
 
 // prepareDocs masks every document and keeps them within MaxTextChars (a
@@ -595,52 +707,164 @@ func (s *service) eventRetention(ctx context.Context) (time.Duration, error) {
 	return s.d.Config.EventRetention, nil
 }
 
-// sinkEvent stores one event built by importedEvent: one row per
-// fingerprint (a second sighting completes it and keeps its status and
-// its review reasons: a waiting event is the admin's to decide, a
-// decided one stays decided). A club's feed (BE-225) is checked like its
-// social posts (tekilleştirme v2) against the events other sources gave the
-// club: the same event is completed and the sighting kept, a near one waits
-// (possible_duplicate, set on e). local is e's start in the local time zone.
-func (s *service) sinkEvent(ctx context.Context, src Source, e *ImportedEvent, local time.Time) (bool, error) {
-	created := false
+// dedupe is how an event without a record is compared with the known ones.
+type dedupe struct {
+	// near: also by its title and time, against the events of its club
+	// (tekilleştirme v2): a social post's, or a club's feed's (BE-225).
+	near bool
+	// except: not against the events of this source (a calendar lists two
+	// alike workshops of one day as two events).
+	except *uuid.UUID
+}
+
+func (s *service) webDedupe(src Source) dedupe {
+	if src.Adapter == AdapterRSS && src.ClubOrgID != nil {
+		return dedupe{near: true, except: &src.ID}
+	}
+	return dedupe{}
+}
+
+// sunk is what sinkEvent did.
+type sunk struct {
+	event   uuid.UUID
+	status  Status // of the event now
+	created bool
+	changed change
+	known   bool // the source had stated the event before, by this record
+	poster  bool // the event has a poster
+}
+
+// sinkEvent stores one statement of a source. The event its record names
+// follows it (restate). Without a record, there is one row per fingerprint (a
+// second sighting completes it and keeps its status and its review reasons: a
+// waiting event is the admin's to decide, a decided one stays decided); with
+// how.near, the same event of the club is completed and the sighting kept, a
+// near one waits (possible_duplicate). An event a source moved is still found
+// by its former day. A new event is stored as built (e), held when its text
+// speaks of a change.
+func (s *service) sinkEvent(ctx context.Context, src Source, e ImportedEvent, ref recordRef, b *recordBook, how dedupe) (sunk, error) {
+	var out sunk
+	var rec EventRecord
+	recorded := false
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		var known *ImportedEvent
-		sim := 1.0
-		if src.Adapter == AdapterRSS && src.ClubOrgID != nil {
+		follow := func(old ImportedEvent, prev EventRecord) error {
 			var err error
-			if known, sim, err = s.knownEvent(ctx, *e, local, &src.ID); err != nil {
+			rec, recorded, out.changed, err = s.restate(ctx, src, old, prev, e, ref, b)
+			if err != nil || !recorded {
 				return err
 			}
-		} else if old, err := s.d.Store.EventByFingerprint(ctx, e.Fingerprint); err == nil {
-			known = &old
-		} else if !errors.Is(err, errNotFound) {
+			return s.d.Store.UpsertRecord(ctx, rec)
+		}
+		if prev, ok := b.known[string(b.recordKey(ref.id))]; ok && !b.stated[prev.ImportedEventID] {
+			old, err := s.d.Store.LockEvent(ctx, prev.ImportedEventID)
+			if err != nil && !errors.Is(err, errNotFound) {
+				return err
+			}
+			if err == nil && s.sameOccasion(prev, old, e) {
+				out.known = true
+				return follow(old, prev)
+			}
+		}
+		known, sim, err := s.knownAs(ctx, e, ref, b, how)
+		if err != nil {
 			return err
 		}
 		if known == nil || sim < dupMerge {
-			row := *e
+			row := e
 			if known != nil && sim >= dupMaybe {
-				holdFor(&row, []ReviewReason{ReviewPossibleDuplicate})
+				row.Status = StatusPendingReview
+				row.ReviewReasons = sortedReasons(append(slices.Clone(row.ReviewReasons), string(ReviewPossibleDuplicate)))
+			}
+			if ref.off {
+				hold(&row, row.ReviewReasons)
 			}
 			if err := s.d.Store.InsertEvent(ctx, row); err != nil {
 				return err
 			}
-			e.Status, created = row.Status, true
-			return nil
+			rec, recorded, out.created = b.recordOf(ref, e, row.ID), true, true
+			return s.d.Store.UpsertRecord(ctx, rec)
 		}
-		if err := s.d.Store.RefreshEvent(ctx, refreshed(*known, *e)); err != nil {
+		old, err := s.d.Store.LockEvent(ctx, known.ID)
+		if err != nil {
 			return err
 		}
-		if src.Adapter != AdapterRSS || known.SourceID == nil || *known.SourceID == src.ID {
-			return nil
+		if how.near && (old.SourceID == nil || *old.SourceID != src.ID) {
+			if err := s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: old.ID, SourceID: src.ID,
+				URL: e.SourceURL, SeenAt: e.LastSeenAt}); err != nil {
+				return err
+			}
 		}
-		return s.d.Store.AddEventSource(ctx, ImportedEventSource{ImportedEventID: known.ID, SourceID: src.ID,
-			URL: e.SourceURL, SeenAt: e.LastSeenAt})
+		prev, own := b.ofEvent(old.ID)
+		if own && src.oneOff() && !prev.Withdrawn {
+			b.stated[old.ID] = true // another page of the list has it: each page speaks of its own
+		}
+		if !own && old.SourceID != nil && *old.SourceID == src.ID {
+			prev, own = b.recordOf(recordRef{}, old, old.ID), true // stored before the records
+		}
+		if sim == 1 && own && !b.stated[old.ID] && sameDay(prev.StartsAt, e.StartsAt, s.loc) {
+			ref.other = ref.model && how.near
+			return follow(old, prev) // the source's event under another ID
+		}
+		if ref.off && old.Status == StatusImported { // on another day: its own, the text names it as it was
+			if !sameDay(old.StartsAt, e.StartsAt, s.loc) {
+				e.StartsAt, e.AllDay, e.EndsAt = old.StartsAt, old.AllDay, old.EndsAt
+			}
+			return follow(old, b.recordOf(recordRef{}, old, old.ID))
+		}
+		rec, recorded = b.recordOf(ref, e, old.ID), true
+		if err := s.d.Store.UpsertRecord(ctx, rec); err != nil {
+			return err
+		}
+		return s.complete(ctx, old, e)
 	})
 	if err != nil && db.IsUnique(err) {
-		return false, nil // a concurrent run stored it first
+		return sunk{}, nil // a concurrent run stored it first
 	}
-	return created, err
+	if err != nil {
+		return sunk{}, err
+	}
+	if recorded {
+		b.note(rec, out.created)
+	}
+	s.count(out.changed)
+	if out.event = rec.ImportedEventID; out.event == uuid.Nil() {
+		return out, nil
+	}
+	now, err := s.d.Store.GetEvent(ctx, out.event)
+	out.status, out.poster = now.Status, now.ImageFileID != nil
+	return out, err
+}
+
+// knownAs finds the event e may be without a record that names it, and how
+// alike they are (1: the same). An event moved away from e's day is found by
+// its former fingerprint, unless the source that moved it now names another
+// event there.
+func (s *service) knownAs(ctx context.Context, e ImportedEvent, ref recordRef, b *recordBook, how dedupe) (*ImportedEvent, float64, error) {
+	var known *ImportedEvent
+	sim := 0.0
+	if how.near {
+		var err error
+		if known, sim, err = s.knownEvent(ctx, e, e.StartsAt.In(s.loc), how.except); err != nil {
+			return nil, 0, err
+		}
+	} else if old, err := s.d.Store.EventByFingerprint(ctx, e.Fingerprint); err == nil {
+		known, sim = &old, 1
+	} else if !errors.Is(err, errNotFound) {
+		return nil, 0, err
+	}
+	if known != nil && sim >= dupMerge {
+		return known, sim, nil
+	}
+	moved, by, err := s.d.Store.EventByFormerFingerprint(ctx, e.Fingerprint)
+	switch {
+	case errors.Is(err, errNotFound):
+		return known, sim, nil
+	case err != nil:
+		return nil, 0, err
+	case by == b.scope && !strings.HasPrefix(ref.id, recordDay):
+		return known, sim, nil
+	}
+	return &moved, 1, nil
 }
 
 // refreshed completes an event with a later sighting: an end, a place or

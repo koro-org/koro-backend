@@ -62,7 +62,7 @@ func mentionsDate(text string) bool {
 }
 
 // pageEventReaders read the pages that state their events field by field,
-// in order; the first that finds an event (or, for a list, its detail
+// in order; the first that finds an event (a cancelled one counts; or, for a list, its detail
 // pages: ytuListLinks, a list whose items carry no year) wins.
 // A detail page reader reads only the pages a list or a sitemap named as
 // event pages (a source with a parent): on a club's home page the <h1> is
@@ -85,7 +85,8 @@ func (htmlPageAdapter) Parse(_ context.Context, src Source, p Page) (Parsed, err
 		if read.eventPageOnly && src.ParentID == nil {
 			continue
 		}
-		if out := read.read(p, root); len(out.Events) > 0 || len(out.Links) > 0 {
+		if out := read.read(p, root); out.stated() || len(out.Links) > 0 {
+			ownPage(src, &out)
 			out.Links = append(out.Links, links...)
 			return out, nil
 		}
@@ -163,7 +164,7 @@ func (jsonAPIAdapter) Parse(_ context.Context, _ Source, p Page) (Parsed, error)
 	default:
 		return Parsed{}, fmt.Errorf("%w: not a list", errParse)
 	}
-	if out := jsonStructuredEvents(p, items); len(out.Events) > 0 {
+	if out := jsonStructuredEvents(p, items); out.stated() {
 		return out, nil // fields of a known shape (İTÜ, FullCalendar): no extractor
 	}
 	out := Parsed{}

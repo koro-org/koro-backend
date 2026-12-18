@@ -406,6 +406,7 @@ type counters struct {
 	rejectedEntryAlarms                    atomic.Int64
 	structured                             atomic.Int64 // events read from fields (no extractor)
 	posters                                atomic.Int64 // posters copied and linked (BE-238)
+	changed, held, withdrawn               atomic.Int64 // events their source changed (BE-250)
 	quickImports                           [len(allQuickOutcomes)]atomic.Int64
 	quickInputTokens, quickOutputTokens    atomic.Int64
 	socialPosts                            [len(allPostCounts)]atomic.Int64
@@ -481,6 +482,8 @@ func (m Module) Counters() []Counter {
 		Counter{"items", "club_field_dropped", c.clubFieldsDropped.Load()},
 		Counter{"items", "event_structured", c.structured.Load()},
 		Counter{"items", "poster_copied", c.posters.Load()},
+		Counter{"items", "event_changed", c.changed.Load()}, Counter{"items", "event_held", c.held.Load()},
+		Counter{"items", "event_withdrawn", c.withdrawn.Load()},
 		Counter{"alarms", "zero_yield", c.zeroYieldAlarms.Load()}, Counter{"alarms", "paused_failures", c.pausedByFailures.Load()},
 		Counter{"alarms", "rejected_entries", c.rejectedEntryAlarms.Load()},
 		Counter{"alarms", "spend_cap", c.socialSpendCap.Load()},

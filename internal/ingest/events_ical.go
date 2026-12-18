@@ -18,7 +18,8 @@ import (
 // rss adapter (a feed of events) in code: SUMMARY, DTSTART, DTEND or
 // DURATION, LOCATION, URL and CATEGORIES of each VEVENT; never ORGANIZER or
 // ATTENDEE (people), and of DESCRIPTION only the event's own link on the
-// calendar's platform (icalLink). A cancelled or private event is skipped, a
+// calendar's platform (icalLink). A cancelled or private event is noted as
+// gone (BE-250: one Koro lists already leaves), a
 // tentative one or one in a time zone nobody knows waits for review. A
 // recurring one gives its next occurrences (events_rrule.go) when the time
 // of the fetch is known (Page.At), else its first only.
@@ -118,17 +119,16 @@ func (v vevent) text(name string) string {
 func (v vevent) uid() string { return strings.TrimSpace(v.line("UID").value) }
 
 // vevents returns the VEVENTs of a calendar (the lines of a component inside
-// one, a VALARM's, left out); none when the calendar is a cancellation
-// (METHOD:CANCEL).
-func vevents(body []byte) []vevent {
-	var out []vevent
+// one, a VALARM's, left out) and whether the calendar is a cancellation of
+// them (METHOD:CANCEL).
+func vevents(body []byte) (out []vevent, cancelled bool) {
 	var cur vevent
 	nested := 0
 	for l := range icalLines(body) {
 		comp := strings.ToUpper(strings.TrimSpace(l.value))
 		switch {
 		case cur == nil && l.name == "METHOD" && comp == "CANCEL":
-			return nil
+			cancelled = true
 		case cur == nil && l.name == "BEGIN" && comp == "VEVENT":
 			cur, nested = vevent{}, 0
 		case cur == nil:
@@ -144,7 +144,7 @@ func vevents(body []byte) []vevent {
 			}
 		}
 	}
-	return out
+	return out, cancelled
 }
 
 // icalMoment is a DATE or DATE-TIME value.
@@ -164,6 +164,9 @@ func (m icalMoment) local() eventTime {
 	}
 	return eventTime{Date: t.Format(time.DateOnly), Clock: t.Format("15:04")}
 }
+
+// minute is the moment as an event stores it.
+func (m icalMoment) minute() time.Time { return m.t.Truncate(time.Minute) }
 
 // icalZones are the time zones of one calendar by TZID (nil: not known): a
 // zone is looked up once, however many values name it.
@@ -249,9 +252,10 @@ func icalDuration(v string) (time.Duration, bool) {
 // square (TestFeeds_HostileInput), and every list is bounded.
 func icalEvents(p Page) Parsed {
 	base := pageURL(p)
-	evs := vevents(p.Body)
+	evs, cancelled := vevents(p.Body)
 	span := newSeriesSpan(p.At)
 	replaced := map[string]map[int64]bool{} // UID → the occurrences that have a VEVENT of their own
+	ids := newICalIDs(evs)
 	for _, v := range evs {
 		if m, ok := span.zones.time(v.line("RECURRENCE-ID")); ok {
 			uid := v.uid()
@@ -261,28 +265,117 @@ func icalEvents(p Page) Parsed {
 			replaced[uid][m.t.Unix()] = true
 		}
 	}
+	set := newEventSet(p)
+	whole := map[string]time.Time{} // series → until when its occurrences are read whole
 	var found []structuredEvent
 	for _, v := range evs {
-		e, ok := readVEvent(v, span.zones)
-		if !ok {
+		series, record := ids.of(v, span.zones)
+		single := len(v["RECURRENCE-ID"]) > 0
+		if cancelled || v.off() {
+			set.withdraw(record, time.Time{})
+			if !single && series != "" {
+				whole[series] = span.to
+			}
 			continue
 		}
-		e.facts.URL = icalLink(v, base)
-		moments, repeats := span.occurrences(v, e.start, replaced[v.uid()])
-		for _, m := range moments {
-			found = append(found, e.at(m, repeats))
+		e, ok := readVEvent(v, span.zones)
+		if !ok {
+			ids.unread(series)
+			continue
+		}
+		e.facts.URL, e.facts.Series, e.facts.Record = icalLink(v, base), series, record
+		oc := span.occurrences(v, e.start, replaced[v.uid()])
+		if !single && series != "" && !oc.until.IsZero() {
+			whole[series] = oc.until
+		}
+		if len(oc.at) == 0 && !oc.repeats && !oc.refused {
+			set.withdraw(record, e.start.minute()) // outside the span: moved there, or the calendar's history
+		}
+		for _, m := range oc.at {
+			found = append(found, e.at(m, oc.repeats))
 		}
 	}
 	slices.SortStableFunc(found, func(a, b structuredEvent) int {
 		return strings.Compare(a.Start.String(), b.Start.String())
 	})
-	set := newEventSet(p)
 	for _, e := range found {
 		set.add(e)
 	}
+	set.out.Series = ids.spans(whole, span.from, set.cut)
 	set.out.Quiet, set.out.Refused = true, span.refused
 	set.out.Rolling = span.more || len(found) > maxItems
-	return set.out
+	return set.parsed()
+}
+
+// icalIDs names the events of one calendar (identity.go): the UID, which a
+// series shares among its occurrences, each named by its own day too. A UID
+// that two events of the calendar claim names neither.
+type icalIDs struct {
+	masters map[string]int
+	holes   map[string]bool // the series with a VEVENT nobody could read
+}
+
+func newICalIDs(evs []vevent) icalIDs {
+	ids := icalIDs{masters: map[string]int{}, holes: map[string]bool{}}
+	for _, v := range evs {
+		if len(v["RECURRENCE-ID"]) == 0 {
+			ids.masters[v.uid()]++
+		}
+	}
+	return ids
+}
+
+// of returns the series and the record ID of a VEVENT, "" for none. The
+// occurrences of a series get their own by their day (icalItem.at).
+func (ids icalIDs) of(v vevent, zones icalZones) (series, record string) {
+	uid := v.uid()
+	series = recordID(recordUID, uid)
+	if series == "" || ids.masters[uid] > 1 {
+		return "", ""
+	}
+	if len(v["RECURRENCE-ID"]) == 0 {
+		return series, series
+	}
+	m, ok := zones.time(v.line("RECURRENCE-ID"))
+	if !ok || m.unsure {
+		ids.unread(series)
+		return series, ""
+	}
+	return series, series + "|" + m.local().Date
+}
+
+func (ids icalIDs) unread(series string) { ids.holes[series] = true }
+
+// spans are the spans of the series read whole: from the window's start until
+// the time of each, or until the day the list was cut on.
+func (ids icalIDs) spans(whole map[string]time.Time, from time.Time, cut string) map[string]dateSpan {
+	if from.IsZero() {
+		return nil
+	}
+	var last time.Time
+	if cut != "" {
+		if day, err := time.ParseInLocation(time.DateOnly, cut, clock.Istanbul()); err == nil {
+			last = day.Add(-time.Second)
+		}
+	}
+	out := map[string]dateSpan{}
+	for series, until := range whole {
+		if ids.holes[series] {
+			continue
+		}
+		if !last.IsZero() && until.After(last) {
+			until = last
+		}
+		out[series] = dateSpan{from: from, to: until}
+	}
+	return out
+}
+
+// off reports whether a VEVENT is cancelled, or no longer public (its owner
+// marks it private).
+func (v vevent) off() bool {
+	class := strings.ToUpper(v.text("CLASS"))
+	return strings.EqualFold(v.text("STATUS"), "CANCELLED") || class == "PRIVATE" || class == "CONFIDENTIAL"
 }
 
 // icalItem is a VEVENT as read: its facts and its own start and length.
@@ -302,13 +395,9 @@ type icalItem struct {
 // review queue.
 const doubtfulConfidence = 0.7
 
-// readVEvent reads one VEVENT: ok=false without a title or a start, when it
-// is cancelled, or when its owner marks it private.
+// readVEvent reads one VEVENT that is not off: ok=false without a title or a
+// start.
 func readVEvent(v vevent, zones icalZones) (icalItem, bool) {
-	status, class := strings.ToUpper(v.text("STATUS")), strings.ToUpper(v.text("CLASS"))
-	if status == "CANCELLED" || class == "PRIVATE" || class == "CONFIDENTIAL" {
-		return icalItem{}, false
-	}
 	title := v.text("SUMMARY")
 	start, ok := zones.time(v.line("DTSTART"))
 	if !ok || title == "" {
@@ -326,7 +415,7 @@ func readVEvent(v vevent, zones icalZones) (icalItem, bool) {
 	}
 	it.facts = structuredEvent{Title: title, Category: eventCategory(it.cats, title)}
 	it.facts.Location, it.place = icalPlace(v.text("LOCATION"))
-	if status == "TENTATIVE" || start.unsure || hasEnd && end.unsure {
+	if strings.EqualFold(v.text("STATUS"), "TENTATIVE") || start.unsure || hasEnd && end.unsure {
 		it.facts.Confidence = doubtfulConfidence
 	}
 	return it, true
@@ -343,6 +432,9 @@ func (it icalItem) at(m icalMoment, repeats bool) structuredEvent {
 	e.Start = m.local()
 	e.Fields = [][2]string{{"SUMMARY", e.Title}, {"DTSTART", it.start.local().String()}}
 	if repeats {
+		if e.Series != "" {
+			e.Record = e.Series + "|" + e.Start.Date
+		}
 		e.Fields = append(e.Fields, [2]string{"RRULE", it.freq}, [2]string{"OCCURRENCE", e.Start.String()})
 	}
 	if it.length > 0 && (!m.allDay || it.length >= 24*time.Hour) {

@@ -386,8 +386,10 @@ func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uui
 		var reason *HiddenReason
 		if st == StatusHidden {
 			reason = ptr(HiddenByAdmin)
-			if e.HiddenReason != nil {
-				reason = e.HiddenReason // keep the reason of the first hide
+			if e.HiddenReason != nil && !withdrawn(e) {
+				// Keep the reason of the first hide, but for the source's: its
+				// source never undoes an admin's (BE-250).
+				reason = e.HiddenReason
 			}
 		}
 		if err := s.d.Store.SetEventStatus(ctx, id, st, reason, nil); err != nil {

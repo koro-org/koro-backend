@@ -50,6 +50,10 @@ type Candidate struct {
 	Organizer  string  `json:"organizer"`   // club name as written, or ""
 	Evidence   string  `json:"evidence"`    // verbatim quote with the title and the date
 	Confidence float64 `json:"confidence"`  // 0–1
+	// Record is the source's own identity of the event and Series that of the
+	// recurring event it belongs to ("" none; identity.go), never the model's.
+	Record string `json:"-"`
+	Series string `json:"-"`
 }
 
 // Extraction is the extractor's answer.

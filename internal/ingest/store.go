@@ -42,6 +42,9 @@ type SourceFilter struct {
 	// ClubVerified keeps the club sources whose match to the club is (true)
 	// or is not (false: the match queue; BE-223) verified.
 	ClubVerified *bool
+	// ClubMatchRefused keeps the club sources whose match a platform admin
+	// withdrew (true) or did not (false); BE-273.
+	ClubMatchRefused *bool
 	// Domains keeps the sources whose host is one of the domains or a
 	// subdomain of one (BE-225: the sources on a feed platform).
 	Domains []string
@@ -59,6 +62,9 @@ type SourceStore interface {
 	LockSource(ctx context.Context, id uuid.UUID) (Source, error)
 	// ListSources returns the sources after the ID after (creation order).
 	ListSources(ctx context.Context, f SourceFilter, after *uuid.UUID, limit int) ([]Source, error)
+	// LockDescendants returns the sources id named, the ones those named and
+	// so on (parent_id), by ID and locked in that order as LockSource does.
+	LockDescendants(ctx context.Context, id uuid.UUID) ([]Source, error)
 	// DueSources returns enabled sources whose next_run_at is at or before
 	// now, earliest first.
 	DueSources(ctx context.Context, now time.Time, limit int) ([]Source, error)
@@ -68,11 +74,16 @@ type SourceStore interface {
 	// UpdateSource writes the mutable columns of s (schedule, state,
 	// counters, enabled/paused_reason, the club match's verification).
 	UpdateSource(ctx context.Context, s Source) error
+	// SetClubMatch writes the club match of the sources ids: verified or not,
+	// refused or not. Whose decision it was stays as it is.
+	SetClubMatch(ctx context.Context, ids []uuid.UUID, verified, refused bool) error
 	// PauseClubSources disables the enabled sources of a club with reason
 	// and returns how many it changed.
 	PauseClubSources(ctx context.Context, clubOrgID uuid.UUID, reason PausedReason) (int, error)
 	// DeleteFetchedChildren deletes up to limit one-off sources a sitemap
-	// named (parent_id set, interval 0) last fetched before before.
+	// named (parent_id set, interval 0) last fetched before before. One whose
+	// match an admin decided on stays (ClubMatchDecided): named again, it
+	// would be new and go by its parent's.
 	DeleteFetchedChildren(ctx context.Context, before time.Time, limit int) (int, error)
 	// SourcesByID returns the sources of ids that exist (BE-231: the
 	// sources of a page of runs).
@@ -156,8 +167,9 @@ type EventFilter struct {
 	UniversityID *uuid.UUID
 	ClubOrgID    *uuid.UUID
 	SourceID     *uuid.UUID
-	From         *time.Time // starts_at ≥ From
-	To           *time.Time // starts_at < To
+	SourceIDs    []uuid.UUID // any of them (empty: any source)
+	From         *time.Time  // starts_at ≥ From
+	To           *time.Time  // starts_at < To
 	// EndsAfter keeps events whose end (ends_at, else starts_at) is after it.
 	EndsAfter *time.Time
 	// Category keeps one category; TitleQuery keeps the titles that hold it

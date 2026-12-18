@@ -191,19 +191,23 @@ type Config struct {
 	// SourceDefaultEnabled: a new source starts enabled (dev/staging) or
 	// disabled (prod until the lawyer's review).
 	SourceDefaultEnabled bool
-	ListInterval         time.Duration // club lists (default 24h)
-	EventsInterval       time.Duration // events sources (default 6h)
-	HostGap              time.Duration // ≥ 10s between two fetches of a host
-	TickBudget           time.Duration // time one fetch_due run may spend
-	TickBatch            int           // due sources read per tick
-	FailLimit            int           // failures in a row that pause a source
-	ZeroYieldAlarm       int           // empty runs in a row that raise the alarm
-	MaxTextChars         int           // masked text sent per extraction
-	MinConfidence        float64       // candidates below are dropped
-	PublishConfidence    float64       // at least this sure: public at once; below: pending_review (Q-82)
-	EventRetention       time.Duration // default of the imported_event policy
-	RunRetention         time.Duration // ingest_runs kept (operational)
-	ChildRetention       time.Duration // one-off sitemap pages kept after their fetch
+	// LinktreeEnabled: a club's Linktree page is read, once, although its
+	// robots.txt refuses every robot (INGEST_LINKTREE_ENABLED; K-8). Off (the
+	// default; BE-273, Q-122) nothing is requested of Linktree.
+	LinktreeEnabled   bool
+	ListInterval      time.Duration // club lists (default 24h)
+	EventsInterval    time.Duration // events sources (default 6h)
+	HostGap           time.Duration // ≥ 10s between two fetches of a host
+	TickBudget        time.Duration // time one fetch_due run may spend
+	TickBatch         int           // due sources read per tick
+	FailLimit         int           // failures in a row that pause a source
+	ZeroYieldAlarm    int           // empty runs in a row that raise the alarm
+	MaxTextChars      int           // masked text sent per extraction
+	MinConfidence     float64       // candidates below are dropped
+	PublishConfidence float64       // at least this sure: public at once; below: pending_review (Q-82)
+	EventRetention    time.Duration // default of the imported_event policy
+	RunRetention      time.Duration // ingest_runs kept (operational)
+	ChildRetention    time.Duration // one-off sitemap pages kept after their fetch
 
 	// QuickImportImages: the quick import may send posters to the
 	// extractor (INGEST_QUICK_IMPORT_IMAGES: dev/staging on, prod off until

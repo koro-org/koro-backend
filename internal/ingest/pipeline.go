@@ -36,6 +36,9 @@ const (
 	// codeRobotsUnreachable: the robots.txt of the source's host or of a
 	// redirect's target could not be read; nothing is decided.
 	codeRobotsUnreachable = "robots_unreachable"
+	// codeLinktreeOff: a Linktree page while reading them is off
+	// (Config.LinktreeEnabled): nothing was requested, the source pauses.
+	codeLinktreeOff = "linktree_off"
 )
 
 // TickResult summarises one fetch_due run.
@@ -89,11 +92,19 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 			res.Runs++
 			continue
 		}
+		if src.Adapter == AdapterLinktree && !cfg.LinktreeEnabled {
+			// Its robots.txt refuses every robot: not even that is asked (BE-273).
+			if err := s.finishUnfetched(ctx, src, OutcomeRobotsDenied, codeLinktreeOff, ptr(PausedRobots)); err != nil {
+				return res, err
+			}
+			res.Runs++
+			continue
+		}
 		// A channel read through a VideoFeed is no crawl: its robots.txt is
 		// not asked (BE-262).
 		verdict, err := RobotsVerdict{Allowed: true}, error(nil)
-		// Nor is a Linktree page's: read once for discovery, knowingly
-		// (R-006 §8 K-8; BE-223).
+		// Nor is a Linktree page's: read once for discovery, knowingly, where
+		// that is turned on (Config.LinktreeEnabled; R-006 §8 K-8, BE-223).
 		if s.videoChannel(src) == "" && src.Adapter != AdapterLinktree {
 			verdict, err = s.d.Fetcher.Robots(ctx, src.URL)
 		}
@@ -536,7 +547,8 @@ func (s *service) sinkChildren(ctx context.Context, src Source, links []Link, st
 		row := Source{
 			ID: uuid.NewV7(), Kind: KindEvents, Adapter: AdapterHTMLPage, URL: u, Host: host, Label: src.Label,
 			UniversityID: src.UniversityID, ClubOrgID: src.ClubOrgID, ParentID: &parent, Enabled: true, NextRunAt: &now,
-			ClubVerified: src.ClubVerified, // the sitemap's own match
+			// The match of the source that named it (moveMatch).
+			ClubVerified: src.ClubVerified, ClubMatchRefused: src.ClubMatchRefused,
 		}
 		if l.Adapter != "" && l.Adapter != AdapterHTMLPage {
 			row.Adapter, row.IntervalSeconds = l.Adapter, int(s.d.Config.EventsInterval/time.Second)

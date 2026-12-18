@@ -175,6 +175,85 @@ func storeContract(t *testing.T, mk func(t *testing.T) (ingest.Store, world)) {
 		}
 	})
 
+	t.Run("the sources a source named", func(t *testing.T) { // BE-273, 000215
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		club := w.club(t, uni)
+		now := t0
+		old := now.Add(-40 * 24 * time.Hour)
+		add := func(parent *uuid.UUID) ingest.Source {
+			t.Helper()
+			s := src(uni, ingest.KindEvents, ingest.AdapterHTMLPage)
+			s.ClubOrgID, s.ClubVerified, s.ParentID = &club, true, parent
+			if parent != nil {
+				s.IntervalSeconds, s.LastFetchedAt = 0, &old
+			}
+			if _, _, err := st.InsertSource(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		root, other := add(nil), add(nil)
+		page, judged := add(&root.ID), add(&root.ID)
+		deep := add(&page.ID)
+		add(&other.ID)
+
+		line, err := st.LockDescendants(ctx, root.ID)
+		if err != nil || len(line) != 3 || line[0].ID != page.ID || line[1].ID != judged.ID || line[2].ID != deep.ID ||
+			!line[2].ClubVerified || deref(line[2].ParentID) != page.ID {
+			t.Fatalf("descendants = %+v %v", line, err)
+		}
+		if l, err := st.LockDescendants(ctx, deep.ID); err != nil || len(l) != 0 {
+			t.Fatalf("descendants of a page = %+v %v", l, err)
+		}
+		if err := st.SetClubMatch(ctx, []uuid.UUID{page.ID, deep.ID}, false, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetClubMatch(ctx, nil, false, true); err != nil {
+			t.Fatal(err)
+		}
+		for id, refused := range map[uuid.UUID]bool{page.ID: true, deep.ID: true, judged.ID: false, root.ID: false} {
+			if s, err := st.GetSource(ctx, id); err != nil || s.ClubMatchRefused != refused || s.ClubVerified == refused || s.ClubMatchDecided {
+				t.Errorf("match of %s = %+v %v, want refused %v", id, s, err, refused)
+			}
+		}
+		if err := st.SetClubMatch(ctx, []uuid.UUID{page.ID}, true, true); err == nil {
+			t.Error("a match both verified and refused was stored")
+		}
+
+		// Their events, by ID, of any of several sources.
+		var evs []uuid.UUID
+		for _, s := range []ingest.Source{deep, page, root} {
+			e := importedEvent(uni, &club, now.Add(48*time.Hour))
+			e.SourceID = &s.ID
+			if err := st.InsertEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			evs = append(evs, e.ID)
+		}
+		got, err := st.ListEventsByID(ctx, ingest.EventFilter{SourceIDs: []uuid.UUID{page.ID, deep.ID}}, nil, 10)
+		if err != nil || len(got) != 2 || got[0].ID != evs[0] || got[1].ID != evs[1] {
+			t.Fatalf("events of two sources = %+v %v", got, err)
+		}
+
+		// An admin's own decision on a page outlives the purge of read pages.
+		judged.ClubMatchDecided = true
+		if err := st.UpdateSource(ctx, judged); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DeleteFetchedChildren(ctx, now.Add(-30*24*time.Hour), 10); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.GetSource(ctx, judged.ID); err != nil || !s.ClubMatchDecided {
+			t.Fatalf("decided page after the purge = %+v %v", s, err)
+		}
+		if l, err := st.LockDescendants(ctx, root.ID); err != nil || len(l) != 1 {
+			t.Fatalf("descendants after the purge = %+v %v", l, err)
+		}
+	})
+
 	t.Run("runs", func(t *testing.T) {
 		t.Parallel()
 		st, w := mk(t)

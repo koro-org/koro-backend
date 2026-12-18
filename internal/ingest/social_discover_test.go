@@ -1,7 +1,10 @@
 package ingest_test
 
 import (
+	"context"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"koro/internal/authz"
@@ -41,7 +44,7 @@ const linktreePageHTML = `<!doctype html><html><body>
 // it and marks it verified; a source of no club has no match (422).
 func TestDiscovery_ClubSiteAndLinktreeAccountsWaitForMatch(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, ingest.Config{SourceDefaultEnabled: true})
+	e := newEnv(t, ingest.Config{SourceDefaultEnabled: true, LinktreeEnabled: true})
 	ctx, a := t.Context(), admin(t)
 	uni := e.university(t, "DSC"+next(), "Keşif Üniversitesi", "dsc"+next()+".example.org")
 	club, _, err := e.dir.ImportClub(ctx, directory.ImportedClub{UniversityID: uni.ID, Name: "Robotik Kulübü",
@@ -162,6 +165,84 @@ func TestDiscovery_ClubSiteAndLinktreeAccountsWaitForMatch(t *testing.T) {
 			URL: "https://linktr.ee/ornekbaska", Label: "x", UniversityID: uni.ID, ClubOrgID: &club})
 		return err
 	}(), ingest.ErrAdapterMismatch)
+}
+
+// TestDiscovery_LinktreeOffRequestsNothing (BE-273, Q-122): unless it is turned
+// on, nothing is requested of Linktree, not even its robots.txt: a page the
+// club's site links, or an admin adds, is kept paused (robots); one that is
+// enabled all the same (by an admin, or from when it was on) pauses again at
+// its run, which says why (linktree_off).
+func TestDiscovery_LinktreeOffRequestsNothing(t *testing.T) {
+	t.Parallel()
+	fetch := &askedFetcher{MemFetcher: ingest.NewMemFetcher()}
+	e := newEnv(t, ingest.Config{SourceDefaultEnabled: true}, func(d *ingest.Deps) { d.Fetcher = fetch })
+	ctx, a := t.Context(), admin(t)
+	uni := e.university(t, "DSC"+next(), "Keşif Üniversitesi", "dsc"+next()+".example.org")
+	club, _, err := e.dir.ImportClub(ctx, directory.ImportedClub{UniversityID: uni.ID, Name: "Robotik Kulübü",
+		Category: directory.CategoryTechnology, Job: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const site, tree = "https://robotik.example.org/", "https://linktr.ee/ornekrobotik"
+	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterHTMLPage, URL: site,
+		UniversityID: uni.ID, ClubOrgID: &club})
+	fetch.Set(site, ingest.Page{ContentType: "text/html", Body: []byte(robotikSite)})
+	fetch.Set(tree, ingest.Page{ContentType: "text/html", Body: []byte(linktreePageHTML)})
+	paused := func(when, url string) ingest.Source {
+		t.Helper()
+		srcs, err := e.store.ListSources(ctx, ingest.SourceFilter{ClubOrgID: &club}, nil, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(srcs, func(s ingest.Source) bool { return s.URL == url })
+		if i < 0 || srcs[i].Enabled || deref(srcs[i].PausedReason) != ingest.PausedRobots {
+			t.Fatalf("%s: %s = %d of %+v", when, url, i, srcs)
+		}
+		return srcs[i]
+	}
+	e.run(t)
+	found := paused("linked by the site", tree)
+	e.source(t, ingest.SourceInput{Kind: ingest.KindEvents, Adapter: ingest.AdapterLinktree, URL: "https://linktr.ee/ornekbaska",
+		UniversityID: uni.ID, ClubOrgID: &club})
+	paused("added by an admin", "https://linktr.ee/ornekbaska")
+
+	yes := true
+	if _, err := e.svc.AdminUpdateSource(ctx, a, found.ID, ingest.SourcePatch{Enabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	e.run(t)
+	paused("enabled while off", tree)
+	if r := e.runs(t, found.ID); len(r) != 1 || r[0].Outcome != ingest.OutcomeRobotsDenied || deref(r[0].ErrorCode) != "linktree_off" {
+		t.Fatalf("runs = %+v", r)
+	}
+	if !slices.Contains(fetch.asked(), site) {
+		t.Fatalf("the club's site was not read: %v", fetch.asked())
+	}
+	for _, u := range fetch.asked() {
+		if strings.Contains(u, "linktr.ee") {
+			t.Errorf("%s was requested", u)
+		}
+	}
+}
+
+// askedFetcher records every URL asked for, its robots.txt's too.
+type askedFetcher struct {
+	*ingest.MemFetcher
+	mu   sync.Mutex
+	urls []string
+}
+
+func (f *askedFetcher) Robots(ctx context.Context, url string) (ingest.RobotsVerdict, error) {
+	f.mu.Lock()
+	f.urls = append(f.urls, url)
+	f.mu.Unlock()
+	return f.MemFetcher.Robots(ctx, url)
+}
+
+func (f *askedFetcher) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append(slices.Clone(f.urls), f.Fetched()...)
 }
 
 // TestDiscovery_OfficialListVerifiesWaitingMatch (BE-223 path 1): an account

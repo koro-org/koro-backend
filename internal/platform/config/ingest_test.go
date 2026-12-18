@@ -38,6 +38,7 @@ func TestIngest_DefaultsSourceDefaultAndValidation(t *testing.T) {
 	if g.ExtractorProvider != config.ExtractorClaude || g.ExtractorModel != "claude-haiku-5-5" || !g.FetchEnabled ||
 		g.MinConfidence != 0.6 || g.PublishConfidence != 0.75 ||
 		g.ListInterval != 24*time.Hour || g.EventsInterval != 6*time.Hour || g.HostGap != 10*time.Second ||
+		g.LinktreeEnabled || // BE-273: no request to Linktree unless it is turned on (Q-122)
 		g.EventRetention != 7*24*time.Hour || !g.SourceDefaultEnabled() || g.UserAgent() != "KoroBot/1.0" {
 		t.Fatalf("ingest defaults = %+v", g)
 	}

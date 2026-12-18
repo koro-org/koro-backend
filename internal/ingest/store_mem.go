@@ -123,6 +123,7 @@ func (s *MemStore) ListSources(_ context.Context, f SourceFilter, after *uuid.UU
 			f.Health != "" && r.Health(f.SilentAfter) != f.Health,
 			f.Handle != "" && (r.Handle == nil || *r.Handle != f.Handle),
 			f.ClubVerified != nil && (r.ClubOrgID == nil || r.ClubVerified != *f.ClubVerified),
+			f.ClubMatchRefused != nil && (r.ClubOrgID == nil || r.ClubMatchRefused != *f.ClubMatchRefused),
 			len(f.Domains) > 0 && !slices.ContainsFunc(f.Domains, func(d string) bool { return onDomain(r.Host, d) }),
 			after != nil && r.ID.Compare(*after) <= 0:
 			continue
@@ -182,8 +183,40 @@ func (s *MemStore) UpdateSource(_ context.Context, r Source) error {
 	old.ZeroYieldRuns, old.LastError, old.LastStatus, old.LastYield = r.ZeroYieldRuns, r.LastError, r.LastStatus, r.LastYield
 	old.LastFetchedAt, old.LastOKAt, old.UpdatedAt = r.LastFetchedAt, r.LastOKAt, s.stamp()
 	old.ProviderHint, old.CursorAt, old.ClubVerified = r.ProviderHint, r.CursorAt, r.ClubVerified
-	old.ClubMatchRefused = r.ClubMatchRefused
+	old.ClubMatchRefused, old.ClubMatchDecided = r.ClubMatchRefused, r.ClubMatchDecided
 	s.sources[r.ID] = old
+	return nil
+}
+
+// LockDescendants implements Store.
+func (s *MemStore) LockDescendants(_ context.Context, id uuid.UUID) ([]Source, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Source
+	for next := []uuid.UUID{id}; len(next) > 0; next = next[1:] {
+		for _, r := range s.sources {
+			if r.ParentID != nil && *r.ParentID == next[0] {
+				out, next = append(out, r), append(next, r.ID)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Source) int { return a.ID.Compare(b.ID) })
+	return out, nil
+}
+
+// SetClubMatch implements Store.
+func (s *MemStore) SetClubMatch(_ context.Context, ids []uuid.UUID, verified, refused bool) error {
+	if verified && refused && len(ids) > 0 {
+		return errCheck
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		if r, ok := s.sources[id]; ok {
+			r.ClubVerified, r.ClubMatchRefused, r.UpdatedAt = verified, refused, s.stamp()
+			s.sources[id] = r
+		}
+	}
 	return nil
 }
 
@@ -211,7 +244,7 @@ func (s *MemStore) DeleteFetchedChildren(_ context.Context, before time.Time, li
 		if n >= limit {
 			break
 		}
-		if r.ParentID != nil && r.IntervalSeconds == 0 && r.LastFetchedAt != nil && r.LastFetchedAt.Before(before) {
+		if r.ParentID != nil && r.IntervalSeconds == 0 && !r.ClubMatchDecided && r.LastFetchedAt != nil && r.LastFetchedAt.Before(before) {
 			s.deleteSourceLocked(id)
 			n++
 		}
@@ -607,6 +640,7 @@ func matchEvent(e ImportedEvent, f EventFilter) bool {
 		f.UniversityID != nil && e.UniversityID != *f.UniversityID,
 		f.ClubOrgID != nil && (e.ClubOrgID == nil || *e.ClubOrgID != *f.ClubOrgID),
 		f.SourceID != nil && (e.SourceID == nil || *e.SourceID != *f.SourceID),
+		len(f.SourceIDs) > 0 && (e.SourceID == nil || !slices.Contains(f.SourceIDs, *e.SourceID)),
 		f.OwnerKey != nil && !sameKey(e.OwnerKey, f.OwnerKey),
 		f.From != nil && e.StartsAt.Before(*f.From), f.To != nil && !e.StartsAt.Before(*f.To),
 		f.EndsAfter != nil && !e.End().After(*f.EndsAfter),

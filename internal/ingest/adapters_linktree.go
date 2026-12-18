@@ -17,9 +17,10 @@ import (
 // discovery path 3): the social accounts it links, never an event. The page
 // is server-rendered; its links are both <a href> and the page data
 // (__NEXT_DATA__'s "url" values: a link drawn by script). Linktree's
-// robots.txt refuses every robot: R-006 §8 K-8 reads the page anyway, once,
-// for discovery only (pipeline robotsExempt), and the guard admits the page
-// for this adapter only (checkURL, checkSource).
+// robots.txt refuses every robot, so no page is read unless that is turned on
+// (Config.LinktreeEnabled, off by default: Q-122, BE-273). Turned on, the page is
+// read anyway (R-006 §8 K-8), once, for discovery only (RunDue), and the guard
+// admits it for this adapter only (checkURL, checkSource).
 type linktreeAdapter struct{}
 
 func (linktreeAdapter) Name() AdapterName { return AdapterLinktree }

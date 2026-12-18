@@ -252,7 +252,8 @@ func (w *ingestWiring) build(c *container) error {
 		Audit: c.audit.svc, Clock: c.infra.clock, Log: log, Idempotency: c.infra.idempotency,
 		Config: ingest.Config{
 			FetchEnabled: cfg.FetchEnabled, SourceDefaultEnabled: cfg.SourceDefaultEnabled(),
-			ListInterval: cfg.ListInterval, EventsInterval: cfg.EventsInterval, HostGap: cfg.HostGap,
+			LinktreeEnabled: cfg.LinktreeEnabled,
+			ListInterval:    cfg.ListInterval, EventsInterval: cfg.EventsInterval, HostGap: cfg.HostGap,
 			FailLimit: cfg.FailLimit, ZeroYieldAlarm: cfg.ZeroYieldAlarm, MaxTextChars: cfg.MaxTextChars,
 			MinConfidence: cfg.MinConfidence, PublishConfidence: cfg.PublishConfidence, EventRetention: cfg.EventRetention,
 			QuickImportImages: cfg.QuickImportImagesEnabled(), QuickImportOrgHourly: cfg.QuickImportOrgHourly,

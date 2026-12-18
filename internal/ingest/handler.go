@@ -124,7 +124,7 @@ func Register(api huma.API, svc Service) {
 			"x_twitter, facebook, linkedin, tiktok, linktree) is a row of adminBulkAddSocialSources for the club of its " +
 			"line (kulup_adi or club_name, matched within the university; club_id when given), reported with its line " +
 			"and column. A name match is not verified (club_verified=false); a Linktree page is read once and the " +
-			"accounts it links wait for their match (match_review). Up to 1000 accounts per file.",
+			"accounts it links wait for their match (match_review), where reading them is turned on, else it is paused (robots). Up to 1000 accounts per file.",
 	}, op.Meta{Action: string(authz.IngestSourceCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminImportSocial)
 
@@ -139,12 +139,13 @@ func Register(api huma.API, svc Service) {
 		Description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; " +
 			"disabling records paused_reason admin, also on a source paused for robots or match_review. " +
 			"club_verified=true confirms a club source's match (the match queue: " +
-			"adminListIngestSources?club_verified=false): what it finds no longer waits for review for its match, a " +
+			"adminListIngestSources?club_verified=false&club_match_refused=false): what it finds no longer waits for review for its match, a " +
 			"source waiting for it (match_review) starts unless enabled is given, and its events that waited for the " +
 			"match alone (unverified_club) are public, the others stay in the review queue (all of them when the club " +
 			"claimed its profile). false withdraws it: its public events go back to the review queue " +
 			"(unverified_club; not one an admin approved while the match was not verified) and the official list does " +
-			"not verify the match again. 422 on body.club_verified for a source of no club.",
+			"not verify the match again (club_match_refused). Both hold for the sources this one named too (parent_id: a " +
+			"sitemap's pages, a page's calendar) and their events, except one whose own match an admin decided on. 422 on body.club_verified for a source of no club.",
 	}, op.Meta{Action: string(authz.IngestSourceUpdate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminUpdateSource)
 
@@ -526,6 +527,8 @@ type adminListSourcesInput struct {
 	Enabled      string `query:"enabled" enum:"true,false"`
 	Health       string `query:"health" enum:"healthy,silent,failing,paused"`
 	ClubVerified string `query:"club_verified" enum:"true,false" doc:"The club sources whose match is (true) or is not (false: the match queue, BE-223) verified"`
+	// BE-273
+	ClubMatchRefused string `query:"club_match_refused" enum:"true,false" doc:"The club sources whose match a platform admin withdrew (true) or did not (false). The match queue without the accounts turned down: club_verified=false&club_match_refused=false"`
 }
 
 type sourceListOutput struct{ Body IngestSourceList }
@@ -548,21 +551,21 @@ func (h handler) adminListSources(ctx context.Context, in *adminListSourcesInput
 		return nil, err
 	}
 	fp := page.Fingerprint("adminListIngestSources", in.UniversityID, in.ClubID, in.Kind, in.Enabled, in.Health,
-		in.ClubVerified)
+		in.ClubVerified, in.ClubMatchRefused)
 	after, err := idCursor(in.Cursor, fp)
 	if err != nil {
 		return nil, err
 	}
 	p, err := h.svc.AdminListSources(ctx, a, SourceQuery{Filter: SourceFilter{
 		UniversityID: uni, ClubOrgID: club, Kind: Kind(in.Kind), Enabled: optBool(in.Enabled), Health: health,
-		ClubVerified: optBool(in.ClubVerified),
+		ClubVerified: optBool(in.ClubVerified), ClubMatchRefused: optBool(in.ClubMatchRefused),
 	}, Limit: in.Limit, After: after})
 	if err != nil {
 		return nil, err
 	}
 	out := &sourceListOutput{Body: IngestSourceList{Items: make([]IngestSourceDTO, len(p.Items))}}
 	for i, s := range p.Items {
-		out.Body.Items[i] = withStats(toSourceDTO(s), p.Stats[s.ID])
+		out.Body.Items[i] = withStats(toSourceDTO(s, p.ClubNames[deref(s.ClubOrgID)]), p.Stats[s.ID])
 	}
 	out.Body.NextCursor = nextIDCursor(p.Next, fp)
 	return out, nil
@@ -635,7 +638,7 @@ func (h handler) adminAddPilot(ctx context.Context, in *adminAddPilotInput) (*pi
 	}
 	out := &pilotOutput{Body: IngestPilotResultDTO{Created: r.Created, Existing: r.Existing, Sources: make([]IngestSourceDTO, len(r.Sources))}}
 	for i, s := range r.Sources {
-		out.Body.Sources[i] = toSourceDTO(s)
+		out.Body.Sources[i] = toSourceDTO(s, "") // a university's own pages: no club
 	}
 	return out, nil
 }

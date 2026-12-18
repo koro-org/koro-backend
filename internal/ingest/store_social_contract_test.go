@@ -76,6 +76,13 @@ func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, worl
 		if s, err := st.LockSource(ctx, a.ID); err != nil || s.ClubVerified || !s.ClubMatchRefused {
 			t.Fatalf("withdrawn match = %+v %v", s, err)
 		}
+		// BE-273: the withdrawn match is listed apart from the waiting ones.
+		for _, refused := range []*bool{&tr, &f} {
+			q, err := st.ListSources(ctx, ingest.SourceFilter{ClubOrgID: &club, ClubVerified: &f, ClubMatchRefused: refused}, nil, 10)
+			if err != nil || (len(q) == 1) != *refused {
+				t.Fatalf("refused=%v: %+v %v", *refused, q, err)
+			}
+		}
 		got.ClubVerified = true
 		if err := st.UpdateSource(ctx, got); err == nil {
 			t.Fatal("a match both verified and refused was stored")

@@ -2990,7 +2990,7 @@ components:
           minLength: 1
           type: string
         platform:
-          description: "Default instagram. linktree: the club's Linktree page, read once for the accounts it links (they wait for their match)"
+          description: "Default instagram. linktree: the club's Linktree page, read once for the accounts it links (they wait for their match) where that is turned on, else paused (robots)"
           enum:
             - instagram
             - x
@@ -8863,12 +8863,18 @@ components:
           type: string
         club_id:
           type: string
+        club_match_refused:
+          description: "true: a platform admin withdrew the match (club_verified=false by hand, here or on the source that named this one): the official list does not verify it again, only an admin does. Absent: false"
+          type: boolean
         club_match_score:
           description: How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery
           format: int64
           maximum: 100
           minimum: 0
           type: integer
+        club_name:
+          description: The name of the club club_id
+          type: string
         club_verified:
           description: "A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"
           type: boolean
@@ -8941,10 +8947,10 @@ components:
           format: date-time
           type: string
         parent_id:
-          description: The sitemap that named this page (fetched once)
+          description: "The source that named this one: a sitemap its page (fetched once), a club's page its calendar. Its club match goes by the parent's until a platform admin decides on it itself"
           type: string
         paused_reason:
-          description: "match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"
+          description: "robots: robots.txt refuses the page, or it is a Linktree page while reading them is off (INGEST_LINKTREE_ENABLED: no request is made). match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"
           enum:
             - admin
             - failures
@@ -8990,12 +8996,18 @@ components:
           type: string
         club_id:
           type: string
+        club_match_refused:
+          description: "true: a platform admin withdrew the match (club_verified=false by hand, here or on the source that named this one): the official list does not verify it again, only an admin does. Absent: false"
+          type: boolean
         club_match_score:
           description: How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery
           format: int64
           maximum: 100
           minimum: 0
           type: integer
+        club_name:
+          description: The name of the club club_id
+          type: string
         club_verified:
           description: "A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"
           type: boolean
@@ -9068,10 +9080,10 @@ components:
           format: date-time
           type: string
         parent_id:
-          description: The sitemap that named this page (fetched once)
+          description: "The source that named this one: a sitemap its page (fetched once), a club's page its calendar. Its club match goes by the parent's until a platform admin decides on it itself"
           type: string
         paused_reason:
-          description: "match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"
+          description: "robots: robots.txt refuses the page, or it is a Linktree page while reading them is off (INGEST_LINKTREE_ENABLED: no request is made). match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"
           enum:
             - admin
             - failures
@@ -23657,7 +23669,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/ingest/social-sources/import:
     post:
-      description: "The research's club CSV of one university as it is: each non-empty platform cell (instagram, x_twitter, facebook, linkedin, tiktok, linktree) is a row of adminBulkAddSocialSources for the club of its line (kulup_adi or club_name, matched within the university; club_id when given), reported with its line and column. A name match is not verified (club_verified=false); a Linktree page is read once and the accounts it links wait for their match (match_review). Up to 1000 accounts per file."
+      description: "The research's club CSV of one university as it is: each non-empty platform cell (instagram, x_twitter, facebook, linkedin, tiktok, linktree) is a row of adminBulkAddSocialSources for the club of its line (kulup_adi or club_name, matched within the university; club_id when given), reported with its line and column. A name match is not verified (club_verified=false); a Linktree page is read once and the accounts it links wait for their match (match_review), where reading them is turned on, else it is paused (robots). Up to 1000 accounts per file."
       operationId: adminImportSocialSources
       requestBody:
         content:
@@ -23759,6 +23771,16 @@ paths:
           name: club_verified
           schema:
             description: "The club sources whose match is (true) or is not (false: the match queue, BE-223) verified"
+            enum:
+              - "true"
+              - "false"
+            type: string
+        - description: "The club sources whose match a platform admin withdrew (true) or did not (false). The match queue without the accounts turned down: club_verified=false&club_match_refused=false"
+          explode: false
+          in: query
+          name: club_match_refused
+          schema:
+            description: "The club sources whose match a platform admin withdrew (true) or did not (false). The match queue without the accounts turned down: club_verified=false&club_match_refused=false"
             enum:
               - "true"
               - "false"
@@ -23895,7 +23917,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/ingest/sources/{source_id}/settings:
     post:
-      description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; disabling records paused_reason admin, also on a source paused for robots or match_review. club_verified=true confirms a club source's match (the match queue: adminListIngestSources?club_verified=false): what it finds no longer waits for review for its match, a source waiting for it (match_review) starts unless enabled is given, and its events that waited for the match alone (unverified_club) are public, the others stay in the review queue (all of them when the club claimed its profile). false withdraws it: its public events go back to the review queue (unverified_club; not one an admin approved while the match was not verified) and the official list does not verify the match again. 422 on body.club_verified for a source of no club."
+      description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; disabling records paused_reason admin, also on a source paused for robots or match_review. club_verified=true confirms a club source's match (the match queue: adminListIngestSources?club_verified=false&club_match_refused=false): what it finds no longer waits for review for its match, a source waiting for it (match_review) starts unless enabled is given, and its events that waited for the match alone (unverified_club) are public, the others stay in the review queue (all of them when the club claimed its profile). false withdraws it: its public events go back to the review queue (unverified_club; not one an admin approved while the match was not verified) and the official list does not verify the match again (club_match_refused). Both hold for the sources this one named too (parent_id: a sitemap's pages, a page's calendar) and their events, except one whose own match an admin decided on. 422 on body.club_verified for a source of no club."
       operationId: adminUpdateIngestSource
       parameters:
         - in: path

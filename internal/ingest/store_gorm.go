@@ -27,7 +27,7 @@ type gormStore struct{ orm *gorm.DB }
 const (
 	sourceCols = `id, kind, adapter, url, host, label, university_id, club_org_id, parent_id, interval_seconds, enabled,
 		paused_reason, next_run_at, etag, last_modified, content_hash, fail_count, zero_yield_runs, last_error,
-		last_status, last_yield, last_fetched_at, last_ok_at, club_verified, club_match_refused, found_via, club_match_score, handle, provider_hint, cursor_at,
+		last_status, last_yield, last_fetched_at, last_ok_at, club_verified, club_match_refused, club_match_decided, found_via, club_match_score, handle, provider_hint, cursor_at,
 		created_at, updated_at`
 	runCols = `id, source_id, started_at, finished_at, outcome, http_status, bytes, found, created, updated, rejected,
 		input_tokens, output_tokens, error_code`
@@ -137,6 +137,9 @@ func (s gormStore) ListSources(ctx context.Context, f SourceFilter, after *uuid.
 	if f.ClubVerified != nil {
 		q = q.Where("club_org_id IS NOT NULL AND club_verified = ?", *f.ClubVerified)
 	}
+	if f.ClubMatchRefused != nil {
+		q = q.Where("club_org_id IS NOT NULL AND club_match_refused = ?", *f.ClubMatchRefused)
+	}
 	if len(f.Domains) > 0 {
 		subs := make(db.TextArray, len(f.Domains))
 		for i, d := range f.Domains {
@@ -199,13 +202,14 @@ func (s gormStore) UpdateSource(ctx context.Context, r Source) error {
 		content_hash = @hash, fail_count = @fails, zero_yield_runs = @zero, last_error = @last_error,
 		last_status = @last_status, last_yield = @last_yield, last_fetched_at = @fetched, last_ok_at = @ok,
 		provider_hint = @hint, cursor_at = @cursor, club_verified = @verified,
-		club_match_refused = @refused
+		club_match_refused = @refused, club_match_decided = @decided
 		WHERE id = @id`, map[string]any{
 		"id": r.ID, "interval": r.IntervalSeconds, "enabled": r.Enabled, "paused": pausedArg(r.PausedReason),
 		"next": r.NextRunAt, "etag": r.ETag, "last_modified": r.LastModified, "hash": r.ContentHash,
 		"fails": r.FailCount, "zero": r.ZeroYieldRuns, "last_error": r.LastError, "last_status": r.LastStatus,
 		"last_yield": r.LastYield, "fetched": r.LastFetchedAt, "ok": r.LastOKAt, "hint": r.ProviderHint,
 		"cursor": r.CursorAt, "verified": r.ClubVerified, "refused": r.ClubMatchRefused,
+		"decided": r.ClubMatchDecided,
 	})
 	if res.Error != nil {
 		return wrap("update source", res.Error)
@@ -224,12 +228,53 @@ func pausedArg(p *PausedReason) *string {
 	return &v
 }
 
-// PauseClubSources implements Store.
+// LockDescendants implements Store. The IDs first, then the rows locked by ID:
+// a source named meanwhile is its run's to judge (settleMatch).
+//
+// cross-org: platform sources.
+func (s gormStore) LockDescendants(ctx context.Context, id uuid.UUID) ([]Source, error) {
+	var ids []uuid.UUID
+	err := db.Conn(ctx, s.orm).Raw(`WITH RECURSIVE line AS (
+		SELECT id FROM ingest_sources WHERE parent_id = ?
+		UNION SELECT c.id FROM ingest_sources c JOIN line ON c.parent_id = line.id)
+		SELECT id FROM line`, id).Scan(&ids).Error
+	if err != nil {
+		return nil, wrap("descendants of a source", err)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var out []Source
+	if err := db.Conn(ctx, s.orm).Model(&Source{}).Select(sourceCols).Where("id IN ?", ids).Order("id").
+		Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Find(&out).Error; err != nil {
+		return nil, wrap("lock descendants", err)
+	}
+	return out, nil
+}
+
+// SetClubMatch implements Store.
+//
+// cross-org: platform sources.
+func (s gormStore) SetClubMatch(ctx context.Context, ids []uuid.UUID, verified, refused bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	err := db.Conn(ctx, s.orm).Exec(`UPDATE ingest_sources SET club_verified = ?, club_match_refused = ? WHERE id IN ?`,
+		verified, refused, ids).Error
+	if err != nil {
+		return wrap("set club match", err)
+	}
+	return nil
+}
+
+// PauseClubSources implements Store. The rows are locked by ID first, the order
+// of every other writer of several sources (LockDescendants, the opt-out).
 //
 // cross-org: the sources of one club (club_org_id is not a tenant scope here).
 func (s gormStore) PauseClubSources(ctx context.Context, clubOrgID uuid.UUID, reason PausedReason) (int, error) {
 	res := db.Conn(ctx, s.orm).Exec(`UPDATE ingest_sources SET enabled = false, paused_reason = ?
-		WHERE club_org_id = ? AND enabled`, string(reason), clubOrgID)
+		WHERE id IN (SELECT id FROM ingest_sources WHERE club_org_id = ? AND enabled ORDER BY id FOR NO KEY UPDATE)`,
+		string(reason), clubOrgID)
 	if res.Error != nil {
 		return 0, wrap("pause club sources", res.Error)
 	}
@@ -242,7 +287,7 @@ func (s gormStore) PauseClubSources(ctx context.Context, clubOrgID uuid.UUID, re
 func (s gormStore) DeleteFetchedChildren(ctx context.Context, before time.Time, limit int) (int, error) {
 	res := db.Conn(ctx, s.orm).Exec(`DELETE FROM ingest_sources WHERE id IN (
 		SELECT id FROM ingest_sources WHERE parent_id IS NOT NULL AND interval_seconds = 0
-		AND last_fetched_at < ? ORDER BY last_fetched_at LIMIT ? FOR UPDATE SKIP LOCKED)`, before, limit)
+		AND NOT club_match_decided AND last_fetched_at < ? ORDER BY last_fetched_at LIMIT ? FOR UPDATE SKIP LOCKED)`, before, limit)
 	if res.Error != nil {
 		return 0, wrap("delete fetched children", res.Error)
 	}
@@ -599,6 +644,9 @@ func eventWhere(q *gorm.DB, f EventFilter) *gorm.DB {
 	}
 	if f.SourceID != nil {
 		q = q.Where("source_id = ?", *f.SourceID)
+	}
+	if len(f.SourceIDs) > 0 {
+		q = q.Where("source_id IN ?", f.SourceIDs)
 	}
 	if f.OwnerKey != nil {
 		q = q.Where("owner_key = ?", f.OwnerKey)

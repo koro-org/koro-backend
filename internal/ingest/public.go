@@ -12,6 +12,7 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
+	"koro/internal/orgs"
 	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/textx"
@@ -161,13 +162,11 @@ func (s *service) listEvents(ctx context.Context, f EventFilter, q EventQuery, u
 // surface (admin) reads a poster without a public copy through a signed
 // URL (BE-239).
 func (s *service) views(ctx context.Context, rows []ImportedEvent, admin bool) ([]EventView, error) {
-	var ids []uuid.UUID
-	for _, r := range rows {
-		if r.ClubOrgID != nil && !slices.Contains(ids, *r.ClubOrgID) {
-			ids = append(ids, *r.ClubOrgID)
-		}
+	clubs := make([]*uuid.UUID, len(rows))
+	for i, r := range rows {
+		clubs[i] = r.ClubOrgID
 	}
-	names, err := s.d.Orgs.GetMany(ctx, ids)
+	names, err := s.clubsOf(ctx, clubs)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +186,21 @@ func (s *service) views(ctx context.Context, rows []ImportedEvent, admin bool) (
 		}
 	}
 	return out, nil
+}
+
+// clubsOf returns the orgs of the clubs, each once and in one read (nil: a row
+// of no club).
+func (s *service) clubsOf(ctx context.Context, clubs []*uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error) {
+	var ids []uuid.UUID
+	for _, id := range clubs {
+		if id != nil && !slices.Contains(ids, *id) {
+			ids = append(ids, *id)
+		}
+	}
+	if len(ids) == 0 {
+		return map[uuid.UUID]orgs.OrgSummary{}, nil
+	}
+	return s.d.Orgs.GetMany(ctx, ids)
 }
 
 // imageURL is the public media URL of r's copied poster: "" without one,

@@ -53,7 +53,8 @@ const (
 	AdapterLinkedInPublic  AdapterName = "linkedin_public"
 	// AdapterLinktree reads a club's Linktree page once for the social
 	// accounts it links (BE-223, R-006 §4.4 discovery path 3; K-8): a
-	// one-off events source of a club that yields no event.
+	// one-off events source of a club that yields no event. Paused unless
+	// Config.LinktreeEnabled.
 	AdapterLinktree AdapterName = "linktree"
 )
 
@@ -76,7 +77,7 @@ const (
 	PausedAdmin    PausedReason = "admin"    // a platform admin turned it off
 	PausedFailures PausedReason = "failures" // fail_count reached the limit
 	PausedClaimed  PausedReason = "claimed"  // the club claimed its profile
-	PausedRobots   PausedReason = "robots"   // robots.txt refuses the URL or a redirect's target
+	PausedRobots   PausedReason = "robots"   // robots.txt refuses the URL or a redirect's target (a Linktree page: Config.LinktreeEnabled)
 	// PausedContentMismatch: a club's own site no longer reads as the
 	// club's (its name missing, another script, another domain; BE-216,
 	// saha testi B-07): a platform admin checks it before it runs again.
@@ -333,6 +334,10 @@ type Source struct {
 	// ClubMatchRefused: a platform admin withdrew the match (club_verified
 	// false by hand; BE-270): the official list does not verify it again.
 	ClubMatchRefused bool `gorm:"column:club_match_refused"`
+	// ClubMatchDecided: a platform admin decided on this source's match
+	// itself (club_verified by hand; BE-273): the decision on the source that
+	// named it (ParentID), which the match otherwise goes by, leaves it alone.
+	ClubMatchDecided bool `gorm:"column:club_match_decided"`
 	// FoundVia is how discovery found the source (BE-223; nil: an admin
 	// added it, or before BE-223).
 	FoundVia *FoundVia `gorm:"column:found_via"`

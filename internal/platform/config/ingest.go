@@ -40,6 +40,12 @@ type Ingest struct {
 	// FetchEnabled is the global switch of ingest.fetch_due (off: nothing
 	// is fetched, the sources keep their state).
 	FetchEnabled bool `env:"INGEST_FETCH_ENABLED" envDefault:"true"`
+	// LinktreeEnabled lets the discovery read a club's Linktree page once for
+	// the accounts it links (INGEST_LINKTREE_ENABLED; BE-223, R-006 K-8). Off by
+	// default (BE-273, Q-122): Linktree's robots.txt refuses every robot and
+	// KoroBot's public page says that it obeys robots.txt. Off, a Linktree page
+	// is kept as a paused source (robots) and nothing is requested of it.
+	LinktreeEnabled bool `env:"INGEST_LINKTREE_ENABLED" envDefault:"false"`
 	// SourceDefault is the state of a new source: "auto" (enabled in dev
 	// and staging, disabled in prod until the lawyer's review), "enabled"
 	// or "disabled".

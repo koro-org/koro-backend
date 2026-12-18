@@ -32,19 +32,22 @@ type SourceQuery struct {
 	After  *uuid.UUID
 }
 
-// SourcePage is a page of sources with their stats (BE-231).
+// SourcePage is a page of sources with their stats (BE-231) and the names of
+// their clubs, by the club's org ID (BE-273).
 type SourcePage struct {
-	Items []Source
-	Stats map[uuid.UUID]SourceStats
-	Next  *uuid.UUID
+	Items     []Source
+	Stats     map[uuid.UUID]SourceStats
+	ClubNames map[uuid.UUID]string
+	Next      *uuid.UUID
 }
 
-// SourceView is a source with its latest runs (newest first) and its
-// stats (BE-231).
+// SourceView is a source with its latest runs (newest first), its stats
+// (BE-231) and its club's name ("" for a source of no club; BE-273).
 type SourceView struct {
-	Source Source
-	Runs   []Run
-	Stats  SourceStats
+	Source   Source
+	Runs     []Run
+	Stats    SourceStats
+	ClubName string
 }
 
 // SourceInput is the body of adminCreateIngestSource.
@@ -100,7 +103,11 @@ func (s *service) AdminListSources(ctx context.Context, a authz.Actor, q SourceQ
 	if err != nil {
 		return SourcePage{}, err
 	}
-	out := SourcePage{Items: rows, Stats: stats}
+	names, err := s.sourceClubNames(ctx, rows)
+	if err != nil {
+		return SourcePage{}, err
+	}
+	out := SourcePage{Items: rows, Stats: stats, ClubNames: names}
 	if more {
 		id := rows[len(rows)-1].ID
 		out.Next = &id
@@ -132,7 +139,28 @@ func (s *service) sourceView(ctx context.Context, id uuid.UUID) (SourceView, err
 	if err != nil {
 		return SourceView{}, err
 	}
-	return SourceView{Source: src, Runs: runs, Stats: stats[src.ID]}, nil
+	names, err := s.sourceClubNames(ctx, []Source{src})
+	if err != nil {
+		return SourceView{}, err
+	}
+	return SourceView{Source: src, Runs: runs, Stats: stats[src.ID], ClubName: names[deref(src.ClubOrgID)]}, nil
+}
+
+// sourceClubNames returns the names of the clubs of srcs (one read).
+func (s *service) sourceClubNames(ctx context.Context, srcs []Source) (map[uuid.UUID]string, error) {
+	clubs := make([]*uuid.UUID, len(srcs))
+	for i, src := range srcs {
+		clubs[i] = src.ClubOrgID
+	}
+	found, err := s.clubsOf(ctx, clubs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]string, len(found))
+	for id, o := range found {
+		out[id] = o.Name
+	}
+	return out, nil
 }
 
 // AdminCreateSource implements Service: the URL must be one the guard
@@ -241,6 +269,10 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 	src := s.newSource(in, host)
 	if in.Adapter == AdapterLinktree {
 		src.IntervalSeconds = 0 // read once (BE-223)
+		if src.Enabled && !s.d.Config.LinktreeEnabled {
+			// Linktree's robots.txt is obeyed (BE-273): kept, not read.
+			src.Enabled, src.PausedReason, src.NextRunAt = false, ptr(PausedRobots), nil
+		}
 	}
 	if handle != "" {
 		src.Handle = &handle
@@ -304,10 +336,12 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 		if err := s.d.Store.UpdateSource(ctx, src); err != nil {
 			return err
 		}
-		// The events the match decides (BE-270, match_events.go).
-		moves, err := s.rejudgeMatch(ctx, a, before, src)
-		if err != nil {
-			return err
+		// The sources and the events the match decides (match_events.go).
+		var moves matchMoves
+		if p.ClubVerified != nil {
+			if moves, err = s.moveMatch(ctx, a, before, src); err != nil {
+				return err
+			}
 		}
 		meta := map[string]any{
 			"enabled_before": before.Enabled, "interval_seconds_before": before.IntervalSeconds,
@@ -335,12 +369,13 @@ func liftable(src Source) bool {
 // that speaks for itself. Withdrawing keeps the source's state: what it
 // finds waits for review again (unverified_club), and what it made public
 // goes back to the queue (BE-270, match_events.go); the official list does not
-// verify the match again (ClubMatchRefused).
+// verify the match again (ClubMatchRefused). The sources it named go by it
+// (moveMatch), and it no longer by the one that named it (ClubMatchDecided).
 func (s *service) setClubMatch(ctx context.Context, src *Source, verified, start bool) error {
 	if src.ClubOrgID == nil {
 		return problem.Field("body.club_verified", "only a club's source has a match")
 	}
-	src.ClubVerified, src.ClubMatchRefused = verified, !verified
+	src.ClubVerified, src.ClubMatchRefused, src.ClubMatchDecided = verified, !verified, true
 	if !verified || !start {
 		return nil
 	}

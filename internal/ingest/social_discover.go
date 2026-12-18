@@ -25,7 +25,8 @@ import (
 //     adapter's Parsed.Profiles);
 //  3. the club's Linktree page links it: the page is read once (a one-off
 //     source of adapter linktree; R-006 §8 K-8: its robots.txt refuses every
-//     robot and is knowingly not asked);
+//     robot and is knowingly not asked), only where Config.LinktreeEnabled says
+//     so (off by default: Q-122, BE-273). Off, the page is a paused source;
 //  4. the research CSVs (adminImportSocialSources, adminBulkAddSocialSources):
 //     the admin's own import, named by club name (social_bulk.go).
 //
@@ -216,13 +217,14 @@ func (s *service) verifyFound(ctx context.Context, id uuid.UUID, club directory.
 	}
 	// What waited for the match alone is public now (BE-270); the official
 	// list never withdraws one, so no poster is unpublished (actor unused).
-	moves, err := s.rejudgeMatch(ctx, authz.SystemActor(FetchDueJobName), before, src)
-	if err != nil || moves.Published == 0 {
+	moves, err := s.moveMatch(ctx, authz.SystemActor(FetchDueJobName), before, src)
+	if err != nil || moves == (matchMoves{}) {
 		return err
 	}
-	return s.auditSource(ctx, authz.SystemActor(FetchDueJobName), authz.IngestSourceUpdate, src, map[string]any{
-		"club_verified_before": false, "club_verified": true, "verified_by": string(FoundOfficialList),
-		"events_published": moves.Published})
+	meta := moves.meta()
+	meta["club_verified_before"], meta["club_verified"] = false, true
+	meta["verified_by"] = string(FoundOfficialList)
+	return s.auditSource(ctx, authz.SystemActor(FetchDueJobName), authz.IngestSourceUpdate, src, meta)
 }
 
 // startMatched starts a source that waited for its match (match_review),

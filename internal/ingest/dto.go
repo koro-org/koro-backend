@@ -128,24 +128,27 @@ type IngestSourceDTO struct {
 	Label         string     `json:"label"`
 	UniversityID  uuid.UUID  `json:"university_id"`
 	ClubID        *uuid.UUID `json:"club_id,omitempty"`
-	ParentID      *uuid.UUID `json:"parent_id,omitempty" doc:"The sitemap that named this page (fetched once)"`
+	ClubName      string     `json:"club_name,omitempty" doc:"The name of the club club_id"`
+	ParentID      *uuid.UUID `json:"parent_id,omitempty" doc:"The source that named this one: a sitemap its page (fetched once), a club's page its calendar. Its club match goes by the parent's until a platform admin decides on it itself"`
 	IntervalHours int        `json:"interval_hours" doc:"0: fetched once"`
 	Enabled       bool       `json:"enabled"`
-	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch,optout,match_review" doc:"match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"`
+	PausedReason  string     `json:"paused_reason,omitempty" enum:"admin,failures,claimed,robots,content_mismatch,optout,match_review" doc:"robots: robots.txt refuses the page, or it is a Linktree page while reading them is off (INGEST_LINKTREE_ENABLED: no request is made). match_review: discovery found the account on the club's site or Linktree; it is not read until a platform admin confirms the match (club_verified)"`
 	// BE-223: the club match and how discovery found the source.
-	ClubVerified   bool       `json:"club_verified" doc:"A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"`
-	FoundVia       string     `json:"found_via,omitempty" enum:"official_list,club_site,linktree,import" doc:"How discovery found the source; absent: a platform admin added it"`
-	ClubMatchScore *int       `json:"club_match_score,omitempty" minimum:"0" maximum:"100" doc:"How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery"`
-	NextRunAt      *time.Time `json:"next_run_at,omitempty"`
-	FailCount      int        `json:"fail_count"`
-	ZeroYieldRuns  int        `json:"zero_yield_runs" doc:"Successful runs in a row that found nothing"`
-	LastError      string     `json:"last_error,omitempty"`
-	LastStatus     *int       `json:"last_status,omitempty"`
-	LastYield      *int       `json:"last_yield,omitempty"`
-	LastFetchedAt  *time.Time `json:"last_fetched_at,omitempty"`
-	LastOKAt       *time.Time `json:"last_ok_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ClubVerified bool `json:"club_verified" doc:"A club source: its match to the club is verified (an admin added it, the official list names it, or an admin confirmed it). false: what it finds waits for review (unverified_club)"`
+	// BE-273: absent unless a platform admin said so.
+	ClubMatchRefused bool       `json:"club_match_refused,omitempty" doc:"true: a platform admin withdrew the match (club_verified=false by hand, here or on the source that named this one): the official list does not verify it again, only an admin does. Absent: false"`
+	FoundVia         string     `json:"found_via,omitempty" enum:"official_list,club_site,linktree,import" doc:"How discovery found the source; absent: a platform admin added it"`
+	ClubMatchScore   *int       `json:"club_match_score,omitempty" minimum:"0" maximum:"100" doc:"How much the account's name says it is the club's (its name 50, abbreviation 30, university 20, a club word 10); set by discovery"`
+	NextRunAt        *time.Time `json:"next_run_at,omitempty"`
+	FailCount        int        `json:"fail_count"`
+	ZeroYieldRuns    int        `json:"zero_yield_runs" doc:"Successful runs in a row that found nothing"`
+	LastError        string     `json:"last_error,omitempty"`
+	LastStatus       *int       `json:"last_status,omitempty"`
+	LastYield        *int       `json:"last_yield,omitempty"`
+	LastFetchedAt    *time.Time `json:"last_fetched_at,omitempty"`
+	LastOKAt         *time.Time `json:"last_ok_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 	// BE-231: the chip, the last run and the month's paid calls.
 	Health     string     `json:"health" enum:"healthy,silent,failing,paused" doc:"healthy: enabled, no failure, yields; silent: enabled, no failure, but empty runs in a row (INGEST_ZERO_YIELD_ALARM); failing: its last run failed; paused: disabled"`
 	LastRunAt  *time.Time `json:"last_run_at,omitempty" doc:"The start of its latest run (runs are kept 90 days)"`
@@ -233,7 +236,8 @@ func toAdminEventDTO(v EventView) AdminImportedEventDTO {
 	return d
 }
 
-func toSourceDTO(s Source) IngestSourceDTO {
+// toSourceDTO: clubName is the name of the source's club ("" for none).
+func toSourceDTO(s Source, clubName string) IngestSourceDTO {
 	d := IngestSourceDTO{
 		ID: s.ID, Kind: string(s.Kind), Adapter: string(s.Adapter), URL: s.URL, Host: s.Host, Label: s.Label,
 		UniversityID: s.UniversityID, ClubID: s.ClubOrgID, ParentID: s.ParentID, IntervalHours: s.IntervalSeconds / 3600,
@@ -248,6 +252,7 @@ func toSourceDTO(s Source) IngestSourceDTO {
 		d.FoundVia = string(*s.FoundVia)
 	}
 	d.ClubVerified, d.ClubMatchScore = s.ClubOrgID != nil && s.ClubVerified, s.ClubMatchScore
+	d.ClubName, d.ClubMatchRefused = clubName, s.ClubMatchRefused
 	return d
 }
 
@@ -260,7 +265,7 @@ func toRunDTO(r Run) IngestRunDTO {
 }
 
 func toSourceDetail(v SourceView) IngestSourceDetailDTO {
-	d := IngestSourceDetailDTO{IngestSourceDTO: withStats(toSourceDTO(v.Source), v.Stats), Runs: make([]IngestRunDTO, len(v.Runs))}
+	d := IngestSourceDetailDTO{IngestSourceDTO: withStats(toSourceDTO(v.Source, v.ClubName), v.Stats), Runs: make([]IngestRunDTO, len(v.Runs))}
 	for i, r := range v.Runs {
 		d.Runs[i] = toRunDTO(r)
 	}
@@ -365,7 +370,7 @@ type BulkSocialSourceDTO struct {
 	UniversityID string `json:"university_id" format:"uuid"`
 	ClubID       string `json:"club_id,omitempty" format:"uuid" doc:"The club; or club_name"`
 	ClubName     string `json:"club_name,omitempty" maxLength:"200" doc:"The club's name, matched within the university (kulübü, topluluğu, the parenthesised abbreviation and case ignored); used without club_id"`
-	Platform     string `json:"platform,omitempty" enum:"instagram,x,facebook,tiktok,linkedin,linktree" doc:"Default instagram. linktree: the club's Linktree page, read once for the accounts it links (they wait for their match)"`
+	Platform     string `json:"platform,omitempty" enum:"instagram,x,facebook,tiktok,linkedin,linktree" doc:"Default instagram. linktree: the club's Linktree page, read once for the accounts it links (they wait for their match) where that is turned on, else paused (robots)"`
 	Handle       string `json:"handle" minLength:"1" maxLength:"300" doc:"The account name, @name or the profile URL (linktree: the page's name or URL)"`
 }
 

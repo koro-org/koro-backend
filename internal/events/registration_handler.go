@@ -64,7 +64,7 @@ func registerRegistrations(api huma.API, h handler) {
 		Summary: "List an event's registrations",
 		Description: "The organiser's managers; support and platform_admin by break-glass (X-Koro-Access-Reason, " +
 			"10–500 characters; never a sensitive event). The special-category answers are never in the list. Every " +
-			"list is audited.",
+			"list is audited." + suspendedOrganiser,
 	}, op.Meta{Action: string(authz.EventsRegistrationList), Surface: op.SurfaceResource, BreakGlass: true},
 		h.listEventRegistrations)
 
@@ -72,7 +72,7 @@ func registerRegistrations(api huma.API, h handler) {
 		OperationID: "getEventRegistration", Method: http.MethodGet, Path: "/events/{event_id}/registrations/{registration_id}",
 		Summary: "Get an event registration",
 		Description: "answers_sensitive (special-category answers) for the organiser's managers only, never by " +
-			"break-glass. Every read is audited (metadata.sensitive_fields).",
+			"break-glass. Every read is audited (metadata.sensitive_fields)." + suspendedOrganiser,
 	}, op.Meta{Action: string(authz.EventsRegistrationRead), Surface: op.SurfaceResource, BreakGlass: true},
 		h.getEventRegistration)
 

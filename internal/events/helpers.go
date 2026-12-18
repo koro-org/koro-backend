@@ -135,6 +135,19 @@ func writable(a authz.Actor, o orgs.OrgSummary) error {
 	return orgs.ErrInvalidState
 }
 
+// studentData is the organiser's own side of a read that answers about
+// students (BE-251, Q-110; orgs.StudentDataAccess): 403 orgs.org_suspended
+// while the organiser is suspended. Asked after authz and before any row is
+// read, so that the answer is the same whatever the path names. Platform
+// staff reviewing by break-glass are not asked.
+func (s *service) studentData(ctx context.Context, orgID uuid.UUID) error {
+	o, err := s.org(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	return orgs.StudentDataAccess(o)
+}
+
 // organizerKinds may organise events (03 §5.6 k13, T-17: companies are
 // closed in v1; ngo is phase 2).
 var organizerKinds = map[orgs.Kind]bool{orgs.KindClub: true, orgs.KindUniversity: true, orgs.KindPlatform: true}

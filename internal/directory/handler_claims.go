@@ -14,6 +14,11 @@ import (
 	"koro/internal/platform/page"
 )
 
+// suspendedUniversity ends the descriptions of the reviewers' claim
+// operations (BE-251).
+const suspendedUniversity = " The representative of a suspended university works on none of its claims (403 " +
+	"orgs.org_suspended): after 7 days a pending one goes to a platform admin as usual."
+
 // registerClaims adds the six club claim operations of BE-022 (04 §2.3).
 func registerClaims(api huma.API, h handler) {
 	op.Register(api, "directory", huma.Operation{
@@ -45,14 +50,16 @@ func registerClaims(api huma.API, h handler) {
 		Description: "The review queue: pending claims oldest first (default), other statuses newest first. Support and " +
 			"platform admins see every claim; a university representative the claims of their universities' " +
 			"non-sensitive clubs (the claims they decide). university_org_id narrows the queue to one university " +
-			"(a university panel: a representative of several universities sees only that panel's claims). Audited.",
+			"(a university panel: a representative of several universities sees only that panel's claims). Audited." +
+			suspendedUniversity,
 	}, op.Meta{Action: string(authz.DirectoryClubClaimList), Surface: op.SurfaceAdmin}, h.adminListClaims)
 
 	op.Register(api, "directory", huma.Operation{
 		OperationID: "adminGetClubClaim", Method: http.MethodGet, Path: "/admin/club-claims/{claim_id}",
 		Summary: "Get a club claim",
 		Description: "With a 5-minute download of the evidence file once the virus scan cleared it, and the claim's " +
-			"approver. A university representative reads only the claims they decide (others 404). Audited.",
+			"approver. A university representative reads only the claims they decide (others 404). Audited." +
+			suspendedUniversity,
 	}, op.Meta{Action: string(authz.DirectoryClubClaimList), Surface: op.SurfaceAdmin}, h.adminGetClaim)
 
 	op.Register(api, "directory", huma.Operation{
@@ -63,7 +70,7 @@ func registerClaims(api huma.API, h handler) {
 			"representative decides). Approval makes the claimant a club admin and marks the club claimed, in one " +
 			"transaction (422 orgs.club_admin_requires_adult_student rolls it back). Nobody decides their own " +
 			"claim (403). The decision note is never shown to the claimant. " +
-			claimParty,
+			claimParty + suspendedUniversity,
 	}, op.Meta{Action: string(authz.DirectoryClubClaimDecide), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminDecideClaim)
 }

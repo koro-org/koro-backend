@@ -13,6 +13,10 @@ import (
 	"koro/internal/platform/page"
 )
 
+// suspendedOrg ends the description of a read of an org's people (BE-251).
+const suspendedOrg = " While the platform has suspended the club or university, 403 orgs.org_suspended: nothing is " +
+	"deleted, it opens again when the suspension ends. A suspended company still reads its own staff."
+
 // registerMembers adds the 13 membership operations of BE-019 (04 §2.2,
 // §2.3 joinClub) and the invitation preview of BE-241.
 func registerMembers(api huma.API, h handler) {
@@ -21,13 +25,13 @@ func registerMembers(api huma.API, h handler) {
 		Summary: "List an organization's members",
 		Description: "The org's admins (club_admin, university_rep, company roles) see the list; members do not see each " +
 			"other. support and platform_admin need X-Koro-Access-Reason (break-glass, audited). A sensitive club's list " +
-			"is its club_admin's only, every read is audited, and platform staff get 404. " + asMemberNote,
+			"is its club_admin's only, every read is audited, and platform staff get 404. " + asMemberNote + suspendedOrg,
 	}, op.Meta{Action: string(authz.OrgsMemberList), Surface: op.SurfaceOrg, BreakGlass: true}, h.listMembers)
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "getOrgMember", Method: http.MethodGet, Path: "/orgs/{org_id}/members/{membership_id}",
 		Summary:     "Get one membership of an organization",
-		Description: "Same rules as listOrgMembers. Ended memberships are not found.",
+		Description: "Same rules as listOrgMembers. Ended memberships are not found." + suspendedOrg,
 	}, op.Meta{Action: string(authz.OrgsMemberRead), Surface: op.SurfaceOrg, BreakGlass: true}, h.getMember)
 
 	op.Register(api, "orgs", huma.Operation{
@@ -83,7 +87,7 @@ func registerMembers(api huma.API, h handler) {
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "listOrgInvitations", Method: http.MethodGet, Path: "/orgs/{org_id}/invitations",
 		Summary:     "List an organization's open invitations",
-		Description: asMemberNote,
+		Description: asMemberNote + suspendedOrg,
 	}, op.Meta{Action: string(authz.OrgsInvitationList), Surface: op.SurfaceOrg}, h.listInvitations)
 
 	op.Register(api, "orgs", huma.Operation{

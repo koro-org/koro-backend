@@ -63,7 +63,7 @@ func registerViews(api huma.API, h handler) {
 		Summary: "Get a club member's card",
 		Description: "The club_admin's view of an active member of the club (no e-mail, CV, skills or other clubs). " +
 			"A pending or ended membership, another club's member or a non-member caller is 404. A sensitive club's " +
-			"card is audited.",
+			"card is audited. While the club is suspended, 403 orgs.org_suspended for every membership (BE-251).",
 	}, op.Meta{Action: string(authz.StudentsProfileReadMemberCard), Surface: op.SurfaceOrg}, h.getMemberCard)
 
 	op.Register(api, "students", huma.Operation{

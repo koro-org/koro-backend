@@ -44,10 +44,11 @@ import (
 //   - listEventExports (events.export.list): the event's exports, newest
 //     first; the organiser's managers and the DPO.
 //   - downloadEventExport (events.export.download, S·O): only the
-//     requester (still a manager of the organiser) downloads, only a ready
-//     export before expires_at (409 events.export_not_ready); every
-//     download counts (download_count, first_downloaded_at) and is audited
-//     before the presigned URL (≤ 5 minutes) is returned (03 §6.5).
+//     requester (still a manager of the organiser, and not while the
+//     organiser is suspended: BE-251) downloads, only a ready export before
+//     expires_at (409 events.export_not_ready); every download counts
+//     (download_count, first_downloaded_at) and is audited before the
+//     presigned URL (≤ 5 minutes) is returned (03 §6.5).
 //   - events.purge_exports (hourly :25): a ready export's file is deleted
 //     at expires_at (created_at + event_export_file, 7 days) in the
 //     transaction that clears file_id (status purged, purged_at) with its
@@ -335,10 +336,12 @@ func (s *service) ListExports(ctx context.Context, a authz.Actor, eventID uuid.U
 
 // DownloadExport implements Service. Order: the event (404) → authz on
 // the event (the exports are its sub-surface: 404 invisible, 403 without
-// the role) → the export of this event (404, 06 H-38) → authz on the
-// export (403 for a manager who did not request it, S·O) → ready and not
-// expired (409) → the URL → the counted download and its audit record in
-// one transaction; the URL leaves only after both (03 §6.5).
+// the role) → the organiser's status (403 while suspended: a file made
+// before is closed too, BE-251) → the export of this event (404, 06 H-38)
+// → authz on the export (403 for a manager who did not request it, S·O) →
+// ready and not expired (409) → the URL → the counted download and its
+// audit record in one transaction; the URL leaves only after both (03
+// §6.5).
 func (s *service) DownloadExport(ctx context.Context, a authz.Actor, eventID, exportID uuid.UUID) (ExportDownload, error) {
 	e, err := s.d.Store.GetEvent(ctx, eventID)
 	if err != nil {
@@ -349,6 +352,9 @@ func (s *service) DownloadExport(ctx context.Context, a authz.Actor, eventID, ex
 		return ExportDownload{}, err
 	}
 	if err := authz.Can(ctx, a, authz.EventsExportDownload, res); err != nil {
+		return ExportDownload{}, err
+	}
+	if err := s.studentData(ctx, e.OrgID); err != nil {
 		return ExportDownload{}, err
 	}
 	x, err := s.d.Store.GetExport(ctx, e.OrgID, e.ID, exportID)

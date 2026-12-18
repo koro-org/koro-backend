@@ -534,6 +534,8 @@ func (s *service) RevokeMyAccessGrant(ctx context.Context, a authz.Actor, grantI
 // grant lock, the company's active grant on the student (none: 404; a
 // suspended grant is the student's to end, the company never learns of
 // it), every open grant of the pair revoked (by the company) and audited.
+// The one write a suspended company keeps (BE-251, Q-110): it only takes
+// access away and answers nothing about the student.
 func (s *service) RevokeCompanyAccessGrant(ctx context.Context, a authz.Actor, orgID, userID uuid.UUID, reason string) error {
 	if err := authz.Can(ctx, a, authz.StudentsAccessGrantRevoke,
 		companyResource(authz.TypeAccessGrant, orgID, userID, companyTarget{})); err != nil {

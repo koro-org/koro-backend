@@ -199,3 +199,30 @@ scenarios:
       - { persona: club_admin, operation: createCheckin, path_params: { event_id: event_ended }, expect: 409,
           code: events.invalid_state }
       - { persona: club_admin, operation: getCheckinStats, path_params: { event_id: event_ended }, expect: 200 }
+  suspended_organiser_door_without_names:
+    note: >-
+      BE-251 (Q-110, 03 §2.3): while club_a is suspended its club_admin reads no registration, export file or
+      staff of its events (403 orgs.org_suspended); staff read the registrations by break-glass. The door goes on:
+      the scanner checks the ticket in and sees the last scans and the counters (no name: TestSuspendedOrganiser_
+      DoorStaysOpenWithoutNames); voiding is a write (403). The student reads the registration and the ticket. The
+      reactivation alone opens the reads again.
+    steps:
+      - { persona: club_admin, operation: downloadEventExport, expect: 200 }
+      - { persona: platform_admin, operation: adminSuspendOrg, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: listEventRegistrations, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: getEventRegistration, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: downloadEventExport, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: listEventStaff, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: listEventExports, path_params: { event_id: event_reg }, expect: 200 }
+      - { persona: other_club_admin, operation: listEventRegistrations, expect: 403, code: forbidden }
+      - { persona: support, operation: listEventRegistrations,
+          headers: { X-Koro-Access-Reason: "Destek talebi 4711: askı inceleniyor" }, expect: 200 }
+      - { persona: student, operation: getMyRegistration, expect: 200 }
+      - { persona: student, operation: getMyTicket, expect: 200 }
+      - { persona: event_staff, operation: createCheckin, expect: 200 }
+      - { persona: event_staff, operation: listCheckins, expect: 200 }
+      - { persona: event_staff, operation: getCheckinStats, expect: 200 }
+      - { persona: event_manager_a, operation: voidCheckin, expect: 403, code: orgs.org_suspended }
+      - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: listEventRegistrations, expect: 200 }
+      - { persona: club_admin, operation: downloadEventExport, expect: 200 }

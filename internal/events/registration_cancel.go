@@ -302,11 +302,16 @@ func (s *service) promote(ctx context.Context, e Event, sens bool, now time.Time
 }
 
 // managedRegistration reads a registration after a write by one of the
-// event's managers (the organiser view without the sensitive answers).
+// event's managers (the organiser view without the sensitive answers). A
+// replayed answer reads it again without having run the write: it is
+// refused while the organiser is suspended (BE-251).
 func (s *service) managedRegistration(ctx context.Context, e Event, eventID, id uuid.UUID) (RegistrationView, error) {
 	if e.ID == uuid.Nil() { // a replayed request: the event was not read in this call
 		var err error
 		if e, err = s.d.Store.GetEvent(ctx, eventID); err != nil {
+			return RegistrationView{}, err
+		}
+		if err := s.studentData(ctx, e.OrgID); err != nil {
 			return RegistrationView{}, err
 		}
 	}

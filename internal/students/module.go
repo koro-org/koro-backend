@@ -47,7 +47,9 @@
 //     (file.rejected, T-176).
 //   - The member card (04 §V.4) has no e-mail (T-69) and exists for an
 //     active member of the club_admin's own club only; a sensitive club's
-//     card is audited. The admin view (04 §V.5) is break-glass for
+//     card is audited; a suspended club has none (403 orgs.org_suspended,
+//     answered by orgs' membership read before anything of the member is
+//     read; BE-251). The admin view (04 §V.5) is break-glass for
 //     support and platform_admin and request-bound for the dpo (03 k11);
 //     every read is audited.
 //   - Level 3 (02 §9.7, 03 Y5, 04 §V.3): a company sees a student's full

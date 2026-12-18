@@ -6,8 +6,8 @@ import "koro/internal/platform/problem"
 // act on behalf of an org read its status with OrgDirectory.Get and return
 // ErrOrgSuspended / ErrOrgNotVerified themselves (03 §2.3).
 var (
-	// ErrOrgSuspended: a write on behalf of a suspended org (03 §2.3); reads
-	// stay allowed.
+	// ErrOrgSuspended: a write on behalf of a suspended org, or its read of
+	// student data (StudentDataAccess); its other reads stay allowed (03 §2.3).
 	ErrOrgSuspended = problem.New(problem.Forbidden, "orgs.org_suspended", "Organization is suspended")
 	// ErrOrgNotVerified: an action a pending_review company may not take
 	// yet (posts, discovery, contact requests; 03 §2.3).

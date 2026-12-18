@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -245,6 +246,61 @@ func repUniversities(a authz.Actor) []uuid.UUID {
 		}
 	}
 	return out
+}
+
+// claimScope is whose claims a reviewer works on: platform staff every
+// claim, a university_rep those of open, their universities that are not
+// suspended.
+type claimScope struct {
+	staff bool
+	open  []uuid.UUID
+}
+
+// covers is the status rule of one claim, of a club of university org uni:
+// 403 orgs.org_suspended for the rep of a suspended university.
+func (c claimScope) covers(uni uuid.UUID) error {
+	if c.staff || slices.Contains(c.open, uni) {
+		return nil
+	}
+	return orgs.ErrOrgSuspended
+}
+
+// claimScopeOf returns a's scope once the gate let a pass. A claim names the
+// student who made it, so a suspended university's rep reads and decides
+// none (BE-251, Q-110; orgs.StudentDataAccess): 403 before any claim is
+// read when no university of theirs is open.
+func (s *service) claimScopeOf(ctx context.Context, a authz.Actor) (claimScope, error) {
+	if a.HasPlatformRole(authz.PlatformSupport) || a.HasPlatformRole(authz.PlatformAdmin) {
+		return claimScope{staff: true}, nil
+	}
+	open, err := s.openUniversities(ctx, repUniversities(a))
+	return claimScope{open: open}, err
+}
+
+// openUniversities returns the university orgs among reps that may read
+// student data; with none left, why (403 orgs.org_suspended).
+func (s *service) openUniversities(ctx context.Context, reps []uuid.UUID) ([]uuid.UUID, error) {
+	sums, err := s.d.Orgs.GetMany(ctx, reps)
+	if err != nil {
+		return nil, err
+	}
+	var open []uuid.UUID
+	closed := error(ErrNotFound) // a university org without its row: nothing to read
+	for _, id := range reps {
+		o, ok := sums[id]
+		if !ok {
+			continue
+		}
+		if err := orgs.StudentDataAccess(o); err != nil {
+			closed = err
+			continue
+		}
+		open = append(open, id)
+	}
+	if len(open) == 0 {
+		return nil, closed
+	}
+	return open, nil
 }
 
 // cleanMultiline normalises a multi-line plain text: every line as
@@ -554,8 +610,9 @@ func (s *service) adminViews(ctx context.Context, cs []ClubClaim) ([]ClaimView, 
 // support and platform_admin see every claim, a university_rep the claims
 // they approve: their universities' non-sensitive clubs; university_org_id
 // narrows either to one university, and a rep's scope is checked on that
-// university only: not theirs → 404 as an invisible claim) → status → the
-// page (platform staff also see each row's approver: the rep's queue is
+// university only: not theirs → 404 as an invisible claim) → a rep's
+// suspended universities left out (403 with none left, BE-251) → status →
+// the page (platform staff also see each row's approver: the rep's queue is
 // theirs by definition, BE-184) → one audit record of the read (claims are
 // personal data; a sensitive club's claims are special category data).
 func (s *service) AdminListClubClaims(ctx context.Context, a authz.Actor, q AdminClaimQuery) (ClaimPage, error) {
@@ -575,6 +632,9 @@ func (s *service) AdminListClubClaims(ctx context.Context, a authz.Actor, q Admi
 			if err := authz.Can(ctx, a, authz.DirectoryClubClaimList, scope); err != nil {
 				return ClaimPage{}, err // e.g. 403 authz.mfa_required
 			}
+		}
+		if reps, err = s.openUniversities(ctx, reps); err != nil {
+			return ClaimPage{}, err
 		}
 		f.RepUniversityOrgs = reps
 		// A pending claim older than ClaimEscalateAfter is platform staff's
@@ -635,11 +695,16 @@ func (s *service) AdminListClubClaims(ctx context.Context, a authz.Actor, q Admi
 
 // AdminGetClubClaim implements Service: authz on the gate (403 before
 // reading for everyone but support, platform_admin and university reps) →
-// the claim (404) → authz on the claim (a rep reads only the claims they
-// approve, others 404) → the evidence download of a clean file (5 minutes)
+// a suspended university's rep (403, claimScopeOf) → the claim (404) →
+// authz on the claim (a rep reads only the claims they approve, others 404)
+// → the evidence download of a clean file (5 minutes)
 // → the audit record of the read, before the view is handed out.
 func (s *service) AdminGetClubClaim(ctx context.Context, a authz.Actor, id uuid.UUID) (ClaimView, error) {
 	if err := authz.Can(ctx, a, authz.DirectoryClubClaimList, claimGate(id)); err != nil {
+		return ClaimView{}, err
+	}
+	scope, err := s.claimScopeOf(ctx, a)
+	if err != nil {
 		return ClaimView{}, err
 	}
 	c, err := s.d.Store.GetClaim(ctx, id)
@@ -655,6 +720,9 @@ func (s *service) AdminGetClubClaim(ctx context.Context, a authz.Actor, id uuid.
 		return ClaimView{}, err
 	}
 	if err := authz.Can(ctx, a, authz.DirectoryClubClaimList, claimResource(c, ap)); err != nil {
+		return ClaimView{}, err
+	}
+	if err := scope.covers(ap.UniversityOrg); err != nil {
 		return ClaimView{}, err
 	}
 	views, err := s.adminViews(ctx, []ClubClaim{c})
@@ -687,10 +755,12 @@ func (s *service) AdminGetClubClaim(ctx context.Context, a authz.Actor, id uuid.
 }
 
 // AdminDecideClubClaim implements Service. Order: authz on the gate (403
-// before reading for everyone but platform_admin and university reps) →
-// the body (422) → in one transaction: the claim locked (404) → its
-// approver (E-21: the university's rep, else platform_admin) and authz on
-// the real claim (a rep of another university or of a sensitive club 404,
+// before reading for everyone but platform_admin and university reps) → a
+// suspended university's rep (403, claimScopeOf: the decision is a write on
+// its behalf, 03 §2.3, and its answer names the claimant) → the body (422)
+// → in one transaction: the claim locked (404) → its approver (E-21: the
+// university's rep, else platform_admin) and authz on the real claim (a rep
+// of another university or of a sensitive club 404,
 // platform_admin where a rep approves 403, as one who belongs to the club
 // (the party rule, BE-229: recorded as denied); 03 Y6: a claimant never
 // decides their own claim, 403, club_claims_reviewer_chk backs it) → pending only
@@ -702,6 +772,10 @@ func (s *service) AdminGetClubClaim(ctx context.Context, a authz.Actor, id uuid.
 // audit record → club_claim.decided (O; the worker tells the claimant).
 func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uuid.UUID, in ClaimDecision) (ClaimView, error) {
 	if err := authz.Can(ctx, a, authz.DirectoryClubClaimDecide, claimGate(id)); err != nil {
+		return ClaimView{}, err
+	}
+	scope, err := s.claimScopeOf(ctx, a)
+	if err != nil {
 		return ClaimView{}, err
 	}
 	approve := in.Decision == ClaimApproved
@@ -726,7 +800,7 @@ func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uu
 	}
 	var ap approval
 	var refused func(context.Context) error // the refusal, to write down outside the transaction it rolls back
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, replayed, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		c, err := s.d.Store.LockClaim(ctx, id)
 		if err != nil {
 			return uuid.Nil(), err
@@ -742,6 +816,9 @@ func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uu
 			refused = func(ctx context.Context) error {
 				return audit.CanDecide(ctx, s.d.Audit, a, authz.DirectoryClubClaimDecide, claimResource(c, ap), claimDenied(c, club))
 			}
+			return uuid.Nil(), err
+		}
+		if err := scope.covers(ap.UniversityOrg); err != nil {
 			return uuid.Nil(), err
 		}
 		if c.Status != ClaimPending {
@@ -792,9 +869,18 @@ func (s *service) AdminDecideClubClaim(ctx context.Context, a authz.Actor, id uu
 	if err != nil {
 		return ClaimView{}, err
 	}
+	v := views[0]
+	if replayed { // names the claimant again without having run the decision (BE-251)
+		u, err := s.d.Store.GetUniversity(ctx, v.Club.UniversityID)
+		if err != nil {
+			return ClaimView{}, err
+		}
+		if err := scope.covers(u.OrgID); err != nil {
+			return ClaimView{}, err
+		}
+	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "club claim decided", slog.String("claim_id", c.ID.String()),
 		slog.String("decision", string(c.Status)))
-	v := views[0]
 	v.Approver = ap.Approver
 	return v, nil
 }

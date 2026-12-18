@@ -218,13 +218,17 @@ func (s *service) notMember(ctx context.Context, orgID uuid.UUID, addr string, r
 }
 
 // ListInvitations implements Service: open, unexpired invitations, newest
-// first.
+// first. They carry the invited addresses: a suspended club reads none (403,
+// membersOpen).
 func (s *service) ListInvitations(ctx context.Context, a authz.Actor, orgID uuid.UUID, q InvitationQuery) (InvitationPage, error) {
 	o, err := s.orgs().GetOrg(ctx, orgID)
 	if err != nil {
 		return InvitationPage{}, err
 	}
 	if err := authz.Can(ctx, a, authz.OrgsInvitationList, authz.OrgResource(o.ID, string(o.Kind), string(o.Status))); err != nil {
+		return InvitationPage{}, err
+	}
+	if err := membersOpen(a, o); err != nil {
 		return InvitationPage{}, err
 	}
 	limit := page.ClampLimit(q.Limit)

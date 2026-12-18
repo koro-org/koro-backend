@@ -24,6 +24,10 @@
 //     invitation ID of another org is 404.
 //   - A suspended org reads normally, but writes on its behalf are 403
 //     orgs.org_suspended (03 §2.3); a platform admin may still act on it.
+//     It reads no student data (StudentDataAccess; BE-245, BE-251): a
+//     suspended club's or university's member list, memberships and
+//     invitations are 403 orgs.org_suspended too. Nothing is deleted; the
+//     members' own lists and leaving do not change.
 //   - R operations (closeOrg, transferOrgOwnership, adminSuspendOrg,
 //     adminReactivateOrg) verify the re-authentication proof after
 //     authz.Can and before any business data (03 §6.2).

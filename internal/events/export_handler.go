@@ -45,7 +45,7 @@ func registerExports(api huma.API, h handler) {
 		Summary: "Get a download link of an export",
 		Description: "Only the manager who requested the export, only while it is ready and not expired (409 " +
 			"events.export_not_ready otherwise). The presigned URL lives at most 5 minutes; every download is " +
-			"counted and audited.",
+			"counted and audited." + suspendedOrganiser + " The file still goes at expires_at.",
 	}, op.Meta{Action: string(authz.EventsExportDownload), Surface: op.SurfaceResource}, h.downloadExport)
 }
 

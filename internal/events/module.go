@@ -28,6 +28,13 @@
 //     org; companies cannot create events in v1 (k13, no entitlement
 //     feature). A suspended org's members cannot write on its behalf (403
 //     orgs.org_suspended, 03 §2.3); a closed org takes no change.
+//   - Suspended organiser (BE-251, Q-110): it reads no student of its
+//     events either — the registrations, an export file (also one made
+//     before) and the staff are 403 orgs.org_suspended
+//     (orgs.StudentDataAccess); its events, their counters and the records
+//     of its exports stay readable. The door goes on without names
+//     (checkin.go). Nothing is cancelled or deleted: registrations,
+//     tickets, jobs and the students' notices run as usual.
 //   - State machine: publish needs a draft whose dates are valid, a link
 //     for online/hybrid events and, when registration is required, a
 //     published form version (422 events.form_required; versions are

@@ -121,3 +121,21 @@ scenarios:
           code: directory.claim_pending }
       - { persona: platform_admin, operation: adminListClubClaims, expect: 200 }
       - { persona: university_rep, operation: adminListClubClaims, expect: 200 }
+  suspended_university_sees_no_claimant:
+    note: >-
+      BE-251 (Q-110, 03 §2.3): while uni_a is suspended its university_rep neither lists, reads nor decides the
+      claims of its clubs (403 orgs.org_suspended), and reads no member of the university; its statistics stay
+      open. Staff read the claim, the student their own. The reactivation alone gives the queue back.
+    steps:
+      - { persona: university_rep, operation: adminGetClubClaim, expect: 200 }
+      - { persona: platform_admin, operation: adminSuspendOrg, path_params: { org_id: uni_a }, expect: 200 }
+      - { persona: university_rep, operation: adminListClubClaims, expect: 403, code: orgs.org_suspended }
+      - { persona: university_rep, operation: adminGetClubClaim, expect: 403, code: orgs.org_suspended }
+      - { persona: university_rep, operation: adminDecideClubClaim, expect: 403, code: orgs.org_suspended }
+      - { persona: university_rep, operation: listOrgMembers, path_params: { org_id: uni_a }, expect: 403,
+          code: orgs.org_suspended }
+      - { persona: university_rep, operation: getUniversityStats, path_params: { org_id: uni_a }, expect: 200 }
+      - { persona: support, operation: adminGetClubClaim, expect: 200 }
+      - { persona: student, operation: listMyClubClaims, expect: 200 }
+      - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: uni_a }, expect: 200 }
+      - { persona: university_rep, operation: adminDecideClubClaim, expect: 200 }

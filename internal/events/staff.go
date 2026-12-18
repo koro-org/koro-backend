@@ -55,7 +55,7 @@ func (s *service) AddStaff(ctx context.Context, a authz.Actor, eventID uuid.UUID
 	if err != nil {
 		return StaffView{}, err
 	}
-	st, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Staff, error) {
+	st, replayed, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Staff, error) {
 		e, _, err := s.locked(ctx, a, authz.EventsStaffManage, eventID)
 		if err != nil {
 			return Staff{}, err
@@ -76,6 +76,11 @@ func (s *service) AddStaff(ctx context.Context, a authz.Actor, eventID uuid.UUID
 	})
 	if err != nil {
 		return StaffView{}, err
+	}
+	if replayed { // names the account again without having run the write (BE-251)
+		if err := s.studentData(ctx, st.OrgID); err != nil {
+			return StaffView{}, err
+		}
 	}
 	vs, err := s.staffViews(ctx, []Staff{st})
 	if err != nil {

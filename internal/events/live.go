@@ -25,7 +25,9 @@ import (
 // every committed check-in its id, the attendee as "Ayşe K." and the
 // method, after every void its id, each followed by the fresh counters.
 // The attendee is the only personal datum; a viewer who may not list the
-// check-ins (events.checkin.list) gets the messages without it. No
+// check-ins (events.checkin.list) gets the messages without it, and a
+// check-in made while the organiser is suspended is published without it
+// (BE-251: the boards opened before go on counting). No
 // registration, user or ticket id, no sensitivity flag, nothing of another
 // event: the topic is the event's own channel rt:event:<id>:checkins.
 //
@@ -195,11 +197,15 @@ func LiveFilter(b LiveBoard) func(msg []byte) ([]byte, bool) {
 	}
 }
 
-// liveCheckedIn publishes a recorded check-in after the commit.
-func (s *service) liveCheckedIn(ctx context.Context, c Checkin, userID uuid.UUID) {
+// liveCheckedIn publishes a recorded check-in after the commit, with the
+// attendee when named.
+func (s *service) liveCheckedIn(ctx context.Context, c Checkin, userID uuid.UUID, named bool) {
 	s.afterCommitLive(ctx, c.OrgID, c.EventID, func(ctx context.Context) liveScan {
-		return liveScan{Type: liveCheckin, CheckinID: c.ID.String(), AttendeeDisplay: s.attendee(ctx, userID),
-			Method: c.Method, At: c.ScannedAt.UTC()}
+		m := liveScan{Type: liveCheckin, CheckinID: c.ID.String(), Method: c.Method, At: c.ScannedAt.UTC()}
+		if named {
+			m.AttendeeDisplay = s.attendee(ctx, userID)
+		}
+		return m
 	})
 }
 

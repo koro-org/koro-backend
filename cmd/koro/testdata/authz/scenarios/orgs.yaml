@@ -142,3 +142,31 @@ scenarios:
       - { persona: support, operation: listOrgMembers, expect: 403, code: authz.break_glass_reason_required }
       - { persona: support, operation: listOrgMembers, headers: { X-Koro-Access-Reason: "Destek talebi 4711: üyelik kaydı inceleniyor" },
           expect: 200 }
+  suspended_club_sees_no_member:
+    note: >-
+      BE-251 (Q-110, 03 §2.3): while club_a is suspended its club_admin reads no member, membership, member card
+      or invitation (403 orgs.org_suspended, an unknown membership the same); a plain member stays 403 forbidden,
+      an outsider 404, staff read by break-glass. The numbers stay open (the club's statistics and home page), so
+      does the member's own list. The reactivation alone opens the reads again.
+    steps:
+      - { persona: club_admin, operation: getMemberCard, path_params: { org_id: club_a, membership_id: m_club_member_club_a },
+          expect: 200 }
+      - { persona: platform_admin, operation: adminSuspendOrg, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: listOrgMembers, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: getOrgMember, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: getOrgMember, path_params: { org_id: club_a, membership_id: event_a }, expect: 403,
+          code: orgs.org_suspended }
+      - { persona: club_admin, operation: getMemberCard, path_params: { org_id: club_a, membership_id: m_club_member_club_a },
+          expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: listOrgInvitations, expect: 403, code: orgs.org_suspended }
+      - { persona: club_admin, operation: approveJoinRequest, expect: 403, code: orgs.org_suspended }
+      - { persona: club_member, operation: getOrgMember, expect: 403, code: forbidden }
+      - { persona: student, operation: listOrgMembers, expect: 404, code: not_found }
+      - { persona: support, operation: listOrgMembers,
+          headers: { X-Koro-Access-Reason: "Destek talebi 4711: askı inceleniyor" }, expect: 200 }
+      - { persona: club_admin, operation: getClubStats, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: getOrgHomeSummary, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_member, operation: listMyMemberships, expect: 200 }
+      - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: listOrgMembers, expect: 200 }
+      - { persona: club_admin, operation: listOrgInvitations, expect: 200 }

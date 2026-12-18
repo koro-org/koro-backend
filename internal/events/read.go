@@ -392,13 +392,17 @@ func knownSensitivity(ids []uuid.UUID, m map[uuid.UUID]bool) map[uuid.UUID]bool 
 	return out
 }
 
-// ListStaff implements Service (events.staff.list).
+// ListStaff implements Service (events.staff.list): the staff are students
+// too, so a suspended organiser does not read them (403, BE-251).
 func (s *service) ListStaff(ctx context.Context, a authz.Actor, eventID uuid.UUID) ([]StaffView, error) {
 	e, err := s.d.Store.GetEvent(ctx, eventID)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.authorize(ctx, a, authz.EventsStaffList, e); err != nil {
+		return nil, err
+	}
+	if err := s.studentData(ctx, e.OrgID); err != nil {
 		return nil, err
 	}
 	rows, err := s.d.Store.ListStaff(ctx, e.OrgID, e.ID)

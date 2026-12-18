@@ -272,8 +272,8 @@ func (s *service) logRead(ctx context.Context, e audit.Event) error {
 }
 
 // ListMembers implements Service. Order: the org (404) → authz (404/403,
-// break-glass reason) → the page → the audit record (sensitive club or
-// break-glass) → names.
+// break-glass reason) → a suspended club or university (403, membersOpen)
+// → the page → the audit record (sensitive club or break-glass) → names.
 func (s *service) ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUID, q MemberQuery, access Access) (MemberPage, error) {
 	o, err := s.orgs().GetOrg(ctx, orgID)
 	if err != nil {
@@ -284,6 +284,9 @@ func (s *service) ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUI
 		return MemberPage{}, err
 	}
 	if err := authz.Can(ctx, a, authz.OrgsMemberList, orgSurface(o, sens, access.Reason)); err != nil {
+		return MemberPage{}, err
+	}
+	if err := membersOpen(a, o); err != nil {
 		return MemberPage{}, err
 	}
 	for _, st := range q.Statuses {
@@ -332,19 +335,15 @@ func (s *service) ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUI
 	return out, nil
 }
 
-// openMember loads an open membership of orgID (an ended or missing one,
-// or one of another org, is 404: 06 H-38) with its org and sensitivity.
-func (s *service) openMember(ctx context.Context, orgID, id uuid.UUID, lock bool) (Org, Membership, bool, error) {
-	get := s.orgs().GetOrg
-	member := s.members().GetMember
-	if lock {
-		get, member = s.orgs().LockOrg, s.members().LockMember
-	}
-	o, err := get(ctx, orgID)
+// openMember locks an open membership of orgID (an ended or missing one,
+// or one of another org, is 404: 06 H-38) with its org, for a write, and
+// returns the org's sensitivity.
+func (s *service) openMember(ctx context.Context, orgID, id uuid.UUID) (Org, Membership, bool, error) {
+	o, err := s.orgs().LockOrg(ctx, orgID)
 	if err != nil {
 		return Org{}, Membership{}, false, err
 	}
-	m, err := member(ctx, o.ID, id)
+	m, err := s.members().LockMember(ctx, o.ID, id)
 	if err != nil {
 		return Org{}, Membership{}, false, err
 	}
@@ -358,11 +357,32 @@ func (s *service) openMember(ctx context.Context, orgID, id uuid.UUID, lock bool
 	return o, m, sens, nil
 }
 
-// GetMember implements Service.
+// GetMember implements Service. Order: the org (404) → a suspended club or
+// university (membersOpen): authz on its member surface, then 403 without
+// reading the membership, so that its admin cannot tell who left meanwhile
+// (BE-251) → the open membership of this org (404: 06 H-38) → authz on it →
+// the audit record (sensitive club or break-glass) → the name.
 func (s *service) GetMember(ctx context.Context, a authz.Actor, orgID, id uuid.UUID, access Access) (MemberView, error) {
-	o, m, sens, err := s.openMember(ctx, orgID, id, false)
+	o, err := s.orgs().GetOrg(ctx, orgID)
 	if err != nil {
 		return MemberView{}, err
+	}
+	sens, err := s.sensitive(ctx, o.ID, o.Kind)
+	if err != nil {
+		return MemberView{}, err
+	}
+	if closed := membersOpen(a, o); closed != nil {
+		if err := authz.Can(ctx, a, authz.OrgsMemberList, orgSurface(o, sens, access.Reason)); err != nil {
+			return MemberView{}, err
+		}
+		return MemberView{}, closed
+	}
+	m, err := s.members().GetMember(ctx, o.ID, id)
+	if err != nil {
+		return MemberView{}, err
+	}
+	if m.Status == MemberEnded {
+		return MemberView{}, ErrNotFound
 	}
 	if err := authz.Can(ctx, a, authz.OrgsMemberRead, memberResource(m, sens, access.Reason)); err != nil {
 		return MemberView{}, err
@@ -384,8 +404,19 @@ func (s *service) GetMember(ctx context.Context, a authz.Actor, orgID, id uuid.U
 	return viewOf(m, users), nil
 }
 
-// memberView reads a membership (any status) for a response.
-func (s *service) memberView(ctx context.Context, m Membership) (MemberView, error) {
+// memberView reads a membership (any status) for the response of a write by
+// a. A replayed answer (Idempotency-Key) names the member again without
+// having run the write: it is refused where the read would be (BE-251).
+func (s *service) memberView(ctx context.Context, a authz.Actor, m Membership, replayed bool) (MemberView, error) {
+	if replayed {
+		o, err := s.orgs().GetOrg(ctx, m.OrgID)
+		if err != nil {
+			return MemberView{}, err
+		}
+		if err := membersOpen(a, o); err != nil {
+			return MemberView{}, err
+		}
+	}
 	users, err := s.names(ctx, []Membership{m})
 	if err != nil {
 		return MemberView{}, err
@@ -405,8 +436,8 @@ func (s *service) decide(ctx context.Context, a authz.Actor, orgID, id uuid.UUID
 	if err != nil {
 		return MemberView{}, err
 	}
-	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Membership, error) {
-		o, m, sens, err := s.openMember(ctx, orgID, id, true)
+	out, replayed, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Membership, error) {
+		o, m, sens, err := s.openMember(ctx, orgID, id)
 		if err != nil {
 			return Membership{}, err
 		}
@@ -424,7 +455,7 @@ func (s *service) decide(ctx context.Context, a authz.Actor, orgID, id uuid.UUID
 	if err != nil {
 		return MemberView{}, err
 	}
-	return s.memberView(ctx, out)
+	return s.memberView(ctx, a, out, replayed)
 }
 
 // ApproveJoinRequest implements Service.
@@ -474,7 +505,7 @@ func (s *service) RemoveMember(ctx context.Context, a authz.Actor, orgID, id uui
 		return err
 	}
 	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
-		o, m, sens, err := s.openMember(ctx, orgID, id, true)
+		o, m, sens, err := s.openMember(ctx, orgID, id)
 		if err != nil {
 			return uuid.Nil(), err
 		}
@@ -527,8 +558,8 @@ func (s *service) ChangeMemberRole(ctx context.Context, a authz.Actor, orgID, id
 	if err != nil {
 		return MemberView{}, err
 	}
-	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Membership, error) {
-		o, m, sens, err := s.openMember(ctx, orgID, id, true)
+	out, replayed, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Membership, error) {
+		o, m, sens, err := s.openMember(ctx, orgID, id)
 		if err != nil {
 			return Membership{}, err
 		}
@@ -586,7 +617,7 @@ func (s *service) ChangeMemberRole(ctx context.Context, a authz.Actor, orgID, id
 	if err != nil {
 		return MemberView{}, err
 	}
-	return s.memberView(ctx, out)
+	return s.memberView(ctx, a, out, replayed)
 }
 
 // userResource is the caller's own account (orgs.membership.list_own).

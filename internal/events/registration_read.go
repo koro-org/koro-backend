@@ -235,7 +235,8 @@ func breakGlass(a authz.Actor, e Event) bool {
 // authz on its registration surface (404 invisible; 403 without the role;
 // 403 authz.break_glass_reason_required for support/platform_admin
 // without a reason; 404 by break-glass on a sensitive event, Y2) → the
-// page → the audit record (every list, 03 §6.5; break-glass with the
+// organiser's status (403 while suspended, not for break-glass; BE-251) →
+// the page → the audit record (every list, 03 §6.5; break-glass with the
 // reason). The sensitive answers are never in a list (k14).
 func (s *service) ListEventRegistrations(ctx context.Context, a authz.Actor, eventID uuid.UUID, q EventRegistrationQuery, access Access) (RegistrationPage, error) {
 	e, err := s.d.Store.GetEvent(ctx, eventID)
@@ -249,13 +250,18 @@ func (s *service) ListEventRegistrations(ctx context.Context, a authz.Actor, eve
 	if err := authz.Can(ctx, a, authz.EventsRegistrationList, res); err != nil {
 		return RegistrationPage{}, err
 	}
+	bg := breakGlass(a, e)
+	if !bg {
+		if err := s.studentData(ctx, e.OrgID); err != nil {
+			return RegistrationPage{}, err
+		}
+	}
 	limit := page.ClampLimit(q.Limit)
 	rows, err := s.d.Store.ListEventRegistrations(ctx, e.OrgID, e.ID, RegFilter{Statuses: q.Statuses, Desc: q.Desc}, q.After, limit+1)
 	if err != nil {
 		return RegistrationPage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
-	bg := breakGlass(a, e)
 	meta, reason := map[string]any{"count": len(rows)}, ""
 	if bg {
 		meta[audit.MetaBreakGlass], reason = true, access.Reason
@@ -295,11 +301,16 @@ func (s *service) GetEventRegistration(ctx context.Context, a authz.Actor, event
 	if err := authz.Can(ctx, a, authz.EventsRegistrationRead, res); err != nil {
 		return RegistrationView{}, err
 	}
+	bg := breakGlass(a, e)
+	if !bg {
+		if err := s.studentData(ctx, e.OrgID); err != nil {
+			return RegistrationView{}, err
+		}
+	}
 	r, err := s.d.Store.GetRegistration(ctx, e.OrgID, e.ID, id)
 	if err != nil {
 		return RegistrationView{}, err
 	}
-	bg := breakGlass(a, e)
 	vs, err := s.orgViews(ctx, e, []Registration{r}, !bg)
 	if err != nil {
 		return RegistrationView{}, err

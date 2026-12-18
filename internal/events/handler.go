@@ -17,6 +17,11 @@ import (
 	"koro/internal/platform/problem"
 )
 
+// suspendedOrganiser ends the description of an organiser's read of people
+// (BE-251).
+const suspendedOrganiser = " While the organiser is suspended, 403 orgs.org_suspended: nothing is deleted, it opens " +
+	"again when the suspension ends."
+
 // Register adds the 12 event core operations of BE-024, the 7 form and
 // lint rule operations of BE-026, the 8 registration operations of BE-028,
 // the 9 ticket, check-in and attendance operations of BE-031, the 3
@@ -84,7 +89,7 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "events", huma.Operation{
 		OperationID: "listEventStaff", Method: http.MethodGet, Path: "/events/{event_id}/staff",
-		Summary: "List an event's staff", Description: "First name and the initial of the last name only.",
+		Summary: "List an event's staff", Description: "First name and the initial of the last name only." + suspendedOrganiser,
 	}, op.Meta{Action: string(authz.EventsStaffList), Surface: op.SurfaceResource}, h.listStaff)
 
 	op.Register(api, "events", huma.Operation{

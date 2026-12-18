@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"koro/internal/authz"
+	"koro/internal/orgs"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/page"
@@ -46,6 +47,15 @@ import (
 // wrong_event and not_found. wrong_event and not_found never carry the
 // attendee: another event's attendee does not leak (04 §E.5). Every scan
 // is audited (ADR-0013), never with the token.
+//
+// A suspended organiser (BE-251): its published events take place, and the
+// attendee must not pay for the suspension — unscanned, a ticket holder is
+// refused at the door and becomes a no-show. So the scan is the one write
+// the suspension does not stop (doorStatus), and the door shows what it
+// needs to let someone in, the result and the times, but no name: neither
+// in the answer of a scan (a replayed one included), nor in the last scans,
+// nor on the live board. Voiding and closing stay writes of the suspended
+// org (403); the system closes the attendance as usual.
 
 // CheckinResultKind is the result of a scan (04 §E.5).
 type CheckinResultKind string
@@ -133,16 +143,43 @@ func (s *service) checkinEvent(ctx context.Context, a authz.Actor, act authz.Act
 	return e, sens, nil
 }
 
+// doorStatus is the organiser's status rule of a scan: an active or a
+// suspended org's door takes it, a closed or unverified one's does not (409).
+func doorStatus(o orgs.OrgSummary) error {
+	if o.Status != orgs.StatusActive && o.Status != orgs.StatusSuspended {
+		return orgs.ErrInvalidState
+	}
+	return nil
+}
+
+// doorNames reports whether the door of o's events shows names
+// (orgs.StudentDataAccess).
+func doorNames(o orgs.OrgSummary) bool { return orgs.StudentDataAccess(o) == nil }
+
+// unnamed is r without the people in it.
+func (r CheckinResult) unnamed() CheckinResult {
+	r.Attendee = ""
+	if r.Previous != nil {
+		r.Previous = &PreviousCheckin{CheckedInAt: r.Previous.CheckedInAt}
+	}
+	return r
+}
+
 // CreateCheckin implements Service. Order: the event (404) → authz
 // (404/403) → the body (422) → in one transaction with the
-// Idempotency-Key: the organiser's status (403), the event's check-in
-// state (409), then the chain above.
+// Idempotency-Key: the event's check-in state (409), the organiser's
+// status (409 closed), then the chain above. The answer of a suspended
+// organiser's door carries no name, whenever it was first given.
 func (s *service) CreateCheckin(ctx context.Context, a authz.Actor, eventID uuid.UUID, in CheckinInput) (CheckinResult, error) {
 	e, sens, err := s.checkinEvent(ctx, a, authz.EventsCheckinCreate, eventID)
 	if err != nil {
 		return CheckinResult{}, err
 	}
 	in, err = s.cleanCheckin(in)
+	if err != nil {
+		return CheckinResult{}, err
+	}
+	o, err := s.org(ctx, e.OrgID)
 	if err != nil {
 		return CheckinResult{}, err
 	}
@@ -155,8 +192,11 @@ func (s *service) CreateCheckin(ctx context.Context, a authz.Actor, eventID uuid
 		return CheckinResult{}, err
 	}
 	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (CheckinResult, error) {
-		return s.checkIn(ctx, a, e, sens, in)
+		return s.checkIn(ctx, a, e, o, sens, in)
 	})
+	if !doorNames(o) {
+		out = out.unnamed()
+	}
 	return out, err
 }
 
@@ -204,8 +244,8 @@ func checkinOpen(e Event) error {
 	return nil
 }
 
-// checkIn is the transaction of CreateCheckin.
-func (s *service) checkIn(ctx context.Context, a authz.Actor, e Event, sens bool, in CheckinInput) (CheckinResult, error) {
+// checkIn is the transaction of CreateCheckin (o: the organiser).
+func (s *service) checkIn(ctx context.Context, a authz.Actor, e Event, o orgs.OrgSummary, sens bool, in CheckinInput) (CheckinResult, error) {
 	cur, err := s.d.Store.KeyShareLockEvent(ctx, e.OrgID, e.ID)
 	if err != nil {
 		return CheckinResult{}, err
@@ -213,11 +253,7 @@ func (s *service) checkIn(ctx context.Context, a authz.Actor, e Event, sens bool
 	if err := checkinOpen(cur); err != nil {
 		return CheckinResult{}, err
 	}
-	o, err := s.org(ctx, cur.OrgID)
-	if err != nil {
-		return CheckinResult{}, err
-	}
-	if err := writable(a, o); err != nil {
+	if err := doorStatus(o); err != nil {
 		return CheckinResult{}, err
 	}
 	// A client retry (same scan id, staff member and event) is the first
@@ -276,7 +312,7 @@ func (s *service) checkIn(ctx context.Context, a authz.Actor, e Event, sens bool
 	if err := s.d.Outbox.Add(ctx, env); err != nil {
 		return CheckinResult{}, err
 	}
-	s.liveCheckedIn(ctx, stored, r.UserID) // the live board, after the commit (BE-054)
+	s.liveCheckedIn(ctx, stored, r.UserID, doorNames(o)) // the live board, after the commit (BE-054)
 	return s.okResult(ctx, stored)
 }
 
@@ -488,7 +524,8 @@ type CheckinPage struct {
 }
 
 // ListCheckins implements Service (events.checkin.list): the latest scan
-// first; attendees as "Ayşe K." only (02 §11.2).
+// first; attendees as "Ayşe K." only (02 §11.2), not at all while the
+// organiser is suspended (BE-251).
 func (s *service) ListCheckins(ctx context.Context, a authz.Actor, eventID uuid.UUID, limit int, after *After) (CheckinPage, error) {
 	e, _, err := s.checkinEvent(ctx, a, authz.EventsCheckinList, eventID)
 	if err != nil {
@@ -505,9 +542,15 @@ func (s *service) ListCheckins(ctx context.Context, a authz.Actor, eventID uuid.
 		last := rows[len(rows)-1]
 		out.Next = &After{At: last.ScannedAt, ID: last.ID}
 	}
-	names, err := s.registrantNames(ctx, e, rows)
+	o, err := s.org(ctx, e.OrgID)
 	if err != nil {
 		return CheckinPage{}, err
+	}
+	var names map[uuid.UUID]string // none: every name empty
+	if doorNames(o) {
+		if names, err = s.registrantNames(ctx, e, rows); err != nil {
+			return CheckinPage{}, err
+		}
 	}
 	for _, c := range rows {
 		out.Items = append(out.Items, CheckinView{Checkin: c, Attendee: names[c.RegistrationID]})

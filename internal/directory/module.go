@@ -36,7 +36,9 @@
 //     orgs.OrgAdmin.GrantRole(club_admin) (01 §6.3), the claim,
 //     clubs.claim_status = claimed and club_claim.decided (O), whose worker
 //     tells the claimant. The decision note is never shown to the claimant;
-//     the review queue and every claim read are audited.
+//     the review queue and every claim read are audited. The rep of a
+//     suspended university reads and decides none (BE-251: a claim names
+//     its student); the escalation after ClaimEscalateAfter is as usual.
 //   - Turkish search (02 §0.3, 05 §9.5): full text with the koro_tr
 //     configuration (turkish stemmer), plus koro_norm (tr-TR lower case +
 //     unaccent; İ/ı/I/i fold to i) substring and trigram matches; names

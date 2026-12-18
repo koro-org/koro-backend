@@ -158,3 +158,24 @@ func TestSuspendedCompany_StudentKeepsControl(t *testing.T) {
 		t.Fatalf("profile after the revocation = %v, want 404", err)
 	}
 }
+
+// TestSuspendedCompany_MayGiveUpAccess (BE-251, Q-110): revoking a grant only
+// takes access away, so a suspended company still may; the reactivation then
+// opens nothing of that student.
+func TestSuspendedCompany_MayGiveUpAccess(t *testing.T) {
+	t.Parallel()
+	e, st := withStatuses(t)
+	org, rec, _ := e.company("Acme")
+	s, _ := e.granted(t, org)
+	st.set(org, orgs.StatusSuspended)
+	if err := e.svc.RevokeCompanyAccessGrant(t.Context(), rec, org, s.UserID, ""); err != nil {
+		t.Fatalf("revoke by a suspended company: %v", err)
+	}
+	if p, err := e.svc.ListMyAccessGrants(t.Context(), s, nil, 0); err != nil || len(p.Items) != 0 {
+		t.Fatalf("my grants = %+v, %v; want none", p.Items, err)
+	}
+	st.set(org, orgs.StatusActive)
+	if _, err := e.svc.GetCompanyStudentProfile(t.Context(), rec, org, s.UserID); !errors.Is(err, problem.ErrNotFound) {
+		t.Fatalf("profile after the revocation = %v, want 404", err)
+	}
+}

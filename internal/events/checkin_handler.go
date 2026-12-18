@@ -16,6 +16,10 @@ import (
 	"koro/internal/platform/problem"
 )
 
+// suspendedDoor ends the descriptions of the door (BE-251).
+const suspendedDoor = " While the organiser is suspended the door stays open and shows no names (attendee absent, " +
+	"attendee_display and staff_display empty)."
+
 // registerCheckins adds the 9 ticket, check-in and attendance operations
 // of BE-031 (04 §2.6, §E.3, §E.5).
 func registerCheckins(api huma.API, h handler) {
@@ -62,7 +66,8 @@ func registerCheckins(api huma.API, h handler) {
 			"previous), not_confirmed, revoked, wrong_event (a ticket of another event) and not_found; wrong_event and " +
 			"not_found never carry the attendee. A retry with the same client_scan_id returns the first answer; a " +
 			"client_scan_id of another scan is 409. Check-in must be enabled, the event published and its attendance " +
-			"open (409 events.invalid_state). Idempotency-Key is required; at most 120 scans per minute (qr_scan).",
+			"open (409 events.invalid_state). Idempotency-Key is required; at most 120 scans per minute (qr_scan)." +
+			suspendedDoor,
 	}, op.Meta{Action: string(authz.EventsCheckinCreate), Surface: op.SurfaceResource, RateLimit: op.RateQRScan,
 		Idempotency: op.IdempotencyRequired}, h.createCheckin)
 
@@ -77,7 +82,7 @@ func registerCheckins(api huma.API, h handler) {
 	op.Register(api, "events", huma.Operation{
 		OperationID: "listCheckins", Method: http.MethodGet, Path: "/events/{event_id}/check-ins",
 		Summary:     "List an event's check-ins",
-		Description: "The latest scan first; the attendee as first name and last-name initial only.",
+		Description: "The latest scan first; the attendee as first name and last-name initial only." + suspendedDoor,
 	}, op.Meta{Action: string(authz.EventsCheckinList), Surface: op.SurfaceResource}, h.listCheckins)
 
 	op.Register(api, "events", huma.Operation{
@@ -125,14 +130,14 @@ type AttendeeDTO struct {
 type PreviousCheckinDTO struct {
 	_            struct{}  `nullable:"true"`
 	CheckedInAt  time.Time `json:"checked_in_at"`
-	StaffDisplay string    `json:"staff_display" doc:"Who scanned it (first name and last-name initial)"`
+	StaffDisplay string    `json:"staff_display" doc:"Who scanned it (first name and last-name initial); empty while the organiser is suspended"`
 }
 
 // CheckinResultDTO is the answer of createCheckin (04 §E.5).
 type CheckinResultDTO struct {
 	Result      string              `json:"result" enum:"ok,already_checked_in,not_confirmed,revoked,wrong_event,not_found"`
 	CheckinID   string              `json:"checkin_id,omitempty" format:"uuid"`
-	Attendee    *AttendeeDTO        `json:"attendee,omitempty" doc:"Absent for wrong_event and not_found"`
+	Attendee    *AttendeeDTO        `json:"attendee,omitempty" doc:"Absent for wrong_event and not_found, and while the organiser is suspended"`
 	CheckedInAt *time.Time          `json:"checked_in_at,omitempty"`
 	Previous    *PreviousCheckinDTO `json:"previous" doc:"The first check-in (already_checked_in); null otherwise"`
 }
@@ -161,7 +166,7 @@ type CheckinVoidDTO struct {
 // CheckinItemDTO is one row of listCheckins (04 §2.6).
 type CheckinItemDTO struct {
 	CheckinID       string    `json:"checkin_id" format:"uuid"`
-	AttendeeDisplay string    `json:"attendee_display"`
+	AttendeeDisplay string    `json:"attendee_display" doc:"First name and last-name initial; empty while the organiser is suspended"`
 	Method          string    `json:"method" enum:"qr,manual_code"`
 	ScannedAt       time.Time `json:"scanned_at"`
 	Voided          bool      `json:"voided"`

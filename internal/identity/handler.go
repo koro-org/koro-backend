@@ -25,6 +25,16 @@ const resetProofsClose = "Every open password reset of the account (e-mail link,
 
 // Register adds the identity operations (04 §2.1; BE-014, BE-016, BE-018) to
 // api. svc may be nil (`koro openapi`): handlers only touch it when called.
+//
+// Sign-up and its e-mail verification (registerAccount, confirmEmail,
+// resendEmailVerification) carry no per-IP class (BE-263, Q-115): a campus
+// network reaches the API from one address, so auth_register (5/h),
+// token_confirm (20/h) and auth_email (3/h) per IP stopped a club's stand
+// after a handful of students. They take write_default like every other
+// anonymous write, under global_ip. What protects a person stays in the
+// service, per address and fail closed: registrations (auth_register) and
+// verification e-mails (auth_email). Setting RateLimit back to the old
+// class brings the per-IP limit back.
 func Register(api huma.API, svc Service) {
 	h := handler{svc: svc}
 
@@ -35,8 +45,10 @@ func Register(api huma.API, svc Service) {
 			"enumeration); a verification e-mail follows. birth_date is required for students (age gate). The privacy " +
 			"notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of " +
 			"use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one " +
-			"per purpose. Past the request checks and the rate limit, every answer takes at least 0.5 s (BE-200).",
-	}, op.Meta{Action: string(authz.IdentityAccountRegister), Surface: op.SurfacePublic, RateLimit: op.RateAuthRegister,
+			"per purpose. No sign-up limit per network address, only the general ones of every anonymous request (BE-263); " +
+			"past the request checks, at most 5 registrations per hour per e-mail address, new or taken alike (429 with " +
+			"Retry-After). Past the request checks and the rate limit, every answer takes at least 0.5 s (BE-200).",
+	}, op.Meta{Action: string(authz.IdentityAccountRegister), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.register)
 
 	op.Register(api, "identity", huma.Operation{
@@ -67,16 +79,19 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "confirmEmail", Method: http.MethodPost, Path: "/auth/email-verifications/confirm", DefaultStatus: http.StatusNoContent,
-		Summary: "Verify an e-mail address", Description: "Single use; an unknown, used or expired token is 422 identity.invalid_token.",
-	}, op.Meta{Action: string(authz.IdentityEmailVerify), Surface: op.SurfacePublic, RateLimit: op.RateTokenConfirm,
+		Summary: "Verify an e-mail address",
+		Description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits " +
+			"of every anonymous request apply (BE-263): the token's 256 random bits are the guard against guessing.",
+	}, op.Meta{Action: string(authz.IdentityEmailVerify), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.confirmEmail)
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "resendEmailVerification", Method: http.MethodPost, Path: "/auth/email-verifications/resend", DefaultStatus: http.StatusAccepted,
 		Summary: "Send the verification e-mail again",
-		Description: "Always 202 (no account enumeration). Past the address check and the rate limits, every answer " +
-			"takes at least 0.5 s (BE-200).",
-	}, op.Meta{Action: string(authz.IdentityEmailResendVerification), Surface: op.SurfacePublic, RateLimit: op.RateAuthEmail,
+		Description: "Always 202 (no account enumeration). No limit of its own per network address, only the general ones of " +
+			"every anonymous request (BE-263); at most 3 per hour per e-mail address, known or not (429 with Retry-After). " +
+			"Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).",
+	}, op.Meta{Action: string(authz.IdentityEmailResendVerification), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.resend)
 
 	op.Register(api, "identity", huma.Operation{

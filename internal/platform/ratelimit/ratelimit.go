@@ -84,6 +84,11 @@ func Rules() map[op.RateLimit]Rule {
 	}{
 		{op.RateGlobalIP, 300, minute, KeyIP, false},
 		{op.RateAuthLogin, 10, minute, KeyIP, true},
+		// BE-263 (Q-115): no operation carries auth_register any more and
+		// the sign-up e-mail operations left token_confirm and auth_email:
+		// a campus network shares one IP. identity applies auth_register
+		// and auth_email per e-mail address; KeyIP is what an operation
+		// carrying the class again would count.
 		{op.RateAuthRegister, 5, hour, KeyIP, true},
 		{op.RateAuthPasswordReset, 5, hour, KeyIP, true},
 		{op.RateAuthEmail, 3, hour, KeyIP, true},

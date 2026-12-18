@@ -123,6 +123,7 @@ func lockFor(n int) time.Duration {
 // separately.
 var (
 	ruleAuthEmail     = ratelimit.Rules()[op.RateAuthEmail]         // 3/h per (ip, address) and per address
+	ruleAuthRegister  = ratelimit.Rules()[op.RateAuthRegister]      // 5/h per (ip, address) and per address (BE-263)
 	rulePasswordReset = ratelimit.Rules()[op.RateAuthPasswordReset] // 5/h per address
 	ruleReauth        = ratelimit.Rules()[op.RateReauth]            // 5 failures / 15 min per user
 )

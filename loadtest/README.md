@@ -107,16 +107,17 @@ Sonunda `ANALYZE` (planlayıcı hacmi görsün). İdempotent.
 
 ## Rate limit
 
-Bütün k6 trafiği tek makineden gelir; üretimdeki IP başına sınırlar (genel 300/dk, giriş 10/dk, kayıt 5/saat …,
+Bütün k6 trafiği tek makineden gelir; üretimdeki IP başına sınırlar (genel 300/dk, giriş 10/dk, anonim yazma 120/dk …,
 `internal/platform/ratelimit`) açıkken test birkaç saniyede 429'a döner. Bu yüzden:
 
 - **Varsayılan (`rate_limits=false`):** API `RATE_LIMIT_ENABLED=false` ile açılır (yalnız `APP_ENV=dev`'de izinli;
   `config/ratelimit.go`). Uygulamanın kapasitesi ölçülür; sınırlayıcının Redis çağrısı ölçüme girmez.
 - **`rate_limits=true`:** sınırlar açık. Compose ağı `TRUSTED_PROXIES`'te olduğundan API istemci IP'sini
   `X-Forwarded-For`'dan alır; k6 her sanal kullanıcıya RFC 2544 aralığından (`198.18.0.0/15`) ayrı bir IP verir
-  (kayıtta her denemeye ayrı IP: `auth_register` 5/saat/IP). Üretimdeki Traefik arkası durumun benzeridir. Aktör başına
-  sınırlar (okuma 600/dk, yazma 120/dk, QR 120/dk, arama 60/dk) gerçek değerleriyle çalışır; 429 bu kipte beklenen yanıt
-  sayılır ve `koro_rate_limited`'te görünür (`stress`'te görevli başına QR sınırı aşılır: beklenen).
+  (kayıt uçlarında IP başına özel sınır yok, BE-263; her kayıt ayrı adresle: adres başına 5/saat). Üretimdeki
+  Traefik arkası durumun benzeridir. Aktör başına sınırlar (okuma 600/dk, yazma 120/dk, QR 120/dk, arama 60/dk)
+  gerçek değerleriyle çalışır; 429 bu kipte beklenen yanıt sayılır ve `koro_rate_limited`'te görünür (`stress`'te
+  görevli başına QR sınırı aşılır: beklenen).
 
 İki kip de yalnız ortam değişkeniyle seçilir; sınır değerleri koddaki sabitlerdir (`ratelimit.Rules`).
 

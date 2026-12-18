@@ -30096,7 +30096,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/email-verifications/confirm:
     post:
-      description: Single use; an unknown, used or expired token is 422 identity.invalid_token.
+      description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits of every anonymous request apply (BE-263): the token's 256 random bits are the guard against guessing."
       operationId: confirmEmail
       requestBody:
         content:
@@ -30120,11 +30120,11 @@ paths:
         - identity
       x-koro-action: identity.email.verify
       x-koro-idempotency: optional
-      x-koro-rate-limit: token_confirm
+      x-koro-rate-limit: write_default
       x-koro-surface: public
   /api/v1/auth/email-verifications/resend:
     post:
-      description: Always 202 (no account enumeration). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).
+      description: Always 202 (no account enumeration). No limit of its own per network address, only the general ones of every anonymous request (BE-263); at most 3 per hour per e-mail address, known or not (429 with Retry-After). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).
       operationId: resendEmailVerification
       requestBody:
         content:
@@ -30152,7 +30152,7 @@ paths:
         - identity
       x-koro-action: identity.email.resend_verification
       x-koro-idempotency: optional
-      x-koro-rate-limit: auth_email
+      x-koro-rate-limit: write_default
       x-koro-surface: public
   /api/v1/auth/password-resets:
     post:
@@ -30305,7 +30305,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/register:
     post:
-      description: Always 202 for a valid request, whether the address is new or already registered (no account enumeration); a verification e-mail follows. birth_date is required for students (age gate). The privacy notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one per purpose. Past the request checks and the rate limit, every answer takes at least 0.5 s (BE-200).
+      description: Always 202 for a valid request, whether the address is new or already registered (no account enumeration); a verification e-mail follows. birth_date is required for students (age gate). The privacy notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one per purpose. No sign-up limit per network address, only the general ones of every anonymous request (BE-263); past the request checks, at most 5 registrations per hour per e-mail address, new or taken alike (429 with Retry-After). Past the request checks and the rate limit, every answer takes at least 0.5 s (BE-200).
       operationId: registerAccount
       parameters:
         - description: Client kind (consent channel); default web
@@ -30343,7 +30343,7 @@ paths:
         - identity
       x-koro-action: identity.account.register
       x-koro-idempotency: optional
-      x-koro-rate-limit: auth_register
+      x-koro-rate-limit: write_default
       x-koro-surface: public
   /api/v1/auth/sessions:
     post:

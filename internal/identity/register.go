@@ -121,6 +121,15 @@ func (s *service) Register(ctx context.Context, a authz.Actor, in Registration) 
 	if err := s.checkNewPassword(in.Password, passwordContext{Email: email, FirstName: first, LastName: last}, "body.password"); err != nil {
 		return err
 	}
+	// BE-263: counted per address, never per network (a campus shares one
+	// IP): every accepted request mails the address's owner (a fresh
+	// verification link or a sign-up attempt notice), so a burst against
+	// one address stops here, from however many IPs. Before the lookup and
+	// the hash: a new and a taken address answer alike, and a refusal costs
+	// no argon2id. Fails closed without the limiter (503).
+	if err := s.limitEmail(ctx, ruleAuthRegister, normalized); err != nil {
+		return err
+	}
 	if s.d.Hasher == nil {
 		return ErrUnavailable
 	}

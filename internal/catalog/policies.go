@@ -283,27 +283,34 @@ func policyDenied(policyID *uuid.UUID, change string) audit.Event {
 
 // decidesPolicy is the party rule of a commerce policy (BE-229, Q-77): the
 // commission of one seller org, or of one of its offerings, is not set or
-// ended by staff who belong to that org. The default policy and a service's
-// name no org.
+// ended by staff who belong to that org, or to one whose account the money it
+// is taken from lands in (BE-256; of a seller org: those of every payee it
+// has). The default policy and a service's name no org.
 func (s *service) decidesPolicy(ctx context.Context, a authz.Actor, p CommercePolicy, change string) error {
-	var org uuid.UUID
+	var orgs []uuid.UUID
+	var err error
 	switch p.Scope {
 	case ScopeSellerOrg:
-		org = *p.ScopeID
-	case ScopeOffering:
-		o, err := s.d.Store.GetOffering(ctx, *p.ScopeID, false)
-		if err != nil {
-			return err
+		if s.d.Payees == nil {
+			return ErrUnavailable
 		}
-		org = o.OrgID
+		orgs, err = s.d.Payees.SellerStakeholders(ctx, *p.ScopeID)
+	case ScopeOffering:
+		var o Offering
+		if o, err = s.d.Store.GetOffering(ctx, *p.ScopeID, false); err == nil {
+			orgs, err = s.offeringOrgs(ctx, o)
+		}
 	default:
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	var id *uuid.UUID
 	if p.ID != uuid.Nil() {
 		id = &p.ID
 	}
-	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogPolicyManage, authz.DecisionResource(p.ID, org), policyDenied(id, change))
+	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogPolicyManage, authz.DecisionResource(p.ID, orgs...), policyDenied(id, change))
 }
 
 // reauth verifies the proof of catalog.policy.manage (03 §6.2, 06 H-17).

@@ -44,7 +44,7 @@ func Register(api huma.API, svc Service) {
 		Description: "A URL valid for 5 minutes. Only an issued invoice (409 billing.invalid_state); an uploaded PDF " +
 			"waiting for verification only for its uploader side and finance. 409 files.not_clean until the virus scan " +
 			"clears the file. " +
-			audit.PartyNote("the issuing or the receiving organization of the invoice, or to one that is its legal party,"),
+			invoiceParty,
 	}, op.Meta{Action: string(authz.BillingInvoiceRead), Surface: op.SurfaceResource}, h.pdf)
 
 	op.Register(api, "billing", huma.Operation{
@@ -604,6 +604,6 @@ func (h handler) putIntegration(ctx context.Context, in *putIntegrationInput) (*
 	return &integrationOutput{Body: integrationDTO(it)}, nil
 }
 
-// invoiceParty is the party rule of an invoice (BE-229) in an operation's
-// description.
-var invoiceParty = audit.PartyNote("the issuing or the receiving organization of the invoice")
+// invoiceParty is the party rule of an invoice and its PDF (BE-229, BE-254,
+// BE-256) in an operation's description.
+var invoiceParty = audit.PartyNote("the issuing or the receiving organization of the invoice, or to one that is its legal party,")

@@ -103,23 +103,41 @@ type CancelResult struct {
 // now is the service clock in the database's precision.
 func (s *service) now() time.Time { return stamp(s.d.Clock.Now()) }
 
-// invoiceResource is the authz view of one invoice.
-func invoiceResource(inv Invoice) authz.Resource {
+// invoiceResource is the authz view of one invoice; stakes are the orgs a
+// staff decision on it names (stakes; none for a read).
+func invoiceResource(inv Invoice, stakes ...uuid.UUID) authz.Resource {
 	return authz.Resource{Type: authz.TypeInvoice, ID: inv.ID, OrgID: inv.IssuerOrgID, Attrs: map[string]string{
 		attrRecipientOrg: httpx.IDStr(inv.RecipientOrgID), attrIssuingMode: string(inv.IssuingMode),
-		authz.AttrUploadedBy: httpx.IDStr(inv.UploadedBy),
+		authz.AttrUploadedBy: httpx.IDStr(inv.UploadedBy), authz.AttrPartyOrgIDs: authz.PartyOrgIDs(stakes...),
 	}}
 }
 
-// invoiceOrgs returns the issuing and the receiving org of inv.
-func invoiceOrgs(inv Invoice) []uuid.UUID {
+// stakes returns the orgs with a stake in inv for the party rule of staff:
+// the issuing and the receiving org, and those that are one of its legal
+// sides (a club paid through its university: the university's invoice, and
+// its IBAN on it; BE-254, BE-256). A legal side without an org (a
+// foundation, a person, Koro itself) adds none. A member without a platform
+// role acts with the membership alone, so nothing is read for one.
+func (s *service) stakes(ctx context.Context, a authz.Actor, inv Invoice) ([]uuid.UUID, error) {
+	if !a.HasAnyPlatformRole() {
+		return nil, nil
+	}
 	var out []uuid.UUID
-	for _, org := range []*uuid.UUID{inv.IssuerOrgID, inv.RecipientOrgID} {
+	add := func(org *uuid.UUID) {
 		if org != nil {
 			out = append(out, *org)
 		}
 	}
-	return out
+	add(inv.IssuerOrgID)
+	add(inv.RecipientOrgID)
+	for _, id := range []uuid.UUID{inv.IssuerPartyID, inv.RecipientPartyID} {
+		lp, err := s.d.Parties.Get(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("billing: legal party of invoice %s: %w", inv.ID, err)
+		}
+		add(lp.OrgID)
+	}
+	return out, nil
 }
 
 // orgInvoices is the authz view of an org's invoices as a collection: the
@@ -142,15 +160,19 @@ func invoiceDenied(inv Invoice) audit.Event {
 }
 
 // loadToUpload is load for billing.invoice.upload, the first eye: a finance
-// admin who belongs to the issuing or the receiving org uploads only as the
-// seller's admin, if they are one (the party rule, BE-229; a refusal is
-// recorded as denied).
-func (s *service) loadToUpload(ctx context.Context, a authz.Actor, id uuid.UUID) (Invoice, error) {
+// admin who belongs to an org with a stake in the invoice (stakes, returned
+// for the question on the locked row) uploads only as the seller's admin, if
+// they are one (the party rule, BE-229; a refusal is recorded as denied).
+func (s *service) loadToUpload(ctx context.Context, a authz.Actor, id uuid.UUID) (Invoice, []uuid.UUID, error) {
 	inv, err := s.d.Store.GetInvoice(ctx, id, false)
 	if err != nil {
-		return Invoice{}, err
+		return Invoice{}, nil, err
 	}
-	return inv, audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceUpload, invoiceResource(inv), invoiceDenied(inv))
+	stakes, err := s.stakes(ctx, a, inv)
+	if err != nil {
+		return Invoice{}, nil, err
+	}
+	return inv, stakes, audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceUpload, invoiceResource(inv, stakes...), invoiceDenied(inv))
 }
 
 // load reads an invoice and authorises act on it (404 when it does not
@@ -257,27 +279,19 @@ func (s *service) GetInvoice(ctx context.Context, a authz.Actor, id uuid.UUID) (
 }
 
 // opensPDF asks the party rule of the PDF of inv (BE-254): staff who belong
-// to its issuing or receiving org, or to the org that is one of its legal
-// sides (a payee paid through its university: the IBAN on the PDF is the
-// university's), open it with a membership's right or not at all (403
-// forbidden, recorded as denied). Without a platform role the membership
-// was the right load asked for.
+// to an org with a stake in it (stakes) open it with a membership's right or
+// not at all (403 forbidden, recorded as denied). Without a platform role the
+// membership was the right load asked for.
 func (s *service) opensPDF(ctx context.Context, a authz.Actor, inv Invoice) error {
 	if !a.HasAnyPlatformRole() {
 		return nil
 	}
-	orgs := invoiceOrgs(inv)
-	for _, id := range []uuid.UUID{inv.IssuerPartyID, inv.RecipientPartyID} {
-		lp, err := s.d.Parties.Get(ctx, id)
-		if err != nil {
-			return fmt.Errorf("billing: legal party of invoice %s: %w", inv.ID, err)
-		}
-		if lp.OrgID != nil {
-			orgs = append(orgs, *lp.OrgID)
-		}
+	stakes, err := s.stakes(ctx, a, inv)
+	if err != nil {
+		return err
 	}
-	r := invoiceResource(inv)
-	r.Type, r.Attrs[authz.AttrPartyOrgIDs] = authz.TypeInvoiceDocument, authz.PartyOrgIDs(orgs...)
+	r := invoiceResource(inv, stakes...)
+	r.Type = authz.TypeInvoiceDocument
 	denied := invoiceDenied(inv)
 	denied.Metadata = map[string]any{"operation": "download_pdf"}
 	return audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceRead, r, denied)
@@ -317,7 +331,7 @@ func (s *service) InvoicePDF(ctx context.Context, a authz.Actor, id uuid.UUID) (
 // written (the issuer's number taken: 409 billing.invoice_no_taken) →
 // audit → finance is asked to verify (A).
 func (s *service) UploadInvoice(ctx context.Context, a authz.Actor, id uuid.UUID, in UploadInput) (InvoiceView, error) {
-	inv, err := s.loadToUpload(ctx, a, id)
+	inv, stakes, err := s.loadToUpload(ctx, a, id)
 	if err != nil {
 		return InvoiceView{}, err
 	}
@@ -362,7 +376,7 @@ func (s *service) UploadInvoice(ctx context.Context, a authz.Actor, id uuid.UUID
 		if !cur.Uploadable() || !cur.IssuingMode.Uploaded() {
 			return uuid.Nil(), ErrInvalidState
 		}
-		if err := authz.Can(ctx, a, authz.BillingInvoiceUpload, invoiceResource(cur)); err != nil {
+		if err := authz.Can(ctx, a, authz.BillingInvoiceUpload, invoiceResource(cur, stakes...)); err != nil {
 			return uuid.Nil(), err
 		}
 		if err := s.d.Files.Attach(ctx, a, f.ID, files.Owner{Module: "billing", EntityID: cur.ID, Purpose: files.PurposeInvoicePDF}); err != nil {
@@ -426,8 +440,8 @@ func (s *service) uploadable(ctx context.Context, a authz.Actor, inv Invoice, fi
 
 // AdminVerifyInvoice implements Service (03 §6.1 "Fatura doğrulama"): the
 // admin surface (403 before reading) → the invoice (404), an upload waiting
-// (409) → authz on it (403 forbidden for a member of the issuing or the
-// receiving org: the party rule, BE-229; 403 authz.four_eyes_violation for
+// (409) → authz on it (403 forbidden for a member of an org with a stake in
+// it: the party rule, BE-229, BE-256; 403 authz.four_eyes_violation for
 // its uploader; fin only) → the input (422) → for issued, the PDF must not be infected (409)
 // → in one transaction: the invoice locked, still waiting, the eyes again on
 // the locked row → verified by, at; issued (issued_at, invoice.issued: the
@@ -448,7 +462,11 @@ func (s *service) AdminVerifyInvoice(ctx context.Context, a authz.Actor, id uuid
 	if !inv.AwaitsVerification() {
 		return InvoiceView{}, ErrInvalidState
 	}
-	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceVerify, invoiceResource(inv), invoiceDenied(inv)); err != nil {
+	stakes, err := s.stakes(ctx, a, inv)
+	if err != nil {
+		return InvoiceView{}, err
+	}
+	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceVerify, invoiceResource(inv, stakes...), invoiceDenied(inv)); err != nil {
 		return InvoiceView{}, err
 	}
 	note := strings.TrimSpace(in.Note)
@@ -489,7 +507,7 @@ func (s *service) AdminVerifyInvoice(ctx context.Context, a authz.Actor, id uuid
 		if !cur.AwaitsVerification() {
 			return uuid.Nil(), ErrInvalidState
 		}
-		if err := authz.Can(ctx, a, authz.BillingInvoiceVerify, invoiceResource(cur)); err != nil {
+		if err := authz.Can(ctx, a, authz.BillingInvoiceVerify, invoiceResource(cur, stakes...)); err != nil {
 			return uuid.Nil(), err
 		}
 		reverify := cur.AwaitsReverification()
@@ -541,7 +559,7 @@ func (s *service) emitIssued(ctx context.Context, inv Invoice) error {
 
 // AdminCancelInvoice implements Service: authz on the admin surface (fin;
 // 403 before reading) → the reason (422) → the invoice (404) and the party
-// rule on both of its orgs (403, BE-229) → in one transaction: the invoice
+// rule on the orgs with a stake in it (403, BE-229) → in one transaction: the invoice
 // locked → an unissued plan is cancelled; an issued invoice is cancelled
 // and a credit note of it planned; a cancelled invoice, an issued credit
 // note or a document at the provider is 409 → audit.
@@ -560,7 +578,11 @@ func (s *service) AdminCancelInvoice(ctx context.Context, a authz.Actor, id uuid
 	if err != nil {
 		return CancelResult{}, err
 	}
-	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceCancel, authz.DecisionResource(id, invoiceOrgs(read)...),
+	stakes, err := s.stakes(ctx, a, read)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceCancel, authz.DecisionResource(id, stakes...),
 		invoiceDenied(read)); err != nil {
 		return CancelResult{}, err
 	}

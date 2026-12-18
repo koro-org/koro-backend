@@ -86,6 +86,21 @@ func (p payees) StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.
 	return p.s.payeeOrgs(ctx, payeeID)
 }
 
+// SellerStakeholders implements Payees.
+func (p payees) SellerStakeholders(ctx context.Context, sellerOrgID uuid.UUID) ([]uuid.UUID, error) {
+	ps, err := p.s.d.Store.OrgPayees(ctx, sellerOrgID)
+	if err != nil {
+		return nil, err
+	}
+	sales := []Sale{{SellerOrgID: sellerOrgID}}
+	for _, py := range ps {
+		if py.Status != PayeeClosed {
+			sales = append(sales, Sale{SellerOrgID: sellerOrgID, PayeeID: &py.ID})
+		}
+	}
+	return SaleOrgs(ctx, p, sales...)
+}
+
 // ---- org surface
 
 // orgPayee resolves a payee of an org-surface request: the org (404) →

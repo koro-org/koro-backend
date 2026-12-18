@@ -11,6 +11,7 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/orgs"
+	"koro/internal/parties"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/problem"
@@ -56,6 +57,26 @@ func lineResource(l Line) authz.Resource {
 	return authz.Resource{Type: authz.TypeOrderLine, ID: l.ID, OrgID: &org, Attrs: map[string]string{
 		authz.AttrStatus: string(l.FulfillmentStatus), authz.AttrOrderLineSellerOrgID: l.SellerOrgID.String(),
 	}}
+}
+
+// decides asks the party rule of act, a decision staff may take on r, the
+// authz view of lines or of their order (BE-229, Q-77): platform staff who
+// belong to the buying or a selling org, or to the org whose account a seller
+// is paid in (BE-256), hold no staff right there, and the refusal is recorded
+// as denied. The payees are read for staff alone: a membership acts by itself.
+func (s *service) decides(ctx context.Context, a authz.Actor, act authz.Action, r authz.Resource, lines []Line, denied audit.Event) error {
+	if a.HasAnyPlatformRole() {
+		sales := make([]parties.Sale, len(lines))
+		for i, l := range lines {
+			sales[i] = parties.Sale{SellerOrgID: l.SellerOrgID, PayeeID: l.PayeeID}
+		}
+		orgs, err := parties.SaleOrgs(ctx, s.d.Payees, sales...)
+		if err != nil {
+			return err
+		}
+		r.Attrs[authz.AttrPartyOrgIDs] = authz.PartyOrgIDs(orgs...)
+	}
+	return audit.CanDecide(ctx, s.d.Audit, a, act, r, denied)
 }
 
 // staff reports whether a acts as platform staff of orders (support,

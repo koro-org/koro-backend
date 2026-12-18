@@ -12,7 +12,8 @@ import (
 )
 
 // TestOrders_PartyDecidesNothing (BE-229, Q-77; T-445): staff who belong to
-// the buying or to the selling org of an order neither cancel it, mark its
+// the buying or to the selling org of an order, or to the one whose account
+// the seller is paid in (BE-256), neither cancel it, mark its
 // line delivered, replace the evidence nor resolve its dispute as staff: 403
 // forbidden, recorded as denied under the org they belong to. They still
 // read the order, and act with their membership where it allows them: the
@@ -24,10 +25,11 @@ func TestOrders_PartyDecidesNothing(t *testing.T) {
 	for _, side := range []struct {
 		org  string
 		role authz.MemberRole
-	}{{"company_a", authz.MemberRecruiter}, {"club_a", authz.MemberMember}} {
+	}{{"company_a", authz.MemberRecruiter}, {"club_a", authz.MemberMember}, {"uni_a", authz.MemberUniversityRep}} {
 		t.Run(side.org, func(t *testing.T) {
 			t.Parallel()
 			e, scope, party := newEnv(t), org(side.org), authztest.Join(pad, side.org, side.role)
+			e.payees.into = ptr(org("uni_a"))
 			open := e.placeOne(t).Order.ID
 			audittest.RefusesParty(t, e.audit, authz.OrdersOrderCancel, party,
 				audit.Event{OrgID: &scope, ResourceType: authz.TypeOrder, ResourceID: &open}, func(ctx context.Context, a authz.Actor) error {
@@ -84,6 +86,7 @@ func TestOrders_PartyDecidesNothing(t *testing.T) {
 	}
 
 	e := newEnv(t)
+	e.payees.into = ptr(org("uni_a"))
 	open, l := e.placeOne(t).Order.ID, e.paidLine(t)
 	buyer := authztest.Join(pad, "company_a", authz.MemberCompanyAdmin)
 	if _, err := e.svc.CancelOrder(ctxOf(t, buyer), buyer, open, "Vazgeçtik"); err != nil {
@@ -95,5 +98,35 @@ func TestOrders_PartyDecidesNothing(t *testing.T) {
 	seller := authztest.Join(pad, "club_a", authz.MemberClubAdmin)
 	if _, err := e.svc.MarkLineFulfilled(ctxOf(t, seller), seller, l.ID, orders.MarkInput{Note: "Stant kuruldu"}); err != nil {
 		t.Fatalf("the seller's club_admin marks: %v", err)
+	}
+}
+
+// TestOrders_PartyNeedsThePayee (BE-256): staff decide on an order only when
+// the payees say whose account its money lands in (an unreadable payee is an
+// error and changes nothing); the seller's and the buyer's own admins act with
+// their membership, which does not depend on it.
+func TestOrders_PartyNeedsThePayee(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	open, l := e.placeOne(t).Order.ID, e.paidLine(t)
+	e.payees.mu.Lock()
+	clear(e.payees.m)
+	e.payees.mu.Unlock()
+	pad := actor(t, "platform_admin")
+	if _, err := e.svc.CancelOrder(ctxOf(t, pad), pad, open, "Vazgeçildi"); err == nil {
+		t.Fatal("staff cancelled an order whose payee cannot be read")
+	}
+	if _, err := e.svc.MarkLineFulfilled(ctxOf(t, pad), pad, l.ID, orders.MarkInput{}); err == nil {
+		t.Fatal("staff marked a line whose payee cannot be read")
+	}
+	if o := e.order(t, open); o.Status != orders.StatusAwaitingPayment {
+		t.Fatalf("order after the refusal = %s", o.Status)
+	}
+	buyer, seller := actor(t, "company_admin"), actor(t, "club_admin")
+	if _, err := e.svc.CancelOrder(ctxOf(t, buyer), buyer, open, "Vazgeçtik"); err != nil {
+		t.Fatalf("the buyer's admin cancels: %v", err)
+	}
+	if _, err := e.svc.MarkLineFulfilled(ctxOf(t, seller), seller, l.ID, orders.MarkInput{Note: "Stant kuruldu"}); err != nil {
+		t.Fatalf("the seller's admin marks: %v", err)
 	}
 }

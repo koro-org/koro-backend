@@ -159,6 +159,39 @@ type fakePayees struct {
 	mu       sync.Mutex
 	m        map[uuid.UUID]parties.Payee
 	approved map[uuid.UUID]bool
+	into     map[uuid.UUID]uuid.UUID // payee → the org whose account it is paid in (BE-256)
+}
+
+// payInto makes org the legal side of payee: its money lands there.
+func (f *fakePayees) payInto(payee, org uuid.UUID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.into = map[uuid.UUID]uuid.UUID{payee: org}
+}
+
+func (f *fakePayees) StakeholderOrgs(_ context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.m[id]
+	if !ok {
+		return nil, parties.ErrNotFound
+	}
+	if org, ok := f.into[id]; ok {
+		return []uuid.UUID{p.OrgID, org}, nil
+	}
+	return []uuid.UUID{p.OrgID}, nil
+}
+
+func (f *fakePayees) SellerStakeholders(_ context.Context, orgID uuid.UUID) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []uuid.UUID{orgID}
+	for id, p := range f.m {
+		if org, ok := f.into[id]; ok && p.OrgID == orgID {
+			out = append(out, org)
+		}
+	}
+	return out, nil
 }
 
 // add registers a payee of the org: active or not, with or without an

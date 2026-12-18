@@ -6,6 +6,7 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
+	"koro/internal/parties"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
 )
@@ -20,9 +21,10 @@ const (
 )
 
 // AdminDecideOffering implements Service (catalog.offering.decide, 03 §6.1
-// "Teklif onayı"): a platform admin other than the creator who belongs to no
-// org selling it (403 forbidden before the state, recorded as denied; the
-// party rule, BE-229) approves or rejects an offering waiting for the
+// "Teklif onayı"): a platform admin other than the creator who belongs
+// neither to the org selling it nor to the one whose account its money lands
+// in (403 forbidden before the state, recorded as denied; the
+// party rule, BE-229, BE-256) approves or rejects an offering waiting for the
 // platform decision. An approval puts
 // it on sale (activate) unless the university still has to decide (T-21:
 // it waits, 04 §2.14); a rejection sends it back to draft with the reason.
@@ -51,11 +53,11 @@ func (s *service) AdminDecideOffering(ctx context.Context, a authz.Actor, id uui
 			return uuid.Nil(), err
 		}
 		// The row lock fixes the facts: authz again on the locked row.
-		f, err := s.facts(ctx, cur)
+		r, err := s.decisionResource(ctx, cur)
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		if err := authz.Can(ctx, a, authz.CatalogOfferingDecide, offeringResource(cur, f)); err != nil {
+		if err := authz.Can(ctx, a, authz.CatalogOfferingDecide, r); err != nil {
 			return uuid.Nil(), err
 		}
 		if cur.Status != OfferingPendingApproval || cur.ApprovedBy != nil {
@@ -83,19 +85,41 @@ func (s *service) AdminDecideOffering(ctx context.Context, a authz.Actor, id uui
 	return s.reload(ctx, a, id)
 }
 
+// decisionResource is offeringResource for the platform's decision: it names
+// the orgs the offering's money lands in too (the party rule, BE-256). The
+// university that approves the offering is a party only as one of those.
+func (s *service) decisionResource(ctx context.Context, o Offering) (authz.Resource, error) {
+	f, err := s.facts(ctx, o)
+	if err != nil {
+		return authz.Resource{}, err
+	}
+	orgs, err := s.offeringOrgs(ctx, o)
+	if err != nil {
+		return authz.Resource{}, err
+	}
+	r := offeringResource(o, f)
+	r.Attrs[authz.AttrPartyOrgIDs] = authz.PartyOrgIDs(orgs...)
+	return r, nil
+}
+
+// offeringOrgs returns the seller of o and the orgs its money lands in.
+func (s *service) offeringOrgs(ctx context.Context, o Offering) ([]uuid.UUID, error) {
+	return parties.SaleOrgs(ctx, s.d.Payees, parties.Sale{SellerOrgID: o.OrgID, PayeeID: o.DefaultPayeeID})
+}
+
 // canDecide authorises a's platform decision on an offering: the offering
-// (404), its university (authz Attrs), then the party rule and the eyes
-// (audit.CanDecide writes a party's refusal down).
+// (404), its university and payee (authz Attrs), then the party rule and the
+// eyes (audit.CanDecide writes a party's refusal down).
 func (s *service) canDecide(ctx context.Context, a authz.Actor, id uuid.UUID) error {
 	o, err := s.d.Store.GetOffering(ctx, id, false)
 	if err != nil {
 		return err
 	}
-	f, err := s.facts(ctx, o)
+	r, err := s.decisionResource(ctx, o)
 	if err != nil {
 		return err
 	}
-	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogOfferingDecide, offeringResource(o, f),
+	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogOfferingDecide, r,
 		audit.Event{OrgID: &o.OrgID, ResourceType: authz.TypeOffering, ResourceID: &o.ID})
 }
 

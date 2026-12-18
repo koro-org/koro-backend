@@ -21,6 +21,7 @@
 # audit org_member). No persona is both staff and a member: the cells do not change; the policy and service
 # tests pin the rule (TestDecisionParty_*, *_Party*).
 # BE-254: and on downloadRefundRequestEvidence; a debt's transfer names the org whose account paid it too.
+# BE-256: the org whose account the seller is paid in is a party of all of them, as the seller is.
 version: 1
 groups:
   # signed-in users without a platform role.
@@ -1007,6 +1008,7 @@ operations:
     method: GET
     path: /api/v1/refund-requests/{refund_request_id}/evidence
     action: payments.refund_request.read_evidence
+    config: { orders_seed: true }   # the parties of the request are read from its order (BE-256)
     path_params: { refund_request_id: rr_open }
     note: a 5-minute URL of the buyer's evidence — the parties only (KVKK); every download audited
     expect:
@@ -1072,6 +1074,7 @@ operations:
     method: POST
     path: /api/v1/admin/refund-requests/{refund_request_id}/review
     action: payments.refund_request.review
+    config: { orders_seed: true }   # the parties of the request are read from its order (BE-256)
     path_params: { refund_request_id: rr_open }
     expect:
       anonymous: 401
@@ -1129,6 +1132,7 @@ operations:
     method: POST
     path: /api/v1/admin/refund-requests/{refund_request_id}/reject
     action: payments.refund_request.reject
+    config: { orders_seed: true }   # the parties of the request are read from its order (BE-256)
     path_params: { refund_request_id: rr_open }
     body: bodies/payments/reject_refund_request.json
     expect:

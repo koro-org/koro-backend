@@ -209,7 +209,7 @@ type Deps struct {
 	Log         *slog.Logger
 	Config      Config
 
-	// Parties (Koro's party), Payees (who a debt's payee is), Files
+	// Parties (Koro's party), Payees (whose account a seller is paid in), Files
 	// (receipts), Reauth (R operations) and LedgerLines (the payout and share
 	// reads of a line refund): nil → the operations that need them fail closed
 	// (503).

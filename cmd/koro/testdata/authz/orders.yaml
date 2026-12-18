@@ -15,6 +15,7 @@
 # marking a line (and replacing its evidence) and resolving its dispute as staff (before the proof; denied
 # audit org_member). No persona is both staff and a member: the cells do not change; the policy and service
 # tests pin the rule (TestDecisionParty_*, *_Party*).
+# BE-256: the org whose account a seller is paid in is a party too.
 version: 1
 config:
   orders_seed: false

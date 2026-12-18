@@ -2,6 +2,8 @@ package parties
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"uuid"
 
 	"koro/internal/audit"
@@ -27,13 +29,55 @@ import (
 // StakeholderOrgs returns the orgs with a stake in payee p, whose legal side
 // is lp: the seller org whose money it receives and the org whose account
 // the money lands in, when the legal side is an org of its own. The ledger
-// asks the payouts' party rule with it, payments that of a debt's transfer.
+// asks the payouts' party rule with it, payments that of a payee's debt.
 func StakeholderOrgs(p Payee, lp LegalParty) []uuid.UUID {
 	out := []uuid.UUID{p.OrgID}
 	if lp.OrgID != nil && *lp.OrgID != p.OrgID {
 		out = append(out, *lp.OrgID)
 	}
 	return out
+}
+
+// Sale is what SaleOrgs reads of something sold, or offered for sale: its
+// seller and the payee its money goes to (nil: Koro's own, or none yet).
+type Sale struct {
+	SellerOrgID uuid.UUID
+	PayeeID     *uuid.UUID
+}
+
+// SaleOrgs returns the selling side of the money of sales for the party rule
+// of the staff's decisions (BE-256), each org once: every seller, and the orgs with a stake
+// in the money of its payee (StakeholderOrgs: the one whose account it lands
+// in). Payments asks it of an order's money, orders of its lines, catalog of
+// an offering. Without payees (p nil: not wired) a sale that has a payee is
+// ErrUnavailable: who decides on it cannot be told.
+func SaleOrgs(ctx context.Context, p interface {
+	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
+}, sales ...Sale) ([]uuid.UUID, error) {
+	var out, asked []uuid.UUID
+	add := func(orgs ...uuid.UUID) {
+		for _, id := range orgs {
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	for _, s := range sales {
+		add(s.SellerOrgID)
+		if s.PayeeID == nil || slices.Contains(asked, *s.PayeeID) {
+			continue
+		}
+		if p == nil {
+			return nil, ErrUnavailable
+		}
+		stakes, err := p.StakeholderOrgs(ctx, *s.PayeeID)
+		if err != nil {
+			return nil, fmt.Errorf("orgs with a stake in payee %s: %w", *s.PayeeID, err)
+		}
+		add(stakes...)
+		asked = append(asked, *s.PayeeID)
+	}
+	return out, nil
 }
 
 // payeeOrgs is StakeholderOrgs of the payee id.

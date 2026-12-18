@@ -144,6 +144,21 @@ type fakePayees struct {
 	mu       sync.Mutex
 	m        map[uuid.UUID]parties.Payee
 	accounts map[uuid.UUID]parties.BankAccount
+	into     *uuid.UUID // the org whose account every payee is paid in (nil: none of another org; BE-256)
+}
+
+// StakeholderOrgs answers the seller and the org of into.
+func (f *fakePayees) StakeholderOrgs(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	p, err := f.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.into == nil {
+		return []uuid.UUID{p.OrgID}, nil
+	}
+	return []uuid.UUID{p.OrgID, *f.into}, nil
 }
 
 func (f *fakePayees) add(orgName string, st parties.PayeeStatus) uuid.UUID {

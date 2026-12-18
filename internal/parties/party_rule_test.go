@@ -67,6 +67,18 @@ func TestBankAccount_PartyIsNoEye(t *testing.T) {
 	if _, err := e.payees().StakeholderOrgs(t.Context(), uuid.NewV7()); !errors.Is(err, parties.ErrNotFound) {
 		t.Fatalf("StakeholderOrgs of an unknown payee: %v", err)
 	}
+	// All the money of a seller org (BE-256); a closed payee takes none any more.
+	gone := parties.LegalParty{ID: uuid.NewV7(), Kind: parties.KindPayee, LegalType: parties.LegalUniversity, Title: "Eski Üniversite",
+		OrgID: ptr(org("uni_b")), VATStatus: parties.VATUnknown, Status: parties.StatusPendingVerification}
+	if _, err := e.store.InsertParty(t.Context(), gone); err != nil {
+		t.Fatal(err)
+	}
+	e.store.LinkPayee(uuid.NewV7(), org("club_a"), gone.ID, "closed")
+	for seller, want := range map[uuid.UUID][]uuid.UUID{org("club_a"): {org("club_a"), org("uni_a")}, org("club_b"): {org("club_b")}} {
+		if orgs, err := e.payees().SellerStakeholders(t.Context(), seller); err != nil || !slices.Equal(orgs, want) {
+			t.Fatalf("SellerStakeholders(%s) = %v, %v; want %v", seller, orgs, err, want)
+		}
+	}
 
 	for _, side := range []struct {
 		org  string
@@ -270,5 +282,44 @@ func TestLegalParty_PartyDecidesNothing(t *testing.T) {
 	}
 	if _, err := e.svc.AdminUploadDocument(ctxOf(t, party), party, foundation, parties.DocumentInput{Kind: parties.DocOther, FileID: upload(party)}); err != nil {
 		t.Fatalf("after the payee closed: %v", err)
+	}
+}
+
+// stakesOf answers StakeholderOrgs from a map and counts the reads.
+type stakesOf struct {
+	m     map[uuid.UUID][]uuid.UUID
+	reads int
+}
+
+func (f *stakesOf) StakeholderOrgs(_ context.Context, payee uuid.UUID) ([]uuid.UUID, error) {
+	f.reads++
+	orgs, ok := f.m[payee]
+	if !ok {
+		return nil, parties.ErrNotFound
+	}
+	return orgs, nil
+}
+
+// TestSaleOrgs (BE-256): the selling side of sales is every seller and the
+// orgs its payee's money lands in, each payee read once; a sale without a
+// payee (Koro's own) needs no read; an unknown payee, or payees that are not
+// wired, is an error and never an empty side.
+func TestSaleOrgs(t *testing.T) {
+	t.Parallel()
+	club, uni, koro, payee, unknown := org("club_a"), org("uni_a"), org("koro_platform"), uuid.NewV7(), uuid.NewV7()
+	f := &stakesOf{m: map[uuid.UUID][]uuid.UUID{payee: {club, uni}}}
+	paid, own := parties.Sale{SellerOrgID: club, PayeeID: &payee}, parties.Sale{SellerOrgID: koro}
+	got, err := parties.SaleOrgs(t.Context(), f, paid, own, paid)
+	if err != nil || f.reads != 1 || !slices.Equal(got, []uuid.UUID{club, uni, koro}) {
+		t.Fatalf("SaleOrgs = %v, %v after %d reads; want the club, the university and Koro", got, err, f.reads)
+	}
+	if got, err := parties.SaleOrgs(t.Context(), nil, own); err != nil || !slices.Equal(got, []uuid.UUID{koro}) {
+		t.Errorf("Koro's own sale = %v, %v", got, err)
+	}
+	if _, err := parties.SaleOrgs(t.Context(), nil, paid); !errors.Is(err, parties.ErrUnavailable) {
+		t.Errorf("without the payees = %v, want 503", err)
+	}
+	if _, err := parties.SaleOrgs(t.Context(), f, parties.Sale{SellerOrgID: club, PayeeID: &unknown}); !errors.Is(err, parties.ErrNotFound) {
+		t.Errorf("an unknown payee = %v", err)
 	}
 }

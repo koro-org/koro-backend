@@ -1,6 +1,7 @@
 package authz_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -271,9 +272,25 @@ func TestDecisionParty_Answers(t *testing.T) {
 	// A payout of the club whose money lands in the university's account.
 	payout := payoutOf("paid", "finance_admin_2")
 	payout.Attrs[authz.AttrPartyOrgIDs] = authz.PartyOrgIDs(seller, uni)
+	// Records of the club's money that land in the university's account (BE-256).
+	into := func(r authz.Resource) authz.Resource {
+		r.Attrs = maps.Clone(r.Attrs)
+		r.Attrs[authz.AttrPartyOrgIDs] = authz.PartyOrgIDs(seller, uni)
+		return r
+	}
+	uniFin, uniPad := in(fin, uni, authz.OrgUniversity, authz.MemberCareerStaff), in(pad, uni, authz.OrgUniversity, authz.MemberUniversityRep)
+	debt := authz.Resource{Type: authz.TypeReceivableCollection, ID: authztest.ID("collection"), OrgID: &seller, Attrs: map[string]string{
+		authz.AttrStatus: "requested", authz.AttrRequestedBy: first.String()}}
+	own := into(debt)
+	own.Attrs[authz.AttrRequestedBy] = fin.UserID.String()
+	invoice := authz.Resource{Type: authz.TypeInvoice, ID: authztest.ID("invoice"), OrgID: &seller, Attrs: map[string]string{
+		"recipient_org_id": buyer.String(), "issuing_mode": "seller_uploaded", authz.AttrUploadedBy: first.String()}}
 	offering := authz.Resource{Type: authz.TypeOffering, ID: authztest.ID("offering"), OrgID: &seller, Attrs: map[string]string{
 		authz.AttrStatus: "pending_approval", "university_id": uni.String(), "seller_kind": "club", authz.AttrOfferingPublished: "false",
 		authz.AttrOfferingUniversityOrg: uni.String(), authz.AttrOfferingUniversityReview: "false", authz.AttrCreatedBy: first.String()}}
+	if err := authz.Can(ctx, fin, authz.PaymentsReceivableApprove, debt); !errors.Is(err, authz.ErrForbidden) {
+		t.Errorf("a collection that names no selling side = %v, want it refused (fail closed)", err)
+	}
 	cases := []struct {
 		name  string
 		a     authz.Actor
@@ -316,6 +333,19 @@ func TestDecisionParty_Answers(t *testing.T) {
 		{"evidence: the seller's admin, as the seller", in(fin, seller, authz.OrgClub, authz.MemberClubAdmin),
 			authz.PaymentsRefundRequestReadEvidence, request, nil, false},
 		{"refund request: a party still reads it", sellerFin, authz.PaymentsRefundRequestRead, request, nil, false},
+		{"debt: the staff of the org whose account pays it", uniFin, authz.PaymentsReceivableApprove, into(debt), authz.ErrForbidden, true},
+		{"debt: its requester, a party too", uniFin, authz.PaymentsReceivableApprove, own, authz.ErrForbidden, true},
+		{"debt: its requester", fin, authz.PaymentsReceivableApprove, own, authz.ErrFourEyes, false},
+		{"debt: outsider", fin, authz.PaymentsReceivableApprove, into(debt), nil, false},
+		{"invoice: the staff of its legal party, first eye", uniFin, authz.BillingInvoiceUpload, into(invoice), authz.ErrForbidden, true},
+		{"invoice: the staff of its legal party, second eye", uniFin, authz.BillingInvoiceVerify, into(invoice), authz.ErrForbidden, true},
+		{"invoice: the seller's admin, as the seller", in(fin, seller, authz.OrgClub, authz.MemberClubAdmin),
+			authz.BillingInvoiceUpload, into(invoice), nil, false},
+		{"invoice: a legal party without an org", uniFin, authz.BillingInvoiceVerify, invoice, nil, false},
+		{"dispute: the rep of the org the money lands in", uniPad, authz.OrdersLineResolveDispute, into(line), authz.ErrForbidden, true},
+		{"cancel: the rep of the org the money lands in", uniPad, authz.OrdersOrderCancel, into(order), authz.ErrForbidden, true},
+		{"refund request: the staff of the org the money lands in", uniFin, authz.PaymentsRefundRequestAccept, into(request), authz.ErrForbidden, true},
+		{"offering: the university its money lands in", uniPad, authz.CatalogOfferingDecide, into(offering), authz.ErrForbidden, true},
 		{"iban: the gate names nobody", sellerFin, authz.LedgerIbanReveal, adminSurface, nil, false},
 	}
 	for _, tc := range cases {

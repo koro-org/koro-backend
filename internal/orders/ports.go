@@ -80,6 +80,10 @@ type Payees interface {
 	DefaultFor(ctx context.Context, sellerOrgID uuid.UUID) (parties.Payee, bool, error)
 	// IsActive reports whether the payee may be paid now.
 	IsActive(ctx context.Context, payeeID uuid.UUID) (bool, error)
+	// StakeholderOrgs returns the orgs with a stake in a payee's money: the
+	// seller and the org whose account it lands in (the party rule of the
+	// staff's decisions, parties.SaleOrgs; BE-256).
+	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // Entitlements is what orders needs from entitlements (L2): the pending

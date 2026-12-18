@@ -219,8 +219,12 @@ type Payees interface {
 	IsActive(ctx context.Context, payeeID uuid.UUID) (bool, error)
 	// StakeholderOrgs returns the orgs with a stake in the payee's money
 	// (StakeholderOrgs) for the party rule of the staff (BE-229, BE-254);
-	// ErrNotFound for an unknown payee.
+	// ErrNotFound for an unknown payee. SaleOrgs asks it of what is sold.
 	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
+	// SellerStakeholders returns the orgs with a stake in all the money of a
+	// seller org: itself and the StakeholderOrgs of each payee it still has
+	// (the party rule of its commission, BE-256).
+	SellerStakeholders(ctx context.Context, sellerOrgID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // Deps are the dependencies of the parties module. Store, Tx, Audit,

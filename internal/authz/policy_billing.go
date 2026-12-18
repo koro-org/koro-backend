@@ -36,10 +36,11 @@ const TypeInvoiceDocument = "invoice_document"
 // whose issuer and recipient org are both the org of the path.
 //
 // The party rule (BE-229, Q-77; impartial): a finance admin who belongs to
-// the issuing or the receiving org neither uploads as finance (the first
+// the issuing or the receiving org, or to the org that is one of its legal
+// parties (party_org_ids; BE-256), neither uploads as finance (the first
 // eye; a club_admin of the issuer still uploads as the seller), verifies
 // nor cancels the invoice. The service asks cancel a second time on the
-// admin surface naming both orgs (DecisionResource). Its PDF, which may show
+// admin surface naming those orgs (DecisionResource). Its PDF, which may show
 // the IBAN money goes to, opens to a party as a member only (BE-254).
 //
 // Visibility (03 §3.6): an invoice is visible to the active members of its

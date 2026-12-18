@@ -1057,6 +1057,7 @@ func (h handler) closePolicy(ctx context.Context, in *closeCommercePolicyInput) 
 
 // The party rule (BE-229) in the operation descriptions.
 var (
-	offeringParty = audit.PartyNote("the selling organization")
-	policyParty   = audit.PartyNote("the organization the policy is for (scope seller_org, or the seller of its offering)")
+	offeringParty = audit.PartyNote("the selling organization, or to the one whose account it is paid in,")
+	policyParty   = audit.PartyNote("the organization the policy is for (scope seller_org, or the seller of its offering), or to one " +
+		"whose account it is paid in,")
 )

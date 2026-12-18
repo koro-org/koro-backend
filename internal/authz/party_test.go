@@ -144,7 +144,7 @@ func partyResources(org uuid.UUID, kind authz.OrgKind) []authz.Resource {
 		authz.AttrAccessReason: "Destek talebinin incelenmesi", authz.AttrSubmittedBy: eye, authz.AttrVerifiedBy: eye,
 		authz.AttrCreatedBy: eye, authz.AttrRequestedBy: eye, authz.AttrUploadedBy: eye, authz.AttrFirstApprover: eye,
 		authz.AttrOfferingPublished: "false", authz.AttrClaimApprover: authz.ClaimApproverPlatformAdmin,
-		authz.AttrAccountingReview: "true",
+		authz.AttrAccountingReview: "true", authz.AttrPartyOrgIDs: org.String(),
 	}
 	profiles := []map[string]string{
 		{},

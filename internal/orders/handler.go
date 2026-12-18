@@ -989,4 +989,4 @@ func (h handler) resolve(ctx context.Context, in *resolveInput) (*lineOutput, er
 
 // orderParty is the party rule of an order (BE-229) in an operation's
 // description.
-var orderParty = audit.PartyNote("the buying or a selling organization of the order")
+var orderParty = audit.PartyNote("the buying or a selling organization of the order, or to one whose account a seller is paid in,")

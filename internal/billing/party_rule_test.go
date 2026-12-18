@@ -3,6 +3,7 @@ package billing_test
 import (
 	"context"
 	"testing"
+	"uuid"
 
 	"koro/internal/audit"
 	"koro/internal/audit/audittest"
@@ -11,8 +12,21 @@ import (
 	"koro/internal/billing"
 )
 
+// paidThrough makes org the legal side of club_a's payee: the club's invoices
+// are issued by it and Koro's commission invoices to the club are sent to it.
+func (e *env) paidThrough(org string) *env {
+	id := authztest.ID(org)
+	e.parties.mu.Lock()
+	defer e.parties.mu.Unlock()
+	lp := e.parties.parties[e.payeeParty]
+	lp.OrgID = &id
+	e.parties.parties[e.payeeParty] = lp
+	return e
+}
+
 // TestInvoice_PartyIsNoEye (BE-229, Q-77; T-445): a finance admin who belongs
-// to the issuing or to the receiving org of an invoice neither uploads its
+// to the issuing or to the receiving org of an invoice, or to the one that is
+// the issuer's legal party (BE-256), neither uploads its
 // document as finance (the first eye), verifies it (the second) nor cancels
 // it: 403 forbidden, recorded as denied under the org they belong to. The
 // issuer's club_admin who is finance too still uploads, as the seller, and
@@ -23,10 +37,10 @@ func TestInvoice_PartyIsNoEye(t *testing.T) {
 	for _, side := range []struct {
 		org  string
 		role authz.MemberRole
-	}{{"club_a", authz.MemberMember}, {"company_a", authz.MemberRecruiter}} {
+	}{{"club_a", authz.MemberMember}, {"company_a", authz.MemberRecruiter}, {"uni_a", authz.MemberCareerStaff}} {
 		t.Run(side.org, func(t *testing.T) {
 			t.Parallel()
-			e, scope := newEnv(t), authztest.ID(side.org)
+			e, scope := newEnv(t).paidThrough("uni_a"), authztest.ID(side.org)
 			inv, party := e.planned(t), authztest.Join(fin, side.org, side.role)
 			want := audit.Event{OrgID: &scope, ResourceType: authz.TypeInvoice, ResourceID: &inv.ID}
 			upload := func(ctx context.Context, a authz.Actor) error {
@@ -56,7 +70,7 @@ func TestInvoice_PartyIsNoEye(t *testing.T) {
 		})
 	}
 
-	e, club := newEnv(t), authztest.ID("club_a")
+	e, club := newEnv(t).paidThrough("uni_a"), authztest.ID("club_a")
 	inv, seller := e.planned(t), authztest.Join(fin, "club_a", authz.MemberClubAdmin)
 	if _, err := e.svc.UploadInvoice(ctxOf(t, seller), seller, inv.ID, billing.UploadInput{InvoiceNo: "VKF2026000000779", IssueDate: "2026-10-13",
 		DocumentType: billing.DocEArsiv, PDFFileID: e.files.put("finance_admin", &club)}); err != nil {
@@ -76,12 +90,7 @@ func TestInvoice_PartyIsNoEye(t *testing.T) {
 // the staff of neither org as before.
 func TestInvoicePDF_PartyOpensNothing(t *testing.T) {
 	t.Parallel()
-	e, uni := newEnv(t), authztest.ID("uni_a")
-	e.parties.mu.Lock()
-	lp := e.parties.parties[e.payeeParty]
-	lp.OrgID = &uni // club_a is paid through its university
-	e.parties.parties[e.payeeParty] = lp
-	e.parties.mu.Unlock()
+	e := newEnv(t).paidThrough("uni_a")
 	inv := e.planned(t)
 	fin, pad := actor(t, "finance_admin"), actor(t, "platform_admin")
 	pdf := func(ctx context.Context, a authz.Actor) error {
@@ -126,4 +135,41 @@ func TestInvoicePDF_PartyOpensNothing(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+// TestInvoice_LegalSideWithoutOrg (BE-256): a legal side that is no org's (a
+// foundation, a person, Koro itself) makes nobody a party: a finance admin who
+// works at the university uploads, verifies and cancels the club's invoice as
+// before. Koro's commission invoice to the club names the recipient's legal
+// side too once that is the university.
+func TestInvoice_LegalSideWithoutOrg(t *testing.T) {
+	t.Parallel()
+	e, uni := newEnv(t), authztest.ID("uni_a")
+	first := authztest.Join(actor(t, "finance_admin"), "uni_a", authz.MemberCareerStaff)
+	second := authztest.Join(actor(t, "finance_admin_2"), "uni_a", authz.MemberCareerStaff)
+	inv := e.planned(t)
+	if _, err := e.svc.UploadInvoice(ctxOf(t, first), first, inv.ID, billing.UploadInput{InvoiceNo: "VKF2026000000781", IssueDate: "2026-10-13",
+		DocumentType: billing.DocEArsiv, PDFFileID: e.files.put("finance_admin", nil)}); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	if _, err := e.svc.AdminVerifyInvoice(ctxOf(t, second), second, inv.ID, billing.VerifyInput{Result: billing.StatusIssued}); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	res, err := e.svc.AdminCancelInvoice(ctxOf(t, second), second, inv.ID, "Hatalı kesildi")
+	if err != nil || res.CreditNote == nil {
+		t.Fatalf("cancel = %+v, %v", res, err)
+	}
+
+	commission := inv
+	commission.ID, commission.Kind, commission.IssuingMode, commission.IdempotencyKey = uuid.NewV7(), billing.KindCommission, billing.ModeManualUpload, "test:commission"
+	commission.IssuerPartyID, commission.IssuerOrgID, commission.RecipientPartyID, commission.RecipientOrgID = e.koro, nil, e.payeeParty, inv.IssuerOrgID
+	if _, _, err := e.store.InsertInvoice(t.Context(), commission, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.paidThrough("uni_a")
+	audittest.RefusesParty(t, e.audit, authz.BillingInvoiceCancel, first, audit.Event{OrgID: &uni, ResourceType: authz.TypeInvoice,
+		ResourceID: &commission.ID}, func(ctx context.Context, a authz.Actor) error {
+		_, err := e.svc.AdminCancelInvoice(ctx, a, commission.ID, "Hatalı kesildi")
+		return err
+	})
 }

@@ -78,12 +78,14 @@ const (
 // without the grant is 403.
 //
 // The party rule (BE-229, Q-77; impartial): a platform admin who belongs to
-// the seller org does not decide its offering (catalog.offering.decide), and
-// staff who belong to the org a commerce policy is for (the scope's seller
-// org, or the seller of its offering) neither create nor close it; the
-// service asks the policy a second time on the admin surface naming that
-// org (DecisionResource). The university that also approves an offering is
-// an approver, not a party. The platform org's own offerings are nobody's.
+// the seller org, or to the org whose account its money lands in
+// (party_org_ids; BE-256), does not decide its offering
+// (catalog.offering.decide), and staff who belong to the org a commerce policy
+// is for (the scope's seller org, or the seller of its offering) or to one
+// whose account it is paid in neither create nor close it; the
+// service asks the policy a second time on the admin surface naming those
+// orgs (DecisionResource). The university that also approves an offering is
+// an approver, not a party, unless the money lands in its account. The platform org's own offerings are nobody's.
 //
 // k-cs: the uni cells of create, update, submit, cancel, review_queue and
 // university_decide are university_rep only, never career_staff. k-po

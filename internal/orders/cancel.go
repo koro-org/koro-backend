@@ -65,7 +65,7 @@ func cleanText(loc, s string, maxRunes int, required bool) (string, error) {
 
 // CancelOrder implements Service (04 §2.15): an order awaiting payment is
 // cancelled by its buyer's admin, a platform or a finance admin (who belongs
-// to neither the buyer nor a seller of it: the party rule, BE-229); its units
+// to neither side of it: the party rule, decides); its units
 // go back and its pending rights are revoked in the same transaction.
 // Money already paid (a partial payment) waits for a refund (RefundsDue).
 func (s *service) CancelOrder(ctx context.Context, a authz.Actor, id uuid.UUID, reason string) (OrderView, error) {
@@ -73,7 +73,7 @@ func (s *service) CancelOrder(ctx context.Context, a authz.Actor, id uuid.UUID, 
 	if err != nil {
 		return OrderView{}, err
 	}
-	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.OrdersOrderCancel, orderResource(o, lines),
+	if err := s.decides(ctx, a, authz.OrdersOrderCancel, orderResource(o, lines), lines,
 		audit.Event{OrgID: &o.OrgID, ResourceType: auditOrder, ResourceID: &o.ID}); err != nil {
 		return OrderView{}, err
 	}

@@ -29,7 +29,7 @@ func registerEvidence(api huma.API, h handler) {
 		Path: "/admin/incoming-transfers/{transfer_id}/replace-receipt", Summary: "Upload a transfer's bank receipt again",
 		Description: "The people who record a transfer (adminCreateIncomingTransfer). receipt_file_id is a new transfer_receipt " +
 			"upload; a transfer without a receipt is 409 payments.invalid_state. Its receivable collections take the new " +
-			"receipt with it." + replaceNote + " " + moneyParty,
+			"receipt with it." + replaceNote + " " + transferParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.replaceTransferReceipt)
 

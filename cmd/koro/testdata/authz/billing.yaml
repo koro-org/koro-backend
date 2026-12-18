@@ -10,6 +10,7 @@
 # staff and a member: the cells do not change; the policy and service tests pin the rule (TestDecisionParty_*,
 # *_Party*).
 # BE-254: the same staff (the orgs of the legal parties included) get 403 on downloadInvoicePdf unless the membership reads it.
+# BE-256: and on uploading, verifying and cancelling the invoice.
 version: 1
 groups:
   # signed-in users without a platform role.

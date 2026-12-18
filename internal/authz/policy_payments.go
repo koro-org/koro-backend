@@ -70,7 +70,8 @@ package authz
 //	                                      does not decide it: requested_by, four eyes)
 //
 // The party rule (BE-229, Q-77; impartial): staff who belong to the buying
-// or the selling org of the money decide nothing about it: no refund
+// or the selling org of the money, or to the org whose account the seller is
+// paid in (party_org_ids; BE-256), decide nothing about it: no refund
 // request, no refund (as its requester, its second eye or the one who
 // closes or completes it), no match of a transfer to the order and no
 // direct payment of it, no claim on a payee's debt, and no IBAN of it
@@ -85,8 +86,9 @@ package authz
 //
 // Resource refund: OrgID = the buyer (a refund without it is refused: fail
 // closed), Attrs status, requested_by and party_org_ids (the sellers of
-// what is refunded). Resource receivable_collection: OrgID = the seller
-// whose payee owes the money.
+// what is refunded and the orgs their money lands in). Resource
+// receivable_collection: OrgID = the seller whose payee owes the money, Attrs
+// party_org_ids, mandatory (the org whose account that payee is paid in).
 //
 // Resource refund_request: OrgID = the buyer, Attrs status, seller_org_id
 // (the line's seller) and requested_by. Visibility (03 §3.6, as an order):
@@ -101,7 +103,7 @@ package authz
 func paymentsPolicy() Policy {
 	return Policy{
 		Types: map[string][]string{
-			TypeReceivableCollection: {AttrStatus, AttrRequestedBy},
+			TypeReceivableCollection: {AttrStatus, AttrRequestedBy, AttrPartyOrgIDs},
 			TypeRefundRequest:        {AttrStatus, AttrOrderLineSellerOrgID, AttrRequestedBy},
 		},
 		Visible: func(a Actor, act Action, r Resource) bool {

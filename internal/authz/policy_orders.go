@@ -54,7 +54,8 @@ const (
 // order is never probed). A visible order without the grant is 403.
 //
 // The party rule (BE-229, Q-77; impartial): staff who belong to the buying
-// or the selling org neither cancel the order, mark its line delivered nor
+// or the selling org, or to the org whose account a seller is paid in
+// (party_org_ids; BE-256), neither cancel the order, mark its line delivered nor
 // resolve its dispute as staff (403 forbidden); their membership's own cell
 // stays (the buyer's admin cancels, the seller's admin marks). Reading an
 // order stays open to staff: it is a transaction between two orgs (BE-214).

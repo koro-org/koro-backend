@@ -19,7 +19,8 @@ import (
 // belongs to the selling club (any role) neither approves nor rejects its
 // offering: 403 forbidden, recorded as denied, the offering still waiting.
 // One who belongs to the club's university (an approver, not a party) or to
-// no org of it decides.
+// no org of it decides, unless the club is paid in the university's account
+// (BE-256).
 func TestDecideOffering_PartyRefused(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -43,23 +44,35 @@ func TestDecideOffering_PartyRefused(t *testing.T) {
 	if o, err := e.store.GetOffering(t.Context(), id, false); err != nil || o.Status != catalog.OfferingPendingApproval {
 		t.Fatalf("after the refusals = %+v, %v", o, err)
 	}
-	uni := authztest.Join(pad, "uni_a", authz.MemberCareerStaff)
+	uni, uniID := authztest.Join(pad, "uni_a", authz.MemberCareerStaff), org("uni_a")
+	e.payees.payInto(e.payeeA, uniID)
+	for _, d := range []catalog.Decision{{Approve: true}, {Reason: "Fiyat eksik"}} {
+		audittest.RefusesParty(t, e.audit, authz.CatalogOfferingDecide, uni,
+			audit.Event{OrgID: &uniID, ResourceType: authz.TypeOffering, ResourceID: &id}, func(ctx context.Context, a authz.Actor) error {
+				_, err := e.svc.AdminDecideOffering(ctx, a, id, d)
+				return err
+			})
+	}
+	e.payees.payInto(e.payeeA, org("club_a"))
 	if got, err := e.svc.AdminDecideOffering(ctxOf(t, uni), uni, id, catalog.Decision{Approve: true}); err != nil || got.Offering.Status != catalog.OfferingActive {
 		t.Fatalf("a member of the approving university decides = %+v, %v", got.Offering, err)
 	}
 }
 
 // TestCommercePolicy_PartyRefused (BE-229): the commission of one club, or of
-// its offering, is neither set nor ended by staff who belong to the club
+// its offering, is neither set nor ended by staff who belong to the club or to
+// the university whose account it is paid in (BE-256)
 // (403 before the proof, recorded as denied); the default policy, a
 // service's and another club's are nobody's of them. A scope that does not
 // exist is 422 and an unknown policy 404 before the proof.
 func TestCommercePolicy_PartyRefused(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	party := authztest.Join(actor(t, "finance_admin"), "club_a", authz.MemberMember)
+	fin := actor(t, "finance_admin")
+	party, paidIn := authztest.Join(fin, "club_a", authz.MemberMember), authztest.Join(fin, "uni_a", authz.MemberCareerStaff)
+	e.payees.payInto(e.payeeA, org("uni_a"))
 	club, other := org("club_a"), org("club_b")
-	offering := e.offering(t, "club_admin", "club_a", nil).Offering.ID
+	offering := e.offering(t, "club_admin", "club_a", func(in *catalog.OfferingInput) { in.DefaultPayeeID = &e.payeeA }).Offering.ID
 	in := func(scope catalog.PolicyScope, id *uuid.UUID) catalog.PolicyInput {
 		p := catalog.DefaultPolicy(0)
 		p.Scope, p.ScopeID = scope, id
@@ -72,15 +85,17 @@ func TestCommercePolicy_PartyRefused(t *testing.T) {
 		scope catalog.PolicyScope
 		id    *uuid.UUID
 	}{{catalog.ScopeSellerOrg, &club}, {catalog.ScopeOffering, &offering}} {
-		audittest.RefusesParty(t, e.audit, authz.CatalogPolicyManage, party, change(nil, "created"), func(ctx context.Context, a authz.Actor) error {
-			_, err := e.svc.AdminCreatePolicy(ctx, a, in(s.scope, s.id), identity.ReauthProof{})
-			return err
-		})
 		p := e.policy(t, s.scope, s.id, 1000, t0.Add(-time.Hour), nil)
-		audittest.RefusesParty(t, e.audit, authz.CatalogPolicyManage, party, change(&p.ID, "closed"), func(ctx context.Context, a authz.Actor) error {
-			_, err := e.svc.AdminClosePolicy(ctx, a, p.ID, nil, identity.ReauthProof{})
-			return err
-		})
+		for _, who := range []authz.Actor{party, paidIn} {
+			audittest.RefusesParty(t, e.audit, authz.CatalogPolicyManage, who, change(nil, "created"), func(ctx context.Context, a authz.Actor) error {
+				_, err := e.svc.AdminCreatePolicy(ctx, a, in(s.scope, s.id), identity.ReauthProof{})
+				return err
+			})
+			audittest.RefusesParty(t, e.audit, authz.CatalogPolicyManage, who, change(&p.ID, "closed"), func(ctx context.Context, a authz.Actor) error {
+				_, err := e.svc.AdminClosePolicy(ctx, a, p.ID, nil, identity.ReauthProof{})
+				return err
+			})
+		}
 	}
 	if len(e.reauth.calls) != 0 {
 		t.Fatal("a party was asked for a proof")

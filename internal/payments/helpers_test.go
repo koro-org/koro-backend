@@ -90,7 +90,7 @@ func (f fakeParties) Platform(context.Context) (parties.LegalParty, error) {
 }
 
 // fakePayees answers the orgs with a stake in a payee's money: club_a, and
-// the org of paidInto when the club is paid through it (BE-254).
+// the org of paidInto when the club is paid through it (BE-254, BE-256).
 type fakePayees struct{ paidInto *uuid.UUID }
 
 func (f *fakePayees) StakeholderOrgs(_ context.Context, payeeID uuid.UUID) ([]uuid.UUID, error) {
@@ -357,7 +357,9 @@ func (noParties) Get(context.Context, uuid.UUID) (parties.LegalParty, error) {
 	return parties.LegalParty{}, parties.ErrNotFound
 }
 
-type noPayees struct{}
+// noPayees answers who has a stake in a payee's money (fakePayees; a staff
+// cancellation asks it, BE-256) and nothing else.
+type noPayees struct{ *fakePayees }
 
 func (noPayees) DefaultFor(context.Context, uuid.UUID) (parties.Payee, bool, error) {
 	return parties.Payee{}, false, nil
@@ -473,7 +475,7 @@ func newEnvOn(t *testing.T, clk *clock.Fake, b backend, platform uuid.UUID, opts
 	}
 	e.ents = ents.Service
 	if e.ordersM, err = orders.New(orders.Deps{Store: e.ordStore, Tx: b.tx, Audit: e.audit, Idempotency: e.keeper, Orgs: noOrgs{},
-		Offerings: noOfferings{}, Parties: noParties{}, Payees: noPayees{}, Entitlements: e.ents, Outbox: e.outbox, Clock: clk,
+		Offerings: noOfferings{}, Parties: noParties{}, Payees: noPayees{e.payees}, Entitlements: e.ents, Outbox: e.outbox, Clock: clk,
 		Log: discardLog()}); err != nil {
 		t.Fatal(err)
 	}

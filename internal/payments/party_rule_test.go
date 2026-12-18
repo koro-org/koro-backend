@@ -16,14 +16,23 @@ import (
 )
 
 // moneySides are a finance admin as a member of the buying and of the
-// selling org of the tests' orders (company_a buys from club_a).
+// selling org of the tests' orders (company_a buys from club_a), and of the
+// university whose account club_a is paid in (paidThrough; BE-256).
 func moneySides(t *testing.T) map[string]authz.Actor {
 	t.Helper()
 	fin := actor(t, "finance_admin")
 	return map[string]authz.Actor{
 		"company_a": authztest.Join(fin, "company_a", authz.MemberRecruiter),
 		"club_a":    authztest.Join(fin, "club_a", authz.MemberMember),
+		"uni_a":     authztest.Join(fin, "uni_a", authz.MemberCareerStaff),
 	}
+}
+
+// paidThrough pays club_a's money into org's account (its payee's legal side).
+func (e *env) paidThrough(org string) *env {
+	into := id(org)
+	e.payees.paidInto = &into
+	return e
 }
 
 func opMeta(op string) map[string]any { return map[string]any{"operation": op} }
@@ -35,7 +44,8 @@ func (e *env) refuses(t *testing.T, party authz.Actor, act authz.Action, want au
 }
 
 // TestRefund_PartyIsNoEye (BE-229, Q-77; T-445): a finance admin who belongs
-// to the buying or to the selling org decides no refund request, asks for no
+// to the buying or to the selling org, or to the one whose account the seller
+// is paid in (BE-256), decides no refund request, asks for no
 // refund (the first eye), approves, rejects, closes, completes none (the
 // second) and does not see its IBAN: 403 forbidden before the proof,
 // recorded as denied; the request under the org they belong to. Others run
@@ -45,7 +55,7 @@ func TestRefund_PartyIsNoEye(t *testing.T) {
 	for name, party := range moneySides(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, scope := newEnv(t), id(name)
+			e, scope := newEnv(t).paidThrough("uni_a"), id(name)
 			po := e.paid(t, e.activeAccount(t, ibanKoro, true), orderSpec{platformLine: true}, 0)
 			v, err := e.askRefund(t, "company_admin", po.order.ID, po.lines[0].ID, 100_000, nil)
 			if err != nil {
@@ -133,17 +143,18 @@ func TestRefund_PartyIsNoEye(t *testing.T) {
 
 // TestRefund_PlatformLineIsNotTheClubs (BE-229): a refund of one line names
 // that line's seller only: Koro's own line of a mixed order is open to a
-// finance admin who belongs to the club that sold the other line, not to
-// one of the buyer.
+// finance admin who belongs to the club that sold the other line or to the
+// university it is paid through (BE-256), not to one of the buyer.
 func TestRefund_PlatformLineIsNotTheClubs(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnv(t).paidThrough("uni_a")
 	po := e.paid(t, e.activeAccount(t, ibanKoro, true), orderSpec{platformLine: true}, 0)
 	sides := moneySides(t)
 	in := lineRefund(po.payment.ID, po.lines[1].ID, 10_000)
-	seller := sides["club_a"]
-	if _, err := e.svc.CreateRefund(ctxOf(t, seller), seller, in); err != nil {
-		t.Fatalf("a member of the other line's seller: %v", err)
+	for _, name := range []string{"club_a", "uni_a"} {
+		if _, err := e.svc.CreateRefund(ctxOf(t, sides[name]), sides[name], in); err != nil {
+			t.Fatalf("a member of %s, a side of the other line: %v", name, err)
+		}
 	}
 	e.refuses(t, sides["company_a"], authz.PaymentsRefundCreate, audit.Event{ResourceType: authz.TypeRefund,
 		Metadata: map[string]any{"payment_id": po.payment.ID.String()}}, func(ctx context.Context, a authz.Actor) error {
@@ -153,7 +164,8 @@ func TestRefund_PlatformLineIsNotTheClubs(t *testing.T) {
 }
 
 // TestTransfer_PartyMatchesNothing (BE-229): a finance admin who belongs to
-// the order's buying or selling org neither matches a transfer to it nor
+// the order's buying or selling org, or to the one whose account the seller is
+// paid in (BE-256), neither matches a transfer to it nor
 // confirms its direct payment or replaces the evidence, and once a transfer
 // paid the order sees neither its sender's IBAN nor its receipt; while it
 // pays nothing it names no org.
@@ -162,7 +174,7 @@ func TestTransfer_PartyMatchesNothing(t *testing.T) {
 	for name, party := range moneySides(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := newEnv(t)
+			e := newEnv(t).paidThrough("uni_a")
 			acct := e.activeAccount(t, ibanKoro, true)
 			p := e.order(t, orderSpec{})
 			tr := e.transfer(t, acct, p.order.PayableAmount, p.order.OrderNo, true)
@@ -228,19 +240,29 @@ func TestTransfer_PartyMatchesNothing(t *testing.T) {
 }
 
 // TestCollection_PartyIsNoEye (BE-229): the debt of a club's payee is
-// claimed, approved and rejected by finance admins who do not belong to the
-// club; the transfer that pays it names the club too. The buyer of the
-// refunded line has no stake in it.
+// claimed, approved and rejected by finance admins who belong neither to the
+// club nor to the university whose account it is paid in and pays the debt
+// from (BE-256: neither eye); the transfer that pays it names them too. The
+// buyer of the refunded line has no stake in it.
 func TestCollection_PartyIsNoEye(t *testing.T) {
 	t.Parallel()
+	for _, name := range []string{"club_a", "uni_a"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			collectionPartyIsNoEye(t, name)
+		})
+	}
+}
+
+func collectionPartyIsNoEye(t *testing.T, name string) {
 	w := &collectionLine{}
-	e := newEnv(t, withOrders(func(o payments.Orders) payments.Orders { w.Orders = o; return w }))
+	e := newEnv(t, withOrders(func(o payments.Orders) payments.Orders { w.Orders = o; return w })).paidThrough("uni_a")
 	_, acct := collectionDebt(t, e, w)
 	tr := e.collectionSource(t, acct, 540_000)
-	sides, club := moneySides(t), id("club_a")
-	party, buyer := sides["club_a"], sides["company_a"]
+	sides, scope := moneySides(t), id(name)
+	party, buyer := sides[name], sides["company_a"]
 	in := payments.CollectionInput{IncomingTransferID: tr.ID, OrderLineID: w.line}
-	e.refuses(t, party, authz.PaymentsReceivableCreate, audit.Event{OrgID: &club, ResourceType: authz.TypeReceivableCollection,
+	e.refuses(t, party, authz.PaymentsReceivableCreate, audit.Event{OrgID: &scope, ResourceType: authz.TypeReceivableCollection,
 		Metadata: map[string]any{"order_line_id": w.line.String()}}, func(ctx context.Context, a authz.Actor) error {
 		_, err := e.svc.CreateCollection(ctx, a, in)
 		return err
@@ -249,7 +271,7 @@ func TestCollection_PartyIsNoEye(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a member of the buying company claims the debt: %v", err)
 	}
-	on := audit.Event{OrgID: &club, ResourceType: authz.TypeReceivableCollection, ResourceID: &c.ID}
+	on := audit.Event{OrgID: &scope, ResourceType: authz.TypeReceivableCollection, ResourceID: &c.ID}
 	e.refuses(t, party, authz.PaymentsReceivableApprove, on, func(ctx context.Context, a authz.Actor) error {
 		_, err := e.svc.ApproveCollection(ctx, a, c.ID, identity.ReauthProof{})
 		return err
@@ -286,8 +308,7 @@ func TestCollection_TransferOfTheMoneysAccount(t *testing.T) {
 	t.Parallel()
 	w := &collectionLine{}
 	e := newEnv(t, withOrders(func(o payments.Orders) payments.Orders { w.Orders = o; return w }))
-	uni := id("uni_a")
-	e.payees.paidInto = &uni
+	e.paidThrough("uni_a")
 	_, acct := collectionDebt(t, e, w)
 	tr := e.collectionSource(t, acct, 540_000)
 	fin := actor(t, "finance_admin")
@@ -330,14 +351,15 @@ func TestCollection_TransferOfTheMoneysAccount(t *testing.T) {
 }
 
 // TestRefundRequest_PartyOpensNoEvidence (BE-254): a finance or platform
-// admin who belongs to the buying or the selling org of a refund request
-// without a role that opens its evidence is refused the download (403,
+// admin who belongs to the buying or the selling org of a refund request, or
+// to the one whose account the seller is paid in (BE-256), without a role that
+// opens its evidence is refused the download (403,
 // recorded as denied under their org) and still reads the request; the
 // seller's club_admin and the buyer's admin who are finance too open it with
 // the membership.
 func TestRefundRequest_PartyOpensNoEvidence(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnv(t).paidThrough("uni_a")
 	po := e.paid(t, e.activeAccount(t, ibanKoro, true), orderSpec{}, 0)
 	ev := e.files.addOrg(files.PurposeRefundRequestEvidence, id("company_a"))
 	v, err := e.askRefund(t, "company_admin", po.order.ID, po.lines[0].ID, 1_000, func(in *payments.RefundRequestInput) { in.EvidenceFileID = &ev })
@@ -381,4 +403,28 @@ func TestRefund_PartyRefusalMustBeRecorded(t *testing.T) {
 	party := moneySides(t)["club_a"]
 	_, err := e.svc.CreateRefund(ctxOf(t, party), party, lineRefund(po.payment.ID, po.lines[0].ID, 1_000))
 	wantErrIs(t, err, down)
+}
+
+// TestParty_WithoutPayeesNothingIsDecided (BE-256): without the payees nobody
+// can tell whose account the money lands in, so the decisions on a payee's
+// money fail closed (503), also for staff who belong to no org, and nothing
+// changes; Koro's own line has no payee and is decided.
+func TestParty_WithoutPayeesNothingIsDecided(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(d *payments.Deps) { d.Payees = nil })
+	fin := actor(t, "finance_admin")
+	acct := e.activeAccount(t, ibanKoro, true)
+	p := e.order(t, orderSpec{platformLine: true})
+	tr := e.transfer(t, acct, p.order.PayableAmount, p.order.OrderNo, true)
+	if _, err := e.match(t, tr, p, ""); !errors.Is(err, payments.ErrUnavailable) {
+		t.Fatalf("match without the payees = %v, want 503", err)
+	}
+	if got, err := e.store.GetTransfer(t.Context(), tr.ID, false); err != nil || got.Status != payments.TransferUnmatched {
+		t.Fatalf("the transfer = %+v, %v", got, err)
+	}
+	own := e.order(t, orderSpec{platformOnly: true})
+	paid := e.transfer(t, acct, own.order.PayableAmount, own.order.OrderNo, true)
+	if _, err := e.svc.MatchTransfer(ctxOf(t, fin), fin, paid.ID, payments.MatchInput{OrderID: own.order.ID, ExpectedOrderNo: own.order.OrderNo}); err != nil {
+		t.Fatalf("Koro's own line: %v", err)
+	}
 }

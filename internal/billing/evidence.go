@@ -44,7 +44,7 @@ func pdfReplaceable(inv Invoice) bool {
 // its checksum and uploader; the verification reset (after the issue:
 // pdf_replaced_at) → audit → finance (but the uploader) is asked to verify.
 func (s *service) ReplaceInvoicePDF(ctx context.Context, a authz.Actor, id, fileID uuid.UUID) (InvoiceView, error) {
-	inv, err := s.loadToUpload(ctx, a, id)
+	inv, stakes, err := s.loadToUpload(ctx, a, id)
 	if err != nil {
 		return InvoiceView{}, err
 	}
@@ -73,7 +73,7 @@ func (s *service) ReplaceInvoicePDF(ctx context.Context, a authz.Actor, id, file
 		if !pdfReplaceable(cur) {
 			return uuid.Nil(), ErrInvalidState
 		}
-		if err := authz.Can(ctx, a, authz.BillingInvoiceUpload, invoiceResource(cur)); err != nil {
+		if err := authz.Can(ctx, a, authz.BillingInvoiceUpload, invoiceResource(cur, stakes...)); err != nil {
 			return uuid.Nil(), err
 		}
 		owner := files.Owner{Module: "billing", EntityID: cur.ID, Purpose: files.PurposeInvoicePDF}

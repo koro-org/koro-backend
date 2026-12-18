@@ -114,7 +114,7 @@ type Parties interface {
 type Payees interface {
 	// StakeholderOrgs returns the orgs with a stake in a payee's money: the
 	// seller and the org whose account it lands in, and comes back from when
-	// the payee pays a debt (the party rule, BE-254).
+	// the payee pays a debt (the party rule, parties.SaleOrgs; BE-254, BE-256).
 	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
 }
 

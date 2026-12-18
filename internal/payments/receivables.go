@@ -17,10 +17,13 @@ import (
 	"koro/internal/platform/problem"
 )
 
-func collectionResource(c ReceivableCollection) authz.Resource {
+// collectionResource is the authz view of a collection for the second eye;
+// orgs are the selling side of its debt (debtOrgs).
+func collectionResource(c ReceivableCollection, orgs []uuid.UUID) authz.Resource {
 	org := c.OrgID
 	return authz.Resource{Type: authz.TypeReceivableCollection, ID: c.ID, OrgID: &org, Attrs: map[string]string{
-		authz.AttrStatus: string(c.Status), authz.AttrRequestedBy: c.RequestedBy.String()}}
+		authz.AttrStatus: string(c.Status), authz.AttrRequestedBy: c.RequestedBy.String(),
+		authz.AttrPartyOrgIDs: authz.PartyOrgIDs(orgs...)}}
 }
 func collectionAudit(a authz.Actor, act authz.Action, c ReceivableCollection, reason string, meta map[string]any) audit.Event {
 	if meta == nil {
@@ -59,7 +62,7 @@ func (s *service) ListCollections(ctx context.Context, a authz.Actor, q Collecti
 // CreateCollection reserves an existing bank receipt and a line's outstanding
 // clawback. Lock order is transfer -> payee advisory -> parent FK locks; refund
 // completion also takes the payee lock before locking orders and lines. The
-// party rule on the line's seller comes first (403, BE-229).
+// party rule on the line's selling side comes first (403, BE-229, BE-256).
 func (s *service) CreateCollection(ctx context.Context, a authz.Actor, in CollectionInput) (ReceivableCollection, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsReceivableCreate, adminSurface); err != nil {
 		return ReceivableCollection{}, err
@@ -75,7 +78,11 @@ func (s *service) CreateCollection(ctx context.Context, a authz.Actor, in Collec
 	case err != nil:
 		return ReceivableCollection{}, err
 	default:
-		if err := s.canDecide(ctx, a, authz.PaymentsReceivableCreate, authz.DecisionResource(l.ID, l.SellerOrgID),
+		orgs, err := s.sellingSide(ctx, l)
+		if err != nil {
+			return ReceivableCollection{}, err
+		}
+		if err := s.canDecide(ctx, a, authz.PaymentsReceivableCreate, authz.DecisionResource(l.ID, orgs...),
 			denied(authz.PaymentsReceivableCreate, authz.TypeReceivableCollection, nil, &l.SellerOrgID,
 				map[string]any{"order_line_id": l.ID.String()})); err != nil {
 			return ReceivableCollection{}, err
@@ -169,7 +176,11 @@ func (s *service) ApproveCollection(ctx context.Context, a authz.Actor, id uuid.
 	if err != nil {
 		return ReceivableCollection{}, err
 	}
-	if err := s.canDecide(ctx, a, authz.PaymentsReceivableApprove, collectionResource(c),
+	orgs, err := s.debtOrgs(ctx, c)
+	if err != nil {
+		return ReceivableCollection{}, err
+	}
+	if err := s.canDecide(ctx, a, authz.PaymentsReceivableApprove, collectionResource(c, orgs),
 		denied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil)); err != nil {
 		return ReceivableCollection{}, err
 	}
@@ -195,7 +206,7 @@ func (s *service) ApproveCollection(ctx context.Context, a authz.Actor, id uuid.
 		if cur.Status != CollectionRequested {
 			return uuid.Nil(), ErrInvalidState
 		}
-		if err := authz.Can(ctx, a, authz.PaymentsReceivableApprove, collectionResource(cur)); err != nil {
+		if err := authz.Can(ctx, a, authz.PaymentsReceivableApprove, collectionResource(cur, orgs)); err != nil {
 			return uuid.Nil(), err
 		}
 		t, err := s.d.Store.GetTransfer(ctx, cur.IncomingTransferID, true)
@@ -255,7 +266,11 @@ func (s *service) RejectCollection(ctx context.Context, a authz.Actor, id uuid.U
 	if err != nil {
 		return ReceivableCollection{}, err
 	}
-	if err := s.canDecide(ctx, a, authz.PaymentsReceivableReject, authz.DecisionResource(c.ID, c.OrgID),
+	orgs, err := s.debtOrgs(ctx, c)
+	if err != nil {
+		return ReceivableCollection{}, err
+	}
+	if err := s.canDecide(ctx, a, authz.PaymentsReceivableReject, authz.DecisionResource(c.ID, orgs...),
 		denied(authz.PaymentsReceivableReject, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil)); err != nil {
 		return ReceivableCollection{}, err
 	}

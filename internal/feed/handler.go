@@ -70,8 +70,9 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "feed", huma.Operation{
 		OperationID: "createPost", Method: http.MethodPost, Path: "/orgs/{org_id}/posts", DefaultStatus: http.StatusCreated,
-		Summary: "Create a post (draft)",
-		Description: "A public or followers post starts as a draft. A company post is always commercial. The body " +
+		Summary: "Create a post (draft, or published at once)",
+		Description: "A public or followers post starts as a draft; publish: true publishes it in the same request " +
+			"(publishPost's rules, all or nothing). A company post is always commercial. The body " +
 			"is Tiptap JSON of the allowed nodes and marks (422 otherwise; an unsafe link loses its link mark). " +
 			"Images are post_media uploads (createUpload) of the organization.",
 	}, op.Meta{Action: string(authz.FeedPostCreate), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyOptional}, h.createPost)
@@ -369,6 +370,7 @@ type PostWriteBody struct {
 	Media          []MediaBody      `json:"media,omitempty" maxItems:"10" doc:"image posts: 1-10 images"`
 	CommercialFlag bool             `json:"commercial_flag,omitempty" doc:"Sponsored content; always true for companies"`
 	AudienceKind   string           `json:"audience_kind,omitempty" enum:"public,followers" doc:"Default public"`
+	Publish        bool             `json:"publish,omitempty" doc:"Publish at once: the post is created and published as publishPost does, in one transaction (status published, or pending_review for a new organization's first posts). Needs the right to publish too. When it cannot be published (an image not yet cleared by the virus scan: 409 files.not_clean), nothing is created. Default false: a draft"`
 }
 
 type createPostInput struct {
@@ -396,7 +398,7 @@ func (h handler) createPost(ctx context.Context, in *createPostInput) (*manageOu
 func (b PostWriteBody) input() (PostInput, error) {
 	pi := PostInput{
 		Kind: Kind(b.Kind), Title: b.Title, Opportunity: b.Opportunity.opportunity(), CommercialFlag: b.CommercialFlag,
-		AudienceKind: AudienceKind(b.AudienceKind),
+		AudienceKind: AudienceKind(b.AudienceKind), Publish: b.Publish,
 	}
 	var err error
 	if pi.Body, err = bodyBytes(b.Body); err != nil {

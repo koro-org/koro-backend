@@ -283,6 +283,32 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (orgs.Store, world)
 		}
 	})
 
+	t.Run("companies: the sector filter (BE-243)", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newStore(t)
+		ctx := t.Context()
+		tag := "s" + strconv.FormatInt(slugSeq.Add(1), 10)
+		var energy uuid.UUID
+		for _, sector := range []string{"energy", "software", "enerji_uretimi", ""} {
+			o := insert(t, s, newOrg(orgs.KindCompany, "Sektör "+sector+" "+tag))
+			c := orgs.Company{OrgID: o.ID}
+			if sector != "" {
+				c.SectorCode = &sector
+			}
+			if err := s.InsertCompany(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if sector == "energy" {
+				energy = o.ID
+			}
+		}
+		insert(t, s, newOrg(orgs.KindClub, "Kulüp "+tag))
+		rows, err := s.ListOrgs(ctx, orgs.ListFilter{Sector: "energy", Q: tag}, nil, 10)
+		if err != nil || len(rows) != 1 || rows[0].ID != energy {
+			t.Fatalf("energy companies = %v, %v", rows, err)
+		}
+	})
+
 	t.Run("companies: tax identifier rejection and its reason (BE-208)", func(t *testing.T) {
 		t.Parallel()
 		s, _ := newStore(t)

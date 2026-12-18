@@ -628,10 +628,10 @@ func TestRefundRequest_AudienceViews(t *testing.T) {
 	if _, err := e.svc.AdminListRefundRequests(ctxOf(t, cma), cma, payments.RefundRequestQuery{}); !errors.Is(err, authz.ErrForbidden) {
 		t.Fatalf("the buyer reads the queue = %v", err)
 	}
-	if _, err := e.svc.ListOrgRefundRequests(ctxOf(t, fin), fin, id("company_a"), payments.RefundRequestQuery{Status: "lost"}); !errors.Is(err, authz.ErrForbidden) {
+	if _, err := e.svc.ListOrgRefundRequests(ctxOf(t, fin), fin, id("company_a"), payments.RefundRequestQuery{Statuses: []payments.RefundRequestStatus{"lost"}}); !errors.Is(err, authz.ErrForbidden) {
 		t.Fatalf("finance on the buyer's surface = %v", err)
 	}
-	if _, err := e.svc.ListOrgRefundRequests(ctxOf(t, cma), cma, id("company_a"), payments.RefundRequestQuery{Status: "lost"}); problemtestStatus(t, err) != 422 {
+	if _, err := e.svc.ListOrgRefundRequests(ctxOf(t, cma), cma, id("company_a"), payments.RefundRequestQuery{Statuses: []payments.RefundRequestStatus{"lost"}}); problemtestStatus(t, err) != 422 {
 		t.Fatalf("unknown status = %v", err)
 	}
 	d, err := e.svc.AdminGetRefundRequest(ctxOf(t, fin), fin, first.Request.ID)

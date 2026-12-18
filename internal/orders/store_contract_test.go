@@ -237,8 +237,18 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 		if err != nil || len(page) != 1 || page[0].ID != fs[0].o.ID {
 			t.Fatalf("page 2 = %v, %v", ids(page), err)
 		}
-		if page, _ := s.ListOrgOrders(ctx, b.org, orders.OrderFilter{Status: orders.StatusPaid}, nil, 10); len(page) != 1 || page[0].ID != fs[0].o.ID {
+		if page, _ := s.ListOrgOrders(ctx, b.org, orders.OrderFilter{Statuses: []orders.Status{orders.StatusPaid}}, nil, 10); len(page) != 1 || page[0].ID != fs[0].o.ID {
 			t.Fatalf("paid = %v", ids(page))
+		}
+		// Several statuses (BE-243), on both lists and after a cursor.
+		sts := []orders.Status{orders.StatusAwaitingPayment, orders.StatusPaid}
+		if page, err := s.ListOrgOrders(ctx, b.org, orders.OrderFilter{Statuses: sts}, &orders.TimeKey{At: fs[2].o.PlacedAt, ID: fs[2].o.ID}, 10); err != nil ||
+			len(page) != 2 || page[0].ID != fs[1].o.ID || page[1].ID != fs[0].o.ID {
+			t.Fatalf("awaiting or paid = %v, %v", ids(page), err)
+		}
+		if page, err := s.ListOrders(ctx, orders.OrderFilter{OrgID: &b.org, Statuses: []orders.Status{orders.StatusPaid, orders.StatusExpired}}, nil, 10); err != nil ||
+			len(page) != 1 || page[0].ID != fs[0].o.ID {
+			t.Fatalf("admin paid or expired = %v, %v", ids(page), err)
 		}
 		if page, _ := s.ListOrders(ctx, orders.OrderFilter{OrgID: &other.org}, nil, 10); len(page) != 1 || page[0].ID != foreign.o.ID {
 			t.Fatalf("admin by org = %v", ids(page))
@@ -313,7 +323,7 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 		if err != nil || len(page) != 1 || page[0].ID != a.o.ID {
 			t.Fatalf("by event page 2 = %v, %v", ids(page), err)
 		}
-		if page, _ := s.ListOrgOrders(ctx, b.org, orders.OrderFilter{EventID: &ev, Status: orders.StatusPaid}, nil, 10); len(page) != 0 {
+		if page, _ := s.ListOrgOrders(ctx, b.org, orders.OrderFilter{EventID: &ev, Statuses: []orders.Status{orders.StatusPaid}}, nil, 10); len(page) != 0 {
 			t.Fatalf("by event, paid = %v", ids(page))
 		}
 		unknown := uuid.NewV7()

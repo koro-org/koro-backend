@@ -12,7 +12,7 @@ import (
 
 // CompanyPublicDTO is the public company profile (04 §2.2 OrgPublicDTO.company).
 type CompanyPublicDTO struct {
-	SectorCode string `json:"sector_code,omitempty"`
+	SectorCode string `json:"sector_code,omitempty" doc:"A code of listCompanySectors; a company registered before the catalog may hold another one (show no sector name for it)"`
 	SizeBand   string `json:"size_band,omitempty"`
 	HQCity     string `json:"hq_city,omitempty"`
 	// The edit form's fields (BE-127): only for a reader who may update
@@ -123,7 +123,20 @@ type OrgCardDTO struct {
 	LogoURL       string `json:"logo_url,omitempty" doc:"Short-lived download URL (at most 5 minutes)"`
 	LogoPublicURL string `json:"logo_public_url,omitempty" doc:"Permanent, cacheable URL of the logo; only for an active org that is not a sensitive club, once the scan cleared it"`
 	City          string `json:"city,omitempty"`
+	SectorCode    string `json:"sector_code,omitempty" doc:"Companies only: a code of listCompanySectors; a company registered before the catalog may hold another one (show no sector name for it)"`
 	Verified      bool   `json:"verified"`
+}
+
+// CompanySectorDTO is an entry of the sector catalog (listCompanySectors).
+type CompanySectorDTO struct {
+	Code   string `json:"code" doc:"The sector_code of a company"`
+	NameTR string `json:"name_tr"`
+	NameEN string `json:"name_en"`
+}
+
+// CompanySectorList is the whole sector catalog in display order.
+type CompanySectorList struct {
+	Items []CompanySectorDTO `json:"items"`
 }
 
 // OrgCardList is a page of OrgCardDTO.
@@ -215,10 +228,14 @@ func toOrgDTO(v OrgView) OrgDTO {
 
 func toCardDTO(v OrgView) OrgCardDTO {
 	o := v.Org
-	return OrgCardDTO{
+	d := OrgCardDTO{
 		OrgID: o.ID.String(), Kind: string(o.Kind), Name: o.Name, Slug: o.Slug, LogoURL: v.LogoURL,
 		LogoPublicURL: v.LogoPublicURL, City: str(o.City), Verified: o.Verified(),
 	}
+	if v.Company != nil {
+		d.SectorCode = str(v.Company.SectorCode)
+	}
+	return d
 }
 
 func toAdminDTO(v OrgView) AdminOrgDTO {

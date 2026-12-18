@@ -22,11 +22,13 @@ const logoTTL = 5 * time.Minute
 // CompanyListQuery narrows listCompanies (BE-120, BE-184): free text and
 // city as searchOrgs, sort name or newest first, keyset pages.
 type CompanyListQuery struct {
-	Q     string
-	City  string
-	Sort  string // SortNewest (default) or SortName
-	Limit int
-	After *ListAfter
+	Q    string
+	City string
+	// Sector keeps the companies of one catalog sector (BE-243).
+	Sector string
+	Sort   string // SortNewest (default) or SortName
+	Limit  int
+	After  *ListAfter
 }
 
 // SearchQuery narrows searchOrgs (04 §2.2: q, kind, university_id, city,
@@ -281,7 +283,7 @@ func (s *service) SearchOrgs(ctx context.Context, a authz.Actor, q SearchQuery) 
 			f.OrgIDs = append(f.OrgIDs, ids...)
 		}
 	}
-	return s.list(ctx, f, q.Limit, q.After)
+	return s.cards(ctx, f, q.Limit, q.After)
 }
 
 // ListCompanies implements Service (BE-120): the public company list of
@@ -296,8 +298,25 @@ func (s *service) ListCompanies(ctx context.Context, a authz.Actor, q CompanyLis
 	if err != nil {
 		return OrgPage{}, err
 	}
-	f := ListFilter{Statuses: []Status{StatusActive}, Kinds: []Kind{KindCompany}, Q: text, City: city, Sort: sortOf(q.Sort)}
-	return s.list(ctx, f, q.Limit, q.After)
+	if q.Sector != "" && !knownSector(q.Sector) {
+		return OrgPage{}, problem.Field("query.sector_code", "must be a sector code of listCompanySectors")
+	}
+	f := ListFilter{Statuses: []Status{StatusActive}, Kinds: []Kind{KindCompany}, Q: text, City: city, Sector: q.Sector,
+		Sort: sortOf(q.Sort)}
+	return s.cards(ctx, f, q.Limit, q.After)
+}
+
+// cards is list for the public cards: the company views carry their
+// profile (the sector on the card, BE-243).
+func (s *service) cards(ctx context.Context, f ListFilter, limit int, after *ListAfter) (OrgPage, error) {
+	p, err := s.list(ctx, f, limit, after)
+	if err != nil {
+		return OrgPage{}, err
+	}
+	if err := s.withCompanies(ctx, p.Items); err != nil {
+		return OrgPage{}, err
+	}
+	return p, nil
 }
 
 // sortOf maps the sort query value (04 §2.2 searchOrgs: "name") to the
@@ -358,7 +377,8 @@ func (s *service) AdminListOrgs(ctx context.Context, a authz.Actor, q AdminQuery
 }
 
 // withCompanies adds the company profiles to the company views of items
-// (the review facts of the admin list, BE-165): one read for the page.
+// (the review facts of the admin list, BE-165; the sector of the public
+// cards, BE-243): one read for the page.
 func (s *service) withCompanies(ctx context.Context, items []OrgView) error {
 	var ids []uuid.UUID
 	for _, v := range items {

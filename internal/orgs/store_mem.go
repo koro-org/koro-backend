@@ -200,6 +200,7 @@ func (s *MemStore) ListOrgs(_ context.Context, f ListFilter, after *ListAfter, l
 		case f.City != "" && (o.City == nil || !textx.EqualFoldTR(*o.City, f.City)):
 		case f.OrgIDs != nil && !slices.Contains(f.OrgIDs, o.ID):
 		case f.TaxIDReview && !s.companies[o.ID].TaxIDReviewPending(o.Status):
+		case f.Sector != "" && str(s.companies[o.ID].SectorCode) != f.Sector:
 		case f.Q != "" && !strings.Contains(memNorm(o.Name), memNorm(f.Q)) &&
 			(o.Description == nil || !strings.Contains(memNorm(*o.Description), memNorm(f.Q))):
 		default:

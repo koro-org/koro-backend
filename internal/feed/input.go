@@ -46,6 +46,10 @@ type PostInput struct {
 	Media          []MediaInput
 	CommercialFlag bool
 	AudienceKind   AudienceKind // public (default) or followers
+	// Publish publishes the post in the transaction that creates it, as
+	// publishPost does (BE-243). Without it the request hash of a draft is
+	// what it was before the field.
+	Publish bool `json:",omitempty"`
 }
 
 // PostPatch is "PostWrite kısmi" of updatePost: a nil field stays as it is;

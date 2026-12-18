@@ -63,7 +63,7 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, "orders", huma.Operation{
 		OperationID: "listOrgOrders", Method: http.MethodGet, Path: "/orgs/{org_id}/orders",
 		Summary: "List the orders of a company",
-		Description: "Newest placement first. event_id keeps the orders with a line of that event (one that did not drop " +
+		Description: "Newest placement first. status may be repeated: an order of any of them. event_id keeps the orders with a line of that event (one that did not drop " +
 			"out of its unpaid order), the orders of the event row of getCompanyStats sponsorship (BE-199); an event " +
 			"the company bought nothing of gives an empty list.",
 	}, op.Meta{Action: string(authz.OrdersOrderList), Surface: op.SurfaceOrg}, h.listOrg)
@@ -173,7 +173,7 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, "orders", huma.Operation{
 		OperationID: "adminListOrders", Method: http.MethodGet, Path: "/admin/orders",
 		Summary:     "List every order",
-		Description: "Newest placement first; order_no takes the reference code however it was typed.",
+		Description: "Newest placement first; status may be repeated (an order of any of them); order_no takes the reference code however it was typed.",
 	}, op.Meta{Action: string(authz.OrdersOrderListAdmin), Surface: op.SurfaceAdmin}, h.adminList)
 }
 
@@ -572,9 +572,9 @@ func orderListOut(p OrderPage, fp string) *orderListOutput {
 type listOrgOrdersInput struct {
 	OrgPath
 	page.Params
-	Status  string `query:"status" enum:"awaiting_payment,paid,in_fulfilment,completed,cancelled,expired,partially_refunded,refunded,disputed"`
-	Sort    string `query:"sort" enum:"-placed_at" doc:"-placed_at (the only order)"`
-	EventID string `query:"event_id" format:"uuid" doc:"Only the orders with a line of this event (BE-199)"`
+	Status  []string `query:"status,explode" maxItems:"9" enum:"awaiting_payment,paid,in_fulfilment,completed,cancelled,expired,partially_refunded,refunded,disputed" doc:"Statuses (repeat the parameter: status=paid&status=completed); none: every status. The same set in any order is the same filter and keeps its cursor"`
+	Sort    string   `query:"sort" enum:"-placed_at" doc:"-placed_at (the only order)"`
+	EventID string   `query:"event_id" format:"uuid" doc:"Only the orders with a line of this event (BE-199)"`
 }
 
 func (h handler) listOrg(ctx context.Context, in *listOrgOrdersInput) (*orderListOutput, error) {
@@ -586,12 +586,13 @@ func (h handler) listOrg(ctx context.Context, in *listOrgOrdersInput) (*orderLis
 	if err != nil {
 		return nil, err
 	}
-	fp := page.Fingerprint("listOrgOrders", in.OrgID, in.Status, in.EventID)
+	statuses := page.Set[Status](in.Status)
+	fp := page.Fingerprint("listOrgOrders", in.OrgID, page.SetKey(statuses), in.EventID)
 	after, err := timeCursor(in.Cursor, sortPlaced, fp)
 	if err != nil {
 		return nil, err
 	}
-	p, err := h.svc.ListOrgOrders(ctx, a, httpx.ParseID(in.OrgID), ListQuery{Status: Status(in.Status), EventID: ev, Limit: in.Limit, After: after})
+	p, err := h.svc.ListOrgOrders(ctx, a, httpx.ParseID(in.OrgID), ListQuery{Statuses: statuses, EventID: ev, Limit: in.Limit, After: after})
 	if err != nil {
 		return nil, err
 	}
@@ -600,11 +601,11 @@ func (h handler) listOrg(ctx context.Context, in *listOrgOrdersInput) (*orderLis
 
 type adminListOrdersInput struct {
 	page.Params
-	Status     string `query:"status" enum:"awaiting_payment,paid,in_fulfilment,completed,cancelled,expired,partially_refunded,refunded,disputed"`
-	OrgID      string `query:"org_id" format:"uuid" doc:"The buying company"`
-	OrderNo    string `query:"order_no" maxLength:"40" doc:"Reference code (spaces and hyphens ignored)"`
-	PlacedFrom string `query:"placed_from" format:"date-time" doc:"placed_at >= placed_from"`
-	PlacedTo   string `query:"placed_to" format:"date-time" doc:"placed_at < placed_to"`
+	Status     []string `query:"status,explode" maxItems:"9" enum:"awaiting_payment,paid,in_fulfilment,completed,cancelled,expired,partially_refunded,refunded,disputed" doc:"Statuses (repeat the parameter: status=paid&status=completed); none: every status. The same set in any order is the same filter and keeps its cursor"`
+	OrgID      string   `query:"org_id" format:"uuid" doc:"The buying company"`
+	OrderNo    string   `query:"order_no" maxLength:"40" doc:"Reference code (spaces and hyphens ignored)"`
+	PlacedFrom string   `query:"placed_from" format:"date-time" doc:"placed_at >= placed_from"`
+	PlacedTo   string   `query:"placed_to" format:"date-time" doc:"placed_at < placed_to"`
 }
 
 func parseTime(loc, s string) (*time.Time, error) {
@@ -636,12 +637,13 @@ func (h handler) adminList(ctx context.Context, in *adminListOrdersInput) (*orde
 	if err != nil {
 		return nil, err
 	}
-	fp := page.Fingerprint("adminListOrders", in.Status, in.OrgID, in.OrderNo, in.PlacedFrom, in.PlacedTo)
+	statuses := page.Set[Status](in.Status)
+	fp := page.Fingerprint("adminListOrders", page.SetKey(statuses), in.OrgID, in.OrderNo, in.PlacedFrom, in.PlacedTo)
 	after, err := timeCursor(in.Cursor, sortPlaced, fp)
 	if err != nil {
 		return nil, err
 	}
-	p, err := h.svc.AdminListOrders(ctx, a, ListQuery{Status: Status(in.Status), OrgID: org, OrderNo: in.OrderNo, PlacedFrom: from,
+	p, err := h.svc.AdminListOrders(ctx, a, ListQuery{Statuses: statuses, OrgID: org, OrderNo: in.OrderNo, PlacedFrom: from,
 		PlacedUntil: to, Limit: in.Limit, After: after})
 	if err != nil {
 		return nil, err

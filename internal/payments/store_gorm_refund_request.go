@@ -46,8 +46,8 @@ func (s gormStore) ListRefundRequests(ctx context.Context, f RefundRequestFilter
 	if f.OrderID != nil {
 		q = q.Where("order_id = ?", *f.OrderID)
 	}
-	if f.Status != "" {
-		q = q.Where("status = ?", string(f.Status))
+	if len(f.Statuses) > 0 {
+		q = q.Where("status IN ?", f.Statuses)
 	}
 	if f.Pending {
 		q = q.Where("status IN ?", []string{string(RequestOpen), string(RequestInReview)})

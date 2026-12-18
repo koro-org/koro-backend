@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,23 @@ func TestPage_CursorFilterMismatch_Rejected(t *testing.T) {
 	}
 	if page.Fingerprint("ab", "c") == page.Fingerprint("a", "bc") || page.Fingerprint() == page.Fingerprint("") {
 		t.Fatal("Fingerprint parts are ambiguous")
+	}
+}
+
+// TestSet (BE-243): a repeated filter parameter is one filter in any order
+// and with repeats; a single value keeps the fingerprint it had alone.
+func TestSet(t *testing.T) {
+	t.Parallel()
+	type status string
+	a, b := page.Set[status]([]string{"paid", "expired", "paid"}), page.Set[status]([]string{"expired", "paid"})
+	if !slices.Equal(a, []status{"expired", "paid"}) || page.SetKey(a) != page.SetKey(b) || page.SetKey(a) != "expired,paid" {
+		t.Fatalf("sets = %v, %v", a, b)
+	}
+	if one := page.Set[status]([]string{"paid"}); page.SetKey(one) != "paid" {
+		t.Fatalf("one value = %q", page.SetKey(one))
+	}
+	if none := page.Set[status]([]string(nil)); none != nil || page.SetKey(none) != "" {
+		t.Fatalf("none = %v", none)
 	}
 }
 

@@ -25,7 +25,7 @@ type LineInput struct {
 // ListQuery narrows listOrgOrders and adminListOrders (the admin filters
 // OrgID, OrderNo and the placement window are ignored on the org list).
 type ListQuery struct {
-	Status      Status
+	Statuses    []Status // an order of any of them; none = any (BE-243)
 	OrgID       *uuid.UUID
 	OrderNo     string
 	PlacedFrom  *time.Time

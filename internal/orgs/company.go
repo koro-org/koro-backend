@@ -15,7 +15,7 @@ import (
 type CompanyInput struct {
 	Name        string
 	Slug        string // optional: derived from Name
-	SectorCode  string
+	SectorCode  string // a catalog code (Sectors)
 	SizeBand    string
 	WebsiteURL  string // optional
 	EmailDomain string // optional; verified at once when the founder's address is there (BE-165)
@@ -68,7 +68,9 @@ type companyFields struct {
 	tax                                 taxIdentity
 }
 
-func cleanCompany(sector, size, domain, hq string, requireProfile bool) (companyFields, error) {
+// cleanCompany checks the profile fields; keptSector is the sector the
+// company holds already (nil for a new one), see cleanSector.
+func cleanCompany(sector, size, domain, hq string, keptSector *string, requireProfile bool) (companyFields, error) {
 	var f companyFields
 	var err error
 	if requireProfile && sector == "" {
@@ -77,7 +79,7 @@ func cleanCompany(sector, size, domain, hq string, requireProfile bool) (company
 	if requireProfile && size == "" {
 		return f, problem.Field("body.size_band", "is required")
 	}
-	if f.sector, err = cleanSector("body.sector_code", sector); err != nil {
+	if f.sector, err = cleanSector("body.sector_code", sector, keptSector); err != nil {
 		return f, err
 	}
 	if f.size, err = cleanSizeBand("body.size_band", size); err != nil {
@@ -115,7 +117,7 @@ func (s *service) CreateCompany(ctx context.Context, a authz.Actor, in CompanyIn
 	if err != nil {
 		return OrgView{}, err
 	}
-	cf, err := cleanCompany(in.SectorCode, in.SizeBand, in.EmailDomain, in.HQCity, true)
+	cf, err := cleanCompany(in.SectorCode, in.SizeBand, in.EmailDomain, in.HQCity, nil, true)
 	if err != nil {
 		return OrgView{}, err
 	}

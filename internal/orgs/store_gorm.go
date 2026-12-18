@@ -182,6 +182,10 @@ func (s gormStore) ListOrgs(ctx context.Context, f ListFilter, after *ListAfter,
 		q = q.Where(`kind = 'company' AND status <> 'closed' AND EXISTS (SELECT 1 FROM companies c
 			WHERE c.org_id = organizations.id AND c.tax_id_review_requested_at IS NOT NULL)`)
 	}
+	if f.Sector != "" {
+		q = q.Where(`kind = 'company' AND EXISTS (SELECT 1 FROM companies c
+			WHERE c.org_id = organizations.id AND c.sector_code = ?)`, f.Sector)
+	}
 	if f.Q != "" {
 		// Full text on name + description (koro_tr), or a substring of the
 		// normalised name (trigram index organizations_trgm_idx).

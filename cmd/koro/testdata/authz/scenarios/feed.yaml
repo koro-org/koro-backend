@@ -29,6 +29,19 @@ scenarios:
           code: not_found }
       - { persona: company_admin, operation: publishPost, path_params: { post_id: post_company_draft }, expect: 409,
           code: feed.invalid_state }
+  feed_create_and_publish:
+    note: >-
+      BE-243 — publish: true creates and publishes in one request: club_a's post is public at once and cannot be
+      published again; a new company's post waits for review
+    steps:
+      - { persona: club_admin, operation: createPost, body: bodies/feed/create_post_publish.json, expect: 201,
+          save: { now_a: post_id } }
+      - { persona: anonymous, operation: getPost, path_params: { post_id: now_a }, expect: 200 }
+      - { persona: club_admin, operation: publishPost, path_params: { post_id: now_a }, expect: 409,
+          code: feed.invalid_state }
+      - { persona: company_member, operation: createPost, path_params: { org_id: company_a },
+          body: bodies/feed/create_post_publish.json, expect: 201, save: { now_c: post_id } }
+      - { persona: student, operation: getPost, path_params: { post_id: now_c }, expect: 404, code: not_found }
   feed_another_orgs_draft_is_invisible:
     note: 06 H-38 — a draft of club_a does not exist for club_b's admin (404 on every management call)
     steps:

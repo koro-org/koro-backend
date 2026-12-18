@@ -20,8 +20,8 @@ import (
 // CreatePost implements Service. Order: the org (404) → authz on its
 // management surface (404/403) → the author kind → the org status (403)
 // → the feed trust level (403 when suspended, BE-032) → the body (422) →
-// in one transaction: the draft, its media and their attachment, and the
-// audit record.
+// in one transaction: the draft, its media and their attachment, the
+// audit record and, with in.Publish, its publication (BE-243).
 func (s *service) CreatePost(ctx context.Context, a authz.Actor, orgID uuid.UUID, in PostInput) (PostView, error) {
 	o, err := s.org(ctx, orgID)
 	if err != nil {
@@ -33,6 +33,11 @@ func (s *service) CreatePost(ctx context.Context, a authz.Actor, orgID uuid.UUID
 	kind, ok := authorKinds[o.Kind]
 	if !ok {
 		return PostView{}, authz.ErrForbidden
+	}
+	if in.Publish {
+		if err := s.mayPublish(ctx, a, o); err != nil {
+			return PostView{}, err
+		}
 	}
 	if err := writable(a, o); err != nil {
 		return PostView{}, err
@@ -69,14 +74,33 @@ func (s *service) CreatePost(ctx context.Context, a authz.Actor, orgID uuid.UUID
 		if _, err := s.writeMedia(ctx, a, p, nil, ap.media); err != nil {
 			return uuid.Nil(), err
 		}
-		return p.ID, s.d.Audit.Log(ctx, auditEvent(a, authz.FeedPostCreate, p, map[string]any{
+		if err := s.d.Audit.Log(ctx, auditEvent(a, authz.FeedPostCreate, p, map[string]any{
 			"kind": string(p.Kind), "audience_kind": string(p.AudienceKind), "commercial": p.CommercialFlag,
-		}))
+		})); err != nil {
+			return uuid.Nil(), err
+		}
+		if in.Publish {
+			return p.ID, s.publish(ctx, a, p.ID)
+		}
+		return p.ID, nil
 	})
 	if err != nil {
 		return PostView{}, err
 	}
 	return s.managedView(ctx, a, id)
+}
+
+// mayPublish is the feed.post.publish decision on the draft a is about to
+// write for o (PostInput.Publish), before the body is read: without the
+// right nothing is written, not even the draft. The caller already acts on
+// the org's management surface, so a refusal is 403, never 404. publish
+// decides again on the stored row.
+func (s *service) mayPublish(ctx context.Context, a authz.Actor, o orgs.OrgSummary) error {
+	err := s.authorize(ctx, a, authz.FeedPostPublish, Post{OrgID: o.ID, Status: StatusDraft})
+	if errors.Is(err, authz.ErrNotFound) {
+		return authz.ErrForbidden
+	}
+	return err
 }
 
 // writeMedia replaces the media of p (before) by media and attaches every
@@ -335,47 +359,54 @@ func (s *service) PublishPost(ctx context.Context, a authz.Actor, id uuid.UUID) 
 		return PostView{}, err
 	}
 	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
-		p, o, err := s.locked(ctx, a, authz.FeedPostPublish, id)
-		if err != nil {
-			return uuid.Nil(), err
-		}
-		if p.Status != StatusDraft {
-			return uuid.Nil(), ErrInvalidState
-		}
-		if err := s.publishable(ctx, o, p); err != nil {
-			return uuid.Nil(), err
-		}
-		now := s.now()
-		review, err := s.needsReview(ctx, o, now)
-		if err != nil {
-			return uuid.Nil(), err
-		}
-		next := p
-		if review {
-			next.Status = StatusPendingReview
-		} else {
-			next.Status, next.PublishedAt = StatusPublished, &now
-		}
-		if next, err = s.posts().UpdatePost(ctx, next); err != nil {
-			return uuid.Nil(), err
-		}
-		if err := s.changed(ctx, p, next); err != nil {
-			return uuid.Nil(), err
-		}
-		if review {
-			s.emit(ctx, domainevent.PostSubmittedForReview{PostID: p.ID, OrgID: p.OrgID}, p.ID)
-		} else {
-			s.emit(ctx, domainevent.PostPublished{PostID: p.ID, OrgID: p.OrgID, Kind: string(p.Kind),
-				Commercial: p.CommercialFlag}, p.ID)
-		}
-		return p.ID, s.d.Audit.Log(ctx, auditEvent(a, authz.FeedPostPublish, next, map[string]any{
-			"status": string(next.Status),
-		}))
+		return id, s.publish(ctx, a, id)
 	})
 	if err != nil {
 		return PostView{}, err
 	}
 	return s.managedView(ctx, a, id)
+}
+
+// publish moves the draft id to published or pending_review in the
+// transaction carried by ctx: publishPost, and the creation that publishes
+// at once (PostInput.Publish). A refusal rolls the caller's writes back.
+func (s *service) publish(ctx context.Context, a authz.Actor, id uuid.UUID) error {
+	p, o, err := s.locked(ctx, a, authz.FeedPostPublish, id)
+	if err != nil {
+		return err
+	}
+	if p.Status != StatusDraft {
+		return ErrInvalidState
+	}
+	if err := s.publishable(ctx, o, p); err != nil {
+		return err
+	}
+	now := s.now()
+	review, err := s.needsReview(ctx, o, now)
+	if err != nil {
+		return err
+	}
+	next := p
+	if review {
+		next.Status = StatusPendingReview
+	} else {
+		next.Status, next.PublishedAt = StatusPublished, &now
+	}
+	if next, err = s.posts().UpdatePost(ctx, next); err != nil {
+		return err
+	}
+	if err := s.changed(ctx, p, next); err != nil {
+		return err
+	}
+	if review {
+		s.emit(ctx, domainevent.PostSubmittedForReview{PostID: p.ID, OrgID: p.OrgID}, p.ID)
+	} else {
+		s.emit(ctx, domainevent.PostPublished{PostID: p.ID, OrgID: p.OrgID, Kind: string(p.Kind),
+			Commercial: p.CommercialFlag}, p.ID)
+	}
+	return s.d.Audit.Log(ctx, auditEvent(a, authz.FeedPostPublish, next, map[string]any{
+		"status": string(next.Status),
+	}))
 }
 
 // publishable checks what publication needs besides the draft status: the

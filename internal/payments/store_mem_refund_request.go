@@ -67,7 +67,7 @@ func (m *MemStore) ListRefundRequests(_ context.Context, f RefundRequestFilter, 
 		case f.OrgID != nil && r.OrgID != *f.OrgID,
 			f.SellerOrgID != nil && r.SellerOrgID != *f.SellerOrgID,
 			f.OrderID != nil && r.OrderID != *f.OrderID,
-			f.Status != "" && r.Status != f.Status,
+			len(f.Statuses) > 0 && !slices.Contains(f.Statuses, r.Status),
 			f.Pending && !r.Status.Pending():
 			continue
 		case after != nil && !f.Oldest && compareTime(r.CreatedAt, r.ID, after.CreatedAt, after.ID) >= 0,

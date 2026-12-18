@@ -45,8 +45,17 @@ func Register(api huma.API, svc Service) {
 		Summary: "List companies",
 		Description: "The public company list (BE-120): active companies only — pending_review, suspended and closed " +
 			"ones are left out, with q and city too (searchOrgs?kind=company also lists suspended ones). q matches name and " +
-			"description (full text) or part of the name. sort=name for A-Z; default newest first.",
+			"description (full text) or part of the name. sector_code keeps the companies of one sector of " +
+			"listCompanySectors (422 for another code). sort=name for A-Z; default newest first.",
 	}, op.Meta{Action: string(authz.OrgsOrgSearch), Surface: op.SurfacePublic}, h.listCompanies)
+
+	op.Register(api, "orgs", huma.Operation{
+		OperationID: "listCompanySectors", Method: http.MethodGet, Path: "/company-sectors",
+		Summary: "List the company sectors",
+		Description: "The sector catalog (BE-243) in display order, other last: the codes createCompany, updateOrg and " +
+			"listCompanies take, with their Turkish and English names. The same for every caller and cacheable " +
+			"(Cache-Control: public).",
+	}, op.Meta{Action: string(authz.OrgsOrgSearch), Surface: op.SurfacePublic}, h.listCompanySectors)
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "createCompany", Method: http.MethodPost, Path: "/companies", DefaultStatus: http.StatusCreated,
@@ -298,14 +307,19 @@ func (h handler) searchOrgs(ctx context.Context, in *searchInput) (*searchOutput
 
 type listCompaniesInput struct {
 	page.Params
-	Q    string `query:"q" maxLength:"100" doc:"Free text, 2-100 characters"`
-	City string `query:"city" maxLength:"60"`
-	Sort string `query:"sort" enum:"name" doc:"name (A-Z); default newest first"`
+	Q      string `query:"q" maxLength:"100" doc:"Free text, 2-100 characters"`
+	City   string `query:"city" maxLength:"60"`
+	Sector string `query:"sector_code" maxLength:"40" doc:"Only the companies of this sector (a code of listCompanySectors)"`
+	Sort   string `query:"sort" enum:"name" doc:"name (A-Z); default newest first"`
 }
 
 func (h handler) listCompanies(ctx context.Context, in *listCompaniesInput) (*searchOutput, error) {
-	q := CompanyListQuery{Q: in.Q, City: in.City, Sort: sortOf(in.Sort), Limit: in.Limit}
-	fp := page.Fingerprint("listCompanies", in.Q, in.City)
+	q := CompanyListQuery{Q: in.Q, City: in.City, Sector: in.Sector, Sort: sortOf(in.Sort), Limit: in.Limit}
+	filter := []string{"listCompanies", in.Q, in.City}
+	if in.Sector != "" { // a cursor without the filter keeps its fingerprint
+		filter = append(filter, in.Sector)
+	}
+	fp := page.Fingerprint(filter...)
 	after, err := cursorOf(in.Cursor, q.Sort, fp)
 	if err != nil {
 		return nil, err
@@ -320,6 +334,28 @@ func (h handler) listCompanies(ctx context.Context, in *listCompaniesInput) (*se
 		out.Body.Items[i] = toCardDTO(v)
 	}
 	out.Body.NextCursor = nextCursor(p, fp)
+	return out, nil
+}
+
+// sectorsCache is the Cache-Control of listCompanySectors, the exception to
+// the API's no-store: the catalog is code, changes with a release only and
+// carries nothing of the caller.
+const sectorsCache = "public, max-age=3600"
+
+type sectorsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         CompanySectorList
+}
+
+func (h handler) listCompanySectors(ctx context.Context, _ *struct{}) (*sectorsOutput, error) {
+	all, err := h.svc.CompanySectors(ctx, authz.ActorOrAnonymous(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := &sectorsOutput{CacheControl: sectorsCache, Body: CompanySectorList{Items: make([]CompanySectorDTO, len(all))}}
+	for i, s := range all {
+		out.Body.Items[i] = CompanySectorDTO(s)
+	}
 	return out, nil
 }
 
@@ -364,7 +400,7 @@ type createCompanyInput struct {
 	Body struct {
 		Name        string `json:"name" minLength:"2" maxLength:"200"`
 		Slug        string `json:"slug,omitempty" maxLength:"80" doc:"Derived from the name when omitted"`
-		SectorCode  string `json:"sector_code" pattern:"^[a-z_]{2,40}$"`
+		SectorCode  string `json:"sector_code" minLength:"2" maxLength:"40" doc:"A code of listCompanySectors (422 otherwise)"`
 		SizeBand    string `json:"size_band" enum:"1-10,11-50,51-200,201-1000,1000+"`
 		WebsiteURL  string `json:"website_url,omitempty" maxLength:"2048" doc:"https:// only"`
 		EmailDomain string `json:"email_domain,omitempty" maxLength:"253" doc:"The company's own e-mail domain (no free e-mail provider); verified at once when the caller's account address is at it, otherwise the reviewer is warned"`
@@ -402,7 +438,7 @@ type updateOrgInput struct {
 		LogoFileID  *string            `json:"logo_file_id,omitempty" doc:"An org_logo upload (createUpload); empty string removes the logo"`
 		WebsiteURL  *string            `json:"website_url,omitempty" maxLength:"2048" doc:"https:// only; empty string clears it"`
 		City        *string            `json:"city,omitempty" maxLength:"60" doc:"Empty string clears it"`
-		SectorCode  *string            `json:"sector_code,omitempty" maxLength:"40" doc:"Companies only"`
+		SectorCode  *string            `json:"sector_code,omitempty" maxLength:"40" doc:"Companies only: a code of listCompanySectors (422 otherwise); the code the company already holds is taken back as it is, even when it is not in the catalog"`
 		SizeBand    *string            `json:"size_band,omitempty" maxLength:"10" doc:"Companies only: 1-10, 11-50, 51-200, 201-1000, 1000+"`
 		EmailDomain *string            `json:"email_domain,omitempty" maxLength:"253" doc:"Companies only; no free e-mail provider. A change resets its verification; a member whose account address is at the domain verifies it."`
 		HQCity      *string            `json:"hq_city,omitempty" maxLength:"60" doc:"Companies only; empty string clears it"`

@@ -148,6 +148,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "adminSetImportedEventStatus", Method: http.MethodPost,
 		Path:    "/admin/ingest/imported-events/{imported_event_id}/status",
 		Summary: "Hide or restore a collected event",
+		Description: "422 ingest.account_opted_out: the owner of the event's account asked that it not be read; its " +
+			"events are not published while the opt-out holds.",
 	}, op.Meta{Action: string(authz.IngestImportedEventModerate), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminSetStatus)
 
@@ -173,39 +175,8 @@ func Register(api huma.API, svc Service) {
 	}, op.Meta{Action: string(authz.IngestImportedClubReview), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminMarkReviewed)
 
-	op.Register(api, "ingest", huma.Operation{
-		OperationID: "adminOptOutSocialAccount", Method: http.MethodPost, Path: "/admin/ingest/social-optouts",
-		Summary: "Stop reading a social account for good",
-		Description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that " +
-			"it not be read (R-006 §4.8): the opt-out is permanent, the " +
-			"account's sources pause (optout) and their public or waiting events are hidden (removal_request). " +
-			"The request's contact details are not stored here.",
-	}, op.Meta{Action: string(authz.IngestSourceUpdate), Surface: op.SurfaceAdmin,
-		Idempotency: op.IdempotencyOptional}, h.adminOptOut)
-
+	registerOptOuts(api, h)
 	registerStats(api, h)
-}
-
-type adminOptOutInput struct {
-	Body struct {
-		Platform string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin,youtube,luma,meetup"`
-		Handle   string `json:"handle" minLength:"1" maxLength:"65" doc:"The account name, with or without @. youtube: the channel ID (UC…); luma: the calendar ID (cal-…) or a page's name; meetup: the group's name in its address"`
-	}
-}
-
-type optOutOutput struct{ Body SocialOptOutDTO }
-
-func (h handler) adminOptOut(ctx context.Context, in *adminOptOutInput) (*optOutOutput, error) {
-	a, err := authz.ActorFrom(ctx)
-	if err != nil {
-		return nil, err
-	}
-	r, err := h.svc.AdminOptOutSocialAccount(ctx, a, OptOutInput{Platform: Platform(in.Body.Platform), Handle: in.Body.Handle})
-	if err != nil {
-		return nil, err
-	}
-	return &optOutOutput{Body: SocialOptOutDTO{Platform: string(r.Platform), Handle: r.Handle, Created: r.Created,
-		SourcesPaused: r.SourcesPaused, EventsHidden: r.EventsHidden}}, nil
 }
 
 type adminBulkAddSocialInput struct {

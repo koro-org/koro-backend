@@ -140,7 +140,8 @@ func (s *service) tooSoon(last map[string]time.Time, host string, gap time.Durat
 	return ok && s.d.Clock.Now().Sub(t) < gap
 }
 
-// claim takes a due source for this run: still enabled and due, its next
+// claim takes a due source for this run: still enabled and due, its account
+// not opted out, its next
 // run moved on (a concurrent tick skips it) and last_fetched_at set now
 // (the host gap of every other tick).
 func (s *service) claim(ctx context.Context, id uuid.UUID) (Source, bool, error) {
@@ -157,6 +158,15 @@ func (s *service) claim(ctx context.Context, id uuid.UUID) (Source, bool, error)
 		now := s.now()
 		if !src.Enabled || src.NextRunAt == nil || src.NextRunAt.After(now) {
 			return nil
+		}
+		// The opt-out paused the source already; this is the second lock.
+		optedOut, err := s.sourceOptedOut(ctx, src)
+		if err != nil {
+			return err
+		}
+		if optedOut {
+			_, err := s.pauseOptedOut(ctx, src.ID)
+			return err
 		}
 		next := now.Add(max(src.Interval(), oneOffLease))
 		src.NextRunAt, src.LastFetchedAt = &next, &now
@@ -405,7 +415,7 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 				slog.Int("fail_count", cur.FailCount))
 		}
 	}
-	if st.pause != nil {
+	if st.pause != nil && deref(cur.PausedReason) != PausedOptOut { // opted out while it ran: that pause stays
 		cur.Enabled, cur.PausedReason = false, st.pause
 	}
 	if err := s.d.Store.UpdateSource(ctx, cur); err != nil {
@@ -460,11 +470,25 @@ func (s *service) yieldWatch(ctx context.Context, cur *Source, yield int) {
 // sinkChildren adds the pages a source named as sources of their own, on
 // its host only: a sitemap's pages as one-off htmlpage sources, the feed a
 // club's page names (Link.Adapter, BE-217) as a recurring one. A page is a
-// run's yield; a known feed is not (the page names it on every run).
+// run's yield; a known feed is not (the page names it on every run). Nothing is
+// added of an account that opted out.
 func (s *service) sinkChildren(ctx context.Context, src Source, links []Link, st *runState) error {
+	if len(links) == 0 {
+		return nil
+	}
+	if out, err := s.sourceOptedOut(ctx, src); err != nil || out {
+		return err
+	}
 	for _, l := range links {
 		u, host, err := ParseSourceURL(l.URL)
 		if err != nil || host != src.Host || u == src.URL {
+			continue
+		}
+		out, err := s.feedOptedOut(ctx, u)
+		if err != nil {
+			return err
+		}
+		if out {
 			continue
 		}
 		now := s.now()
@@ -741,12 +765,15 @@ type sunk struct {
 // how.near, the same event of the club is completed and the sighting kept, a
 // near one waits (possible_duplicate). An event a source moved is still found
 // by its former day. A new event is stored as built (e), held when its text
-// speaks of a change.
+// speaks of a change. Nothing is stored once the source's account opted out.
 func (s *service) sinkEvent(ctx context.Context, src Source, e ImportedEvent, ref recordRef, b *recordBook, how dedupe) (sunk, error) {
 	var out sunk
 	var rec EventRecord
 	recorded := false
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		if ok, err := s.stillRead(ctx, src); err != nil || !ok {
+			return err
+		}
 		follow := func(old ImportedEvent, prev EventRecord) error {
 			var err error
 			rec, recorded, out.changed, err = s.restate(ctx, src, old, prev, e, ref, b)

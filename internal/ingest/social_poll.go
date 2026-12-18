@@ -152,26 +152,8 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 	if over, err := s.overSpendCap(ctx); err != nil || over {
 		return stopSpendCap, err
 	}
-	handles := make([]string, 0, len(srcs))
-	for _, src := range srcs {
-		handles = append(handles, deref(src.Handle))
-	}
-	// The opt-out paused these sources already; this is the second lock.
-	out, err := s.d.Store.OptedOut(ctx, p, handles)
-	if err != nil {
-		return "", err
-	}
 	claimed := make([]Source, 0, len(srcs))
 	for _, src := range srcs {
-		if out[deref(src.Handle)] {
-			if err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-				_, err := s.pauseOptedOut(ctx, src.ID)
-				return err
-			}); err != nil {
-				return "", err
-			}
-			continue
-		}
 		c, ok, err := s.claim(ctx, src.ID)
 		if err != nil {
 			return "", err

@@ -78,7 +78,7 @@ const (
 	// saha testi B-07): a platform admin checks it before it runs again.
 	PausedContentMismatch PausedReason = "content_mismatch"
 	// PausedOptOut: the account's owner asked that it not be read
-	// (ingest_social_optouts, R-006 §4.8); never enabled again.
+	// (ingest_social_optouts, R-006 §4.8); not enabled while that holds.
 	PausedOptOut PausedReason = "optout"
 )
 
@@ -507,8 +507,9 @@ type EventRecord struct {
 func (EventRecord) TableName() string { return "imported_event_records" }
 
 // SocialOptOut is one ingest_social_optouts row: an account whose owner
-// asked that it not be read (R-006 §4.8). Permanent: a source of it never
-// runs again and discovery never adds it back.
+// asked that it not be read (R-006 §4.8). While the row is there no source of it
+// runs and none is added; it goes only when an admin takes the request back
+// (Q-97; optouts.go).
 type SocialOptOut struct {
 	Platform  Platform  `gorm:"column:platform;primaryKey"`
 	Handle    string    `gorm:"column:handle;primaryKey"`

@@ -101,11 +101,14 @@ func (s gormStore) GetSource(ctx context.Context, id uuid.UUID) (Source, error) 
 	return take[Source]("get source", sourceCols, db.Conn(ctx, s.orm).Where("id = ?", id))
 }
 
-// LockSource implements Store.
+// LockSource implements Store. FOR NO KEY UPDATE: a run that holds the source
+// while it stores an event must not block another source's, which may refer to
+// this one (imported_event_sources' foreign key), or the two would deadlock.
 //
 // cross-org: platform sources.
 func (s gormStore) LockSource(ctx context.Context, id uuid.UUID) (Source, error) {
-	return take[Source]("lock source", sourceCols, locked(db.Conn(ctx, s.orm)).Where("id = ?", id))
+	return take[Source]("lock source", sourceCols,
+		db.Conn(ctx, s.orm).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("id = ?", id))
 }
 
 // ListSources implements Store.

@@ -51,6 +51,7 @@ type feedSite struct {
 var (
 	youtubeChannelRe = regexp.MustCompile(`^UC[A-Za-z0-9_-]{22}$`)
 	lumaCalendarRe   = regexp.MustCompile(`^cal-[A-Za-z0-9]{1,60}$`)
+	lumaCalendarPath = regexp.MustCompile(`^/(?:embed/)?calendar/(cal-[A-Za-z0-9]{1,60})(?:/events)?/?$`)
 	lumaPageRe       = regexp.MustCompile(`^/(event/)?[A-Za-z0-9._-]+/?$`)
 	meetupEventRe    = regexp.MustCompile(`^/([a-z]{2}-[A-Z]{2}/)?[^/]+/events/[A-Za-z0-9]+/?$`)
 	localeRe         = regexp.MustCompile(`^[a-z]{2}-[A-Z]{2}$`)
@@ -84,8 +85,10 @@ func youtubeAccount(u *url.URL) (handle, feed string) {
 }
 
 // lumaAccount reads a calendar's iCalendar (…/ics/get?entity=calendar&
-// id=cal-…) and a page's name (luma.com/<name>). A person's feed (another
-// entity) names no account and is no feed.
+// id=cal-…), its page by ID (luma.com/calendar/cal-…, also embedded) and a
+// page's name (luma.com/<name>). Which name an ID has only Luma knows: a
+// calendar read by both is two accounts here. A person's feed (another entity)
+// names no account and is no feed.
 func lumaAccount(u *url.URL) (handle, feed string) {
 	if u.Path == "/ics/get" {
 		id := u.Query().Get("id")
@@ -94,8 +97,11 @@ func lumaAccount(u *url.URL) (handle, feed string) {
 		}
 		return strings.ToLower(id), "https://" + strings.ToLower(u.Hostname()) + "/ics/get?entity=calendar&id=" + id
 	}
+	if m := lumaCalendarPath.FindStringSubmatch(u.Path); m != nil {
+		return strings.ToLower(m[1]), ""
+	}
 	seg := strings.ToLower(firstSegment(u.Path))
-	if !handleRe.MatchString(seg) {
+	if !namesAccount(PlatformLuma, seg) {
 		return "", ""
 	}
 	return seg, ""
@@ -110,7 +116,7 @@ func meetupAccount(u *url.URL) (handle, feed string) {
 		segs = segs[1:]
 	}
 	group := strings.ToLower(segs[0])
-	if !handleRe.MatchString(group) || group == "events" {
+	if !namesAccount(PlatformMeetup, group) {
 		return "", ""
 	}
 	if len(segs) == 3 && segs[1] == "events" && segs[2] == "ical" {
@@ -219,7 +225,7 @@ func (s *service) feedOptedOut(ctx context.Context, raw string) (bool, error) {
 
 // accountSources returns the sources that read an account: the social
 // source with its handle, or every source whose URL names it on its feed
-// platform (its feed, its page).
+// platform (its feed, its page) and the pages those named.
 func (s *service) accountSources(ctx context.Context, p Platform, handle string) ([]Source, error) {
 	i := slices.IndexFunc(feedSites, func(f feedSite) bool { return f.platform == p })
 	if i < 0 {
@@ -228,14 +234,17 @@ func (s *service) accountSources(ctx context.Context, p Platform, handle string)
 	}
 	var out []Source
 	var after *uuid.UUID
+	mine := map[uuid.UUID]bool{}
 	for {
 		srcs, err := s.d.Store.ListSources(ctx, SourceFilter{Domains: feedSites[i].domains}, after, purgeBatch)
 		if err != nil {
 			return nil, err
 		}
 		for _, src := range srcs {
-			if q, h, _ := feedAccountOf(src.URL); q == p && h == handle {
-				out = append(out, src)
+			// By ID: a page comes after the one that named it.
+			q, h := accountOf(src)
+			if q == p && h == handle || src.ParentID != nil && mine[*src.ParentID] {
+				out, mine[src.ID] = append(out, src), true
 			}
 		}
 		if len(srcs) < purgeBatch {

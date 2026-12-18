@@ -2268,6 +2268,36 @@ components:
       required:
         - decision
       type: object
+    AdminWithdrawOptOutInputBody:
+      additionalProperties: false
+      properties:
+        handle:
+          description: The name as adminListSocialOptOuts shows it
+          maxLength: 65
+          minLength: 1
+          type: string
+        platform:
+          enum:
+            - instagram
+            - x
+            - facebook
+            - tiktok
+            - linkedin
+            - youtube
+            - luma
+            - meetup
+          type: string
+        reason:
+          description: mistyped — the wrong account was recorded; owner_returned — the owner wants the account read again
+          enum:
+            - mistyped
+            - owner_returned
+          type: string
+      required:
+        - platform
+        - handle
+        - reason
+      type: object
     AnonExperienceDTO:
       additionalProperties: false
       properties:
@@ -16967,6 +16997,72 @@ components:
         - sources_paused
         - events_hidden
       type: object
+    SocialOptOutItemDTO:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        handle:
+          type: string
+        platform:
+          enum:
+            - instagram
+            - x
+            - facebook
+            - tiktok
+            - linkedin
+            - youtube
+            - luma
+            - meetup
+          type: string
+        sources:
+          description: "The collection sources it holds; 0: never a source, or a mistyped name"
+          format: int64
+          type: integer
+      required:
+        - platform
+        - handle
+        - created_at
+        - sources
+      type: object
+    SocialOptOutList:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/SocialOptOutItemDTO"
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
+    SocialOptOutWithdrawalDTO:
+      additionalProperties: false
+      properties:
+        handle:
+          type: string
+        platform:
+          enum:
+            - instagram
+            - x
+            - facebook
+            - tiktok
+            - linkedin
+            - youtube
+            - luma
+            - meetup
+          type: string
+        sources_paused:
+          description: "The account's sources, still paused (admin): enable them one by one"
+          format: int64
+          type: integer
+      required:
+        - platform
+        - handle
+        - sources_paused
+      type: object
     SourceOrgDTO:
       additionalProperties: false
       properties:
@@ -23059,7 +23155,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/ingest/imported-events/{imported_event_id}/approve:
     post:
-      description: The event (pending_review, or rejected from the queue by a platform admin) becomes public (imported). 409 ingest.invalid_state for any other status.
+      description: The event (pending_review, or rejected from the queue by a platform admin) becomes public (imported). 409 ingest.invalid_state for any other status; 422 ingest.account_opted_out when the owner of its account asked that it not be read.
       operationId: adminApproveImportedEvent
       parameters:
         - in: path
@@ -23139,6 +23235,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/ingest/imported-events/{imported_event_id}/status:
     post:
+      description: "422 ingest.account_opted_out: the owner of the event's account asked that it not be read; its events are not published while the opt-out holds."
       operationId: adminSetImportedEventStatus
       parameters:
         - in: path
@@ -23299,8 +23396,69 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: admin
   /api/v1/admin/ingest/social-optouts:
+    get:
+      description: "The newest first. sources is how many collection sources the opt-out holds: 0 for an account that was never a source, or whose name was mistyped."
+      operationId: adminListSocialOptOuts
+      parameters:
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+        - explode: false
+          in: query
+          name: platform
+          schema:
+            enum:
+              - instagram
+              - x
+              - facebook
+              - tiktok
+              - linkedin
+              - youtube
+              - luma
+              - meetup
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialOptOutList"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List the accounts that asked not to be read
+      tags:
+        - ingest
+      x-koro-action: ingest.source.list
+      x-koro-rate-limit: read_default
+      x-koro-surface: admin
     post:
-      description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that it not be read (R-006 §4.8): the opt-out is permanent, the account's sources pause (optout) and their public or waiting events are hidden (removal_request). The request's contact details are not stored here."
+      description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that it not be read (R-006 §4.8): the opt-out holds until adminWithdrawSocialOptOut takes it back, the account's sources pause (optout) and their public or waiting events are hidden (removal_request). A name that cannot be an account of the platform is 422 on body.handle (YouTube: the channel ID, not the @name). A Luma calendar read by its ID and by its page's name needs both. The request's contact details are not stored here."
       operationId: adminOptOutSocialAccount
       requestBody:
         content:
@@ -23327,6 +23485,42 @@ paths:
         - sessionCookie: []
         - bearerAuth: []
       summary: Stop reading a social account for good
+      tags:
+        - ingest
+      x-koro-action: ingest.source.update
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: admin
+      x-koro-terms-gate: enforced
+  /api/v1/admin/ingest/social-optouts/withdraw:
+    post:
+      description: "It was mistyped, or the owner wants the account read again: the entry is deleted. Nothing is published or read by itself: the account's sources stay paused (now admin) until adminUpdateIngestSource enables them, its hidden events stay hidden until adminSetImportedEventStatus restores them. 404 when the account is not on the list."
+      operationId: adminWithdrawSocialOptOut
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminWithdrawOptOutInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialOptOutWithdrawalDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Take back an opt-out
       tags:
         - ingest
       x-koro-action: ingest.source.update

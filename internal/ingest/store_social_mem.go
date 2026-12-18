@@ -184,6 +184,36 @@ func (s *MemStore) InsertOptOut(_ context.Context, o SocialOptOut) (bool, error)
 	return true, nil
 }
 
+// compareOptOuts orders opt-outs by (created_at, platform, handle).
+func compareOptOuts(a, b OptOutAfter) int {
+	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.Handle, b.Handle))
+}
+
+// ListOptOuts implements Store.
+func (s *MemStore) ListOptOuts(_ context.Context, f OptOutFilter, after *OptOutAfter, limit int) ([]SocialOptOut, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []SocialOptOut
+	for _, o := range s.social.optouts {
+		if f.Platform != "" && o.Platform != f.Platform || after != nil && compareOptOuts(OptOutAfter(o), *after) >= 0 {
+			continue
+		}
+		out = append(out, o)
+	}
+	slices.SortFunc(out, func(a, b SocialOptOut) int { return compareOptOuts(OptOutAfter(b), OptOutAfter(a)) })
+	return head(out, limit), nil
+}
+
+// DeleteOptOut implements Store.
+func (s *MemStore) DeleteOptOut(_ context.Context, p Platform, handle string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := socialRowKey{p, handle}
+	_, ok := s.social.optouts[k]
+	delete(s.social.optouts, k)
+	return ok, nil
+}
+
 // ForgetSourcePosts implements Store.
 func (s *MemStore) ForgetSourcePosts(_ context.Context, sourceID uuid.UUID) (int, error) {
 	s.mu.Lock()

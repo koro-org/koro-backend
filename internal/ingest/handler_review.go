@@ -18,7 +18,8 @@ func registerReview(api huma.API, h handler) {
 		Path:    "/admin/ingest/imported-events/{imported_event_id}/approve",
 		Summary: "Approve a collected event of the review queue",
 		Description: "The event (pending_review, or rejected from the queue by a platform admin) becomes public " +
-			"(imported). 409 ingest.invalid_state for any other status.",
+			"(imported). 409 ingest.invalid_state for any other status; 422 ingest.account_opted_out when the owner " +
+			"of its account asked that it not be read.",
 	}, op.Meta{Action: string(authz.IngestImportedEventModerate), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminApprove)
 

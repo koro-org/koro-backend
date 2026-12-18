@@ -1,5 +1,5 @@
 # Authz matrix of the ingest module (03 §5.25, 04 §2.25 doc patches; BE-210, BE-211, BE-231, BE-233, BE-221,
-# BE-222). 24 operations × 18 personas.
+# BE-222, BE-253). 26 operations × 18 personas.
 # The collected events are public (P): every persona — anonymous included — lists and reads them and may ask
 # that one be removed (202; it is hidden at once). The suggestions are the club's management surface (03 §3.6):
 # the club's club_admin lists, promotes (an ordinary draft, events.event.create) and rejects; a club member
@@ -256,6 +256,22 @@ operations:
     action: ingest.source.update
     body: bodies/ingest/optout.json
     expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+
+  # BE-253: the accounts that opted out (ingest.source.list, like the sources they hold).
+  adminListSocialOptOuts:
+    method: GET
+    path: /api/v1/admin/ingest/social-optouts
+    action: ingest.source.list
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 200 }
+
+  # BE-253: an opt-out taken back (ingest.source.update, like recording one). The body names an account that is not on
+  # the list, so every persona's run leaves nothing behind.
+  adminWithdrawSocialOptOut:
+    method: POST
+    path: /api/v1/admin/ingest/social-optouts/withdraw
+    action: ingest.source.update
+    body: bodies/ingest/optout_withdraw.json
+    expect: { anonymous: 401, "@no_platform_role_ing": 403, "@other_staff_ing": 403, platform_admin: 404 }
 
   # BE-222: many clubs' social accounts at once (ingest.source.create). The body's club name matches no club, so
   # the row is skipped and reported (200) and every persona's run leaves nothing behind.

@@ -251,6 +251,18 @@ func TestSocialPoster_DeletedWithItsReference(t *testing.T) {
 			t.Fatalf("event = %+v", got)
 		}
 	})
+	t.Run("opt-out after a rejection", func(t *testing.T) { // BE-253
+		t.Parallel()
+		p, e, f := setup(t)
+		if err := p.store.SetReviewDecision(t.Context(), e.ID, ingest.StatusRejected, new(ingest.RejectOther)); err != nil {
+			t.Fatal(err)
+		}
+		p.optOut(t, ingest.PlatformInstagram, "robotik")
+		p.gone(t, f)
+		if got := p.event(t, e.ID); got.ImageFileID != nil || got.Status != ingest.StatusRejected {
+			t.Fatalf("event = %+v", got)
+		}
+	})
 	t.Run("admin delete", func(t *testing.T) {
 		t.Parallel()
 		p, e, f := setup(t)

@@ -204,6 +204,42 @@ func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, worl
 			}
 		}
 
+		// BE-253: the list, newest first; rows of one moment by platform and
+		// name in byte order ('-' before '_'), each page after the last row's key.
+		at := t0.Add(240 * time.Hour)
+		want := []ingest.SocialOptOut{
+			{Platform: ingest.PlatformX, Handle: "a_" + h, CreatedAt: at.Add(time.Hour)},
+			{Platform: ingest.PlatformYouTube, Handle: "l_" + h, CreatedAt: at},
+			{Platform: ingest.PlatformYouTube, Handle: "l-" + h, CreatedAt: at},
+			{Platform: ingest.PlatformMeetup, Handle: "z_" + h, CreatedAt: at},
+		}
+		for _, i := range []int{2, 0, 3, 1} {
+			if _, err := st.InsertOptOut(ctx, want[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// From just before the first: the other rows are stamped by the store.
+		after := &ingest.OptOutAfter{Platform: ingest.PlatformX, Handle: "a_" + h, CreatedAt: at.Add(2 * time.Hour)}
+		for i, w := range want {
+			got, err := st.ListOptOuts(ctx, ingest.OptOutFilter{}, after, 1)
+			if err != nil || len(got) != 1 || got[0].Platform != w.Platform || got[0].Handle != w.Handle || !got[0].CreatedAt.Equal(w.CreatedAt) {
+				t.Fatalf("opt-out %d = %+v %v, want %+v", i, got, err, w)
+			}
+			after = new(ingest.OptOutAfter(got[0]))
+		}
+		if got, err := st.ListOptOuts(ctx, ingest.OptOutFilter{Platform: ingest.PlatformMeetup}, nil, 100); err != nil || len(got) != 2 {
+			t.Fatalf("of a platform = %+v %v", got, err)
+		}
+		if gone, err := st.DeleteOptOut(ctx, ingest.PlatformX, want[1].Handle); err != nil || gone {
+			t.Fatalf("delete of another platform's = %v %v", gone, err)
+		}
+		if gone, err := st.DeleteOptOut(ctx, ingest.PlatformYouTube, want[1].Handle); err != nil || !gone {
+			t.Fatalf("delete = %v %v", gone, err)
+		}
+		if out, _ := st.OptedOut(ctx, ingest.PlatformYouTube, []string{want[1].Handle, want[2].Handle}); len(out) != 1 || !out[want[2].Handle] {
+			t.Fatalf("after the delete = %v", out)
+		}
+
 		// BE-225: the sources on a domain, its subdomains included.
 		domain := "d" + strings.ReplaceAll(next(), "_", "-") + ".example.org"
 		hosts := []string{domain, "api." + domain, "not" + domain}

@@ -72,7 +72,8 @@ func (s *service) adminView(ctx context.Context, e ImportedEvent) (EventView, er
 // queue, or one a platform admin rejected from it, becomes public
 // (imported). Any other state is 409: an imported event is public already,
 // a hidden one is restored with the status operation, a club's own
-// decision (promoted, rejected without a reject reason) stands.
+// decision (promoted, rejected without a reject reason) stands. An event of an
+// account that opted out is 422 (BE-253, optouts.go).
 func (s *service) AdminApproveImportedEvent(ctx context.Context, a authz.Actor, id uuid.UUID) (EventView, error) {
 	return s.decide(ctx, a, id, StatusImported, nil)
 }
@@ -94,7 +95,7 @@ func (s *service) decide(ctx context.Context, a authz.Actor, id uuid.UUID, to St
 	}
 	var out ImportedEvent
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		e, err := s.d.Store.LockEvent(ctx, id)
+		e, optedOut, err := s.lockToPublish(ctx, id)
 		if errors.Is(err, errNotFound) {
 			return ErrNotFound
 		}
@@ -103,6 +104,9 @@ func (s *service) decide(ctx context.Context, a authz.Actor, id uuid.UUID, to St
 		}
 		if !decidable(e, to) {
 			return ErrInvalidState
+		}
+		if to == StatusImported && optedOut {
+			return ErrAccountOptedOut
 		}
 		if err := s.d.Store.SetReviewDecision(ctx, id, to, reject); err != nil {
 			return err

@@ -262,7 +262,13 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 				if !runnable(s.d.Adapters[src.Adapter]) {
 					return ErrNotFetchable
 				}
-				if src.PausedReason != nil && *src.PausedReason == PausedOptOut {
+				// The list decides, not paused_reason alone: a run under way
+				// may have paused the source for another reason since.
+				out, err := s.sourceOptedOut(ctx, src)
+				if err != nil {
+					return err
+				}
+				if out || src.PausedReason != nil && *src.PausedReason == PausedOptOut {
 					return ErrAccountOptedOut
 				}
 				now := s.now()
@@ -363,7 +369,8 @@ func (s *service) AdminListImportedEvents(ctx context.Context, a authz.Actor, q 
 // AdminSetEventStatus implements Service: hidden (admin) or imported
 // (restores a hidden event, a removal request's included, or approves one
 // pending review: the queue of Q-82, BE-216). A promoted or rejected event
-// is the club's decision: 409.
+// is the club's decision: 409. An event of an account that opted out is never
+// public again: 422 (BE-253, optouts.go).
 func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uuid.UUID, st Status) (EventView, error) {
 	if err := authz.Can(ctx, a, authz.IngestImportedEventModerate, adminSurface); err != nil {
 		return EventView{}, err
@@ -373,7 +380,7 @@ func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uui
 	}
 	var out ImportedEvent
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		e, err := s.d.Store.LockEvent(ctx, id)
+		e, optedOut, err := s.lockToPublish(ctx, id)
 		if errors.Is(err, errNotFound) {
 			return ErrNotFound
 		}
@@ -382,6 +389,9 @@ func (s *service) AdminSetEventStatus(ctx context.Context, a authz.Actor, id uui
 		}
 		if e.Status != StatusImported && e.Status != StatusHidden && e.Status != StatusPendingReview {
 			return ErrInvalidState
+		}
+		if st == StatusImported && optedOut {
+			return ErrAccountOptedOut
 		}
 		var reason *HiddenReason
 		if st == StatusHidden {

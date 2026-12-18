@@ -93,7 +93,7 @@ func socialProfile(a AdapterName, raw string) (link, handle string, ok bool) {
 		}
 		return "https://www.instagram.com/" + h + "/", h, true
 	case PlatformX:
-		if !xHandleRe.MatchString(seg) || seg == "home" || seg == "i" || seg == "search" {
+		if !namesAccount(p, seg) {
 			return "", "", false
 		}
 		return "https://x.com/" + seg, seg, true
@@ -101,18 +101,18 @@ func socialProfile(a AdapterName, raw string) (link, handle string, ok bool) {
 		if seg == "profile.php" {
 			seg = u.Query().Get("id")
 		}
-		if !facebookHandleRe.MatchString(seg) || strings.Contains(strings.Join(facebookPaths, " "), seg) {
+		if !namesAccount(p, seg) {
 			return "", "", false
 		}
 		return "https://www.facebook.com/" + seg, seg, true
 	case PlatformTikTok:
-		if !tiktokHandleRe.MatchString(seg) {
+		if !strings.HasPrefix(seg, "@") || !namesAccount(p, seg[1:]) {
 			return "", "", false
 		}
 		return "https://www.tiktok.com/" + seg, strings.TrimPrefix(seg, "@"), true
 	case PlatformLinkedIn:
 		parts := strings.Split(strings.Trim(strings.ToLower(u.Path), "/"), "/")
-		if len(parts) < 2 || parts[0] != "company" || !linkedinHandleRe.MatchString(parts[1]) {
+		if len(parts) < 2 || parts[0] != "company" || !namesAccount(p, parts[1]) {
 			return "", "", false
 		}
 		return "https://www.linkedin.com/company/" + parts[1] + "/", parts[1], true
@@ -161,23 +161,24 @@ type OptOutResult struct {
 // not be read, a social account or one of a feed platform (feed_sites.go: a
 // Luma calendar, a Meetup group, a YouTube channel; R-006 §4.8;
 // ingest.source.update: a platform admin acting on the owner's request): the
-// opt-out is permanent, the account's sources
+// opt-out holds until it is taken back (AdminWithdrawOptOut), the account's sources
 // pause (optout), their events that are public or waiting are hidden
 // (removal_request) and what they left elsewhere (the processed posts, the
 // sightings of other sources' events) is deleted, in one transaction with
 // the audit records (one per
 // paused source; the opt-out's own record names the platform only). The
-// request's contact details are never stored here.
+// request's contact details are never stored here. A name the platform does
+// not give (a YouTube @name) would stop nothing: 422 on the field.
 func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, in OptOutInput) (OptOutResult, error) {
 	if err := authz.Can(ctx, a, authz.IngestSourceUpdate, adminSurface); err != nil {
 		return OptOutResult{}, err
 	}
-	handle := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(in.Handle)), "@")
+	handle := accountName(in.Handle)
 	switch {
 	case !slices.Contains(OptOutPlatforms(), in.Platform):
 		return OptOutResult{}, problem.Field("body.platform", "unknown platform")
-	case !handleRe.MatchString(handle):
-		return OptOutResult{}, problem.Field("body.handle", "is not an account name")
+	case !namesAccount(in.Platform, handle):
+		return OptOutResult{}, problem.Field("body.handle", accountShapes[in.Platform])
 	}
 	out := OptOutResult{Platform: in.Platform, Handle: handle}
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
@@ -228,7 +229,7 @@ const resourceOptOut = "ingest_social_optout"
 // maxAccountSources bounds the sources of one account (one per adapter).
 const maxAccountSources = 20
 
-// pauseOptedOut pauses a source for good (optout).
+// pauseOptedOut pauses a source while its opt-out holds (optout).
 func (s *service) pauseOptedOut(ctx context.Context, id uuid.UUID) (bool, error) {
 	src, err := s.d.Store.LockSource(ctx, id)
 	if errors.Is(err, errNotFound) {
@@ -246,26 +247,33 @@ func (s *service) pauseOptedOut(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // hideSourceEvents hides a source's events that are public or waiting for
-// review (removal_request: the account's owner asked), deletes their copied
-// posters (BE-238; a acts) and returns how many.
+// review (removal_request: the account's owner asked) and returns how many.
+// One the source had withdrawn is hidden by the request too, or another source
+// that states it could bring it back (BE-253). The posters copied from the
+// account go with all of them (BE-238; a acts); an event the club made its own
+// is the club's.
 func (s *service) hideSourceEvents(ctx context.Context, a authz.Actor, id uuid.UUID) (int, error) {
 	n := 0
 	var after *EventAfter
 	reason := HiddenByRequest
 	for {
 		evs, err := s.d.Store.ListEvents(ctx, EventFilter{SourceID: &id,
-			Statuses: []Status{StatusImported, StatusPendingReview}}, after, purgeBatch)
+			Statuses: []Status{StatusImported, StatusPendingReview, StatusHidden, StatusRejected}}, after, purgeBatch)
 		if err != nil {
 			return n, err
 		}
 		for _, e := range evs {
-			if err := s.d.Store.SetEventStatus(ctx, e.ID, StatusHidden, &reason, nil); err != nil {
-				return n, err
+			if listed(e) || withdrawn(e) {
+				if err := s.d.Store.SetEventStatus(ctx, e.ID, StatusHidden, &reason, nil); err != nil {
+					return n, err
+				}
 			}
 			if err := s.dropPoster(ctx, a, e); err != nil {
 				return n, err
 			}
-			n++
+			if listed(e) {
+				n++
+			}
 		}
 		if len(evs) < purgeBatch {
 			return n, nil

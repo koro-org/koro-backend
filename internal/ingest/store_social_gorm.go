@@ -143,6 +143,37 @@ func (s gormStore) InsertOptOut(ctx context.Context, o SocialOptOut) (bool, erro
 	return res.RowsAffected == 1, nil
 }
 
+// ListOptOuts implements Store.
+//
+// cross-org: the platform's opt-out list.
+func (s gormStore) ListOptOuts(ctx context.Context, f OptOutFilter, after *OptOutAfter, limit int) ([]SocialOptOut, error) {
+	q := db.Conn(ctx, s.orm).Select("platform, handle, created_at")
+	if f.Platform != "" {
+		q = q.Where("platform = ?", string(f.Platform))
+	}
+	if after != nil {
+		q = q.Where(`( created_at, platform COLLATE "C", handle COLLATE "C") < ( ?, ?, ?)`,
+			after.CreatedAt, string(after.Platform), after.Handle)
+	}
+	var out []SocialOptOut
+	err := q.Order(`created_at DESC, platform COLLATE "C" DESC, handle COLLATE "C" DESC`).Limit(limit).Find(&out).Error
+	if err != nil {
+		return nil, wrap("list opt-outs", err)
+	}
+	return out, nil
+}
+
+// DeleteOptOut implements Store.
+//
+// cross-org: the platform's opt-out list.
+func (s gormStore) DeleteOptOut(ctx context.Context, p Platform, handle string) (bool, error) {
+	res := db.Conn(ctx, s.orm).Exec(`DELETE FROM ingest_social_optouts WHERE platform = ? AND handle = ?`, string(p), handle)
+	if res.Error != nil {
+		return false, wrap("delete opt-out", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // ForgetSourcePosts implements Store.
 //
 // cross-org: an opted-out account's rows.

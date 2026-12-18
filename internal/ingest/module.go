@@ -171,6 +171,13 @@ type Service interface {
 	// (ingest.source.update; BE-221): an account's owner asked that it not
 	// be read.
 	AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, in OptOutInput) (OptOutResult, error)
+	// AdminListOptOuts is adminListSocialOptOuts (ingest.source.list; BE-253):
+	// the accounts that opted out, newest first.
+	AdminListOptOuts(ctx context.Context, a authz.Actor, q OptOutQuery) (OptOutPage, error)
+	// AdminWithdrawOptOut is adminWithdrawSocialOptOut (ingest.source.update;
+	// BE-253): a mistyped opt-out, or one whose owner returned, is taken back;
+	// nothing becomes public and no source starts by itself.
+	AdminWithdrawOptOut(ctx context.Context, a authz.Actor, in WithdrawInput) (WithdrawResult, error)
 }
 
 // Config is the module's settings (config.Ingest, read by cmd/koro).

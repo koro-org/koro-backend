@@ -331,6 +331,27 @@ type SocialOptOutDTO struct {
 	EventsHidden  int    `json:"events_hidden"`
 }
 
+// SocialOptOutItemDTO is one account that asked not to be read (BE-253).
+type SocialOptOutItemDTO struct {
+	Platform  string    `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin,youtube,luma,meetup"`
+	Handle    string    `json:"handle"`
+	CreatedAt time.Time `json:"created_at"`
+	Sources   int       `json:"sources" doc:"The collection sources it holds; 0: never a source, or a mistyped name"`
+}
+
+// SocialOptOutList is a page of them.
+type SocialOptOutList struct {
+	Items      []SocialOptOutItemDTO `json:"items"`
+	NextCursor string                `json:"next_cursor,omitempty"`
+}
+
+// SocialOptOutWithdrawalDTO says what taking an opt-out back left (BE-253).
+type SocialOptOutWithdrawalDTO struct {
+	Platform      string `json:"platform" enum:"instagram,x,facebook,tiktok,linkedin,youtube,luma,meetup"`
+	Handle        string `json:"handle"`
+	SourcesPaused int    `json:"sources_paused" doc:"The account's sources, still paused (admin): enable them one by one"`
+}
+
 // BulkSocialSourceDTO is one row of adminBulkAddSocialSources (BE-222).
 type BulkSocialSourceDTO struct {
 	UniversityID string `json:"university_id" format:"uuid"`

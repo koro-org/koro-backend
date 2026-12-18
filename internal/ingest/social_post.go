@@ -150,9 +150,15 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 		}
 		s.m.post(string(outcome))
 		res.Posts++
-		if err := s.d.Store.UpsertSocialPost(ctx, SocialPostRow{Platform: p, ExternalID: post.ExternalID, SourceID: src.ID,
-			PostedAt: post.PostedAt, CaptionSHA256: sum[:], ProcessedAt: s.now(), Outcome: outcome}); err != nil {
-			return cursor, "", err
+		read := false
+		if err := s.d.Tx.WithTx(ctx, func(ctx context.Context) (err error) {
+			if read, err = s.stillRead(ctx, src); err != nil || !read {
+				return err
+			}
+			return s.d.Store.UpsertSocialPost(ctx, SocialPostRow{Platform: p, ExternalID: post.ExternalID, SourceID: src.ID,
+				PostedAt: post.PostedAt, CaptionSHA256: sum[:], ProcessedAt: s.now(), Outcome: outcome})
+		}); err != nil || !read {
+			return cursor, "", err // !read: the account opted out meanwhile, its other posts are not read
 		}
 		t := post.PostedAt
 		cursor = &t

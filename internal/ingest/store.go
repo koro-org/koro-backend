@@ -24,6 +24,7 @@ type Store interface {
 	RecordStore
 	UsageStore
 	SocialStore
+	OptOutStore
 }
 
 // SourceFilter narrows ListSources (adminListIngestSources).
@@ -50,7 +51,8 @@ type SourceStore interface {
 	InsertSource(ctx context.Context, s Source) (row Source, created bool, err error)
 	// GetSource returns a source or errNotFound.
 	GetSource(ctx context.Context, id uuid.UUID) (Source, error)
-	// LockSource returns a source FOR UPDATE (in a transaction) or errNotFound.
+	// LockSource returns a source locked against other writers (in a
+	// transaction; a row that refers to it may still be written) or errNotFound.
 	LockSource(ctx context.Context, id uuid.UUID) (Source, error)
 	// ListSources returns the sources after the ID after (creation order).
 	ListSources(ctx context.Context, f SourceFilter, after *uuid.UUID, limit int) ([]Source, error)
@@ -255,7 +257,7 @@ type ReviewQueueStore interface {
 
 // SocialStore persists what the social collection keeps (BE-221; 000196):
 // the processed posts (no text: key, time, caption hash, outcome), the
-// other sources of a merged event and the accounts that opted out.
+// other sources of a merged event.
 type SocialStore interface {
 	// DueSocialSources returns the enabled social sources of adapters whose
 	// next_run_at is at or before now, earliest first (DueSources never
@@ -274,13 +276,24 @@ type SocialStore interface {
 	AddEventSource(ctx context.Context, r ImportedEventSource) error
 	// ListEventSources returns the other sources of an event, oldest first.
 	ListEventSources(ctx context.Context, eventID uuid.UUID) ([]ImportedEventSource, error)
-	// OptedOut returns the handles of p among handles that opted out.
-	OptedOut(ctx context.Context, p Platform, handles []string) (map[string]bool, error)
-	// InsertOptOut records an opt-out; created is false when it existed.
-	InsertOptOut(ctx context.Context, o SocialOptOut) (created bool, err error)
 	// ForgetSourcePosts deletes what a source's account left: its
 	// processed posts, its sightings of other sources' events and its
 	// records (an opt-out; Meta Platform Terms 3.d: delete on request). It returns how
 	// many rows went.
 	ForgetSourcePosts(ctx context.Context, sourceID uuid.UUID) (int, error)
+}
+
+// OptOutStore persists ingest_social_optouts (BE-221, BE-225; optouts.go): the
+// accounts whose owner asked that they not be read.
+type OptOutStore interface {
+	// OptedOut returns the handles of p among handles that opted out.
+	OptedOut(ctx context.Context, p Platform, handles []string) (map[string]bool, error)
+	// InsertOptOut records an opt-out; created is false when it existed.
+	InsertOptOut(ctx context.Context, o SocialOptOut) (created bool, err error)
+	// ListOptOuts returns the opt-outs matching f after after, newest first
+	// (BE-253).
+	ListOptOuts(ctx context.Context, f OptOutFilter, after *OptOutAfter, limit int) ([]SocialOptOut, error)
+	// DeleteOptOut takes an opt-out back; deleted is false when there was none
+	// (BE-253).
+	DeleteOptOut(ctx context.Context, p Platform, handle string) (deleted bool, err error)
 }

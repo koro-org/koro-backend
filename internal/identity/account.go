@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log/slog"
+	"time"
 	"uuid"
 
 	"golang.org/x/text/unicode/norm"
@@ -207,18 +208,10 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 		if err != nil {
 			return err
 		}
-		cur.PasswordHash, cur.FailedLogins, cur.LockedUntil = hash, 0, nil
-		if err := s.users().UpdateUser(ctx, cur); err != nil {
-			return err
-		}
-		if err := s.closeResetGrants(ctx, u.ID, s.now()); err != nil {
-			return err
-		}
-		n, err := s.sessions().RevokeUserSessions(ctx, u.ID, &keep, s.now(), RevokePasswordChange)
+		n, err := s.setPassword(ctx, cur, hash, &keep, s.now())
 		if err != nil {
 			return err
 		}
-		s.notifyUser(ctx, u.ID, NoticePasswordChanged)
 		return s.d.Audit.Log(ctx, event(authz.IdentityPasswordChange, audit.Success, resourceUser, u.ID,
 			map[string]any{audit.MetaReauth: kind, "sessions_revoked": n}).By(a))
 	})
@@ -227,6 +220,50 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "password changed", slog.String("user_id", u.ID.String()))
 	return nil
+}
+
+// setPassword sets hash as the password of cur, an account its caller locked
+// (LockUser), in the transaction carried by ctx, and returns how many
+// sessions closed. Every way to set a password ends here (changeMyPassword,
+// the e-mail link, the reset by SMS in one step or two; BE-241): the failed
+// sign-ins and the lock end, every open proof of a password reset closes
+// (closeResetProofs: a link or a code someone asked for before the change
+// must not undo it), every session but keep (nil: every one) closes with
+// password_change and the holder is told.
+func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *uuid.UUID, now time.Time) (int, error) {
+	cur.PasswordHash, cur.FailedLogins, cur.LockedUntil = hash, 0, nil
+	if err := s.users().UpdateUser(ctx, cur); err != nil {
+		return 0, err
+	}
+	if err := s.closeResetProofs(ctx, cur.ID, now); err != nil {
+		return 0, err
+	}
+	n, err := s.sessions().RevokeUserSessions(ctx, cur.ID, keep, now, RevokePasswordChange)
+	if err != nil {
+		return 0, err
+	}
+	s.notifyUser(ctx, cur.ID, NoticePasswordChanged)
+	return n, nil
+}
+
+// closeResetProofs closes everything that could still set a new password of
+// userID without the old one, in the transaction carried by ctx: the open
+// e-mail reset link, the open SMS reset code and the open reset grant
+// (BE-240, BE-241). It runs when the password changes (setPassword) and when
+// the account's address does (ConfirmEmailChange).
+//
+// Lock order of the reset proofs: the account's row first (LockUser), then
+// its e-mail tokens, then its SMS codes. Every transaction that opens,
+// spends or deletes a reset proof follows it (issueToken, consumeToken,
+// RequestPasswordResetSMS, VerifyPasswordResetSMS, setPasswordBySMS, the
+// erasure), so a reset and a password change of one account wait for each
+// other instead of deadlocking, and a proof opened while the password
+// changes is either closed by the change or newer than it.
+func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
+	if err := s.emailTokens().CloseOpenTokens(ctx, userID, PurposePasswordReset, at); err != nil {
+		return err
+	}
+	return s.closeSMSResetProofs(ctx, userID, at)
 }
 
 // RequestPasswordReset implements Service (requestPasswordReset): 202 for
@@ -280,26 +317,18 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 		return err // before the transaction: the token stays unused
 	}
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		cur, err := s.consumeToken(ctx, t.ID, PurposePasswordReset)
+		cur, err := s.consumeToken(ctx, t, PurposePasswordReset)
 		if err != nil {
 			return err
 		}
 		now := s.now()
-		cur.PasswordHash, cur.FailedLogins, cur.LockedUntil = hash, 0, nil
 		if cur.Status == StatusPendingEmail {
 			cur.Status, cur.EmailVerifiedAt = StatusActive, &now
 		}
-		if err := s.users().UpdateUser(ctx, cur); err != nil {
-			return err
-		}
-		if err := s.closeResetGrants(ctx, cur.ID, now); err != nil {
-			return err
-		}
-		n, err := s.sessions().RevokeUserSessions(ctx, cur.ID, nil, now, RevokePasswordChange)
+		n, err := s.setPassword(ctx, cur, hash, nil, now)
 		if err != nil {
 			return err
 		}
-		s.notifyUser(ctx, cur.ID, NoticePasswordChanged)
 		return s.d.Audit.Log(ctx, byUser(event(authz.IdentityPasswordReset, audit.Success, resourceUser, cur.ID,
 			map[string]any{"token_id": t.ID.String(), "sessions_revoked": n}), cur.ID))
 	})
@@ -347,7 +376,7 @@ func (s *service) ConfirmEmail(ctx context.Context, a authz.Actor, raw string) e
 func (s *service) confirmEmailTx(ctx context.Context, t EmailToken, edu signupEdu) (*EduRecord, error) {
 	var verified *EduRecord
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		u, err := s.consumeToken(ctx, t.ID, PurposeAccountEmail)
+		u, err := s.consumeToken(ctx, t, PurposeAccountEmail)
 		if err != nil {
 			return err
 		}
@@ -447,7 +476,11 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 	})
 }
 
-// ConfirmEmailChange implements Service (confirmEmailChange).
+// ConfirmEmailChange implements Service (confirmEmailChange): the new address
+// replaces the old one, the open e-mail change tokens and every open proof of
+// a password reset close in the same transaction (closeResetProofs), and the
+// holder is told. It is the only way an account's address changes: the
+// erasure (privacy.go) deletes the tokens and the codes with it.
 func (s *service) ConfirmEmailChange(ctx context.Context, a authz.Actor, raw string) error {
 	if err := authz.Can(ctx, a, authz.IdentityEmailChangeConfirm, publicUser); err != nil {
 		return err
@@ -461,7 +494,7 @@ func (s *service) ConfirmEmailChange(ctx context.Context, a authz.Actor, raw str
 		return ErrInvalidToken
 	}
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		u, err := s.consumeToken(ctx, t.ID, PurposeEmailChange)
+		u, err := s.consumeToken(ctx, t, PurposeEmailChange)
 		if err != nil {
 			return err
 		}
@@ -476,6 +509,11 @@ func (s *service) ConfirmEmailChange(ctx context.Context, a authz.Actor, raw str
 			return err
 		}
 		if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, PurposeEmailChange, now); err != nil {
+			return err
+		}
+		// A reset link sent to the address the account just left must not
+		// set its password.
+		if err := s.closeResetProofs(ctx, u.ID, now); err != nil {
 			return err
 		}
 		s.notifyUser(ctx, u.ID, NoticeEmailChanged)
@@ -517,11 +555,16 @@ func (s *service) findToken(ctx context.Context, raw string, purpose TokenPurpos
 	return t, u, nil
 }
 
-// consumeToken locks the token and its account in the transaction
-// carried by ctx, re-checks them and marks the token used (single use: a
-// concurrent second confirmation finds it consumed).
-func (s *service) consumeToken(ctx context.Context, id uuid.UUID, purpose TokenPurpose) (User, error) {
-	t, err := s.emailTokens().LockEmailToken(ctx, id)
+// consumeToken locks the account of found, a token findToken returned, and
+// then the token itself (the lock order of closeResetProofs) in the
+// transaction carried by ctx, re-checks them and marks the token used
+// (single use: a concurrent second confirmation finds it consumed).
+func (s *service) consumeToken(ctx context.Context, found EmailToken, purpose TokenPurpose) (User, error) {
+	u, err := s.users().LockUser(ctx, found.UserID)
+	if err != nil {
+		return User{}, err
+	}
+	t, err := s.emailTokens().LockEmailToken(ctx, found.ID)
 	switch {
 	case isNotFound(err):
 		return User{}, ErrInvalidToken
@@ -529,19 +572,15 @@ func (s *service) consumeToken(ctx context.Context, id uuid.UUID, purpose TokenP
 		return User{}, err
 	}
 	now := s.now()
-	if t.Purpose != purpose || t.ConsumedAt != nil || !now.Before(t.ExpiresAt) {
+	if t.UserID != u.ID || t.Purpose != purpose || t.ConsumedAt != nil || !now.Before(t.ExpiresAt) {
 		return User{}, ErrInvalidToken
 	}
-	consumed, err := s.emailTokens().ConsumeEmailToken(ctx, id, now)
+	consumed, err := s.emailTokens().ConsumeEmailToken(ctx, t.ID, now)
 	if err != nil {
 		return User{}, err
 	}
 	if !consumed {
 		return User{}, ErrInvalidToken
-	}
-	u, err := s.users().LockUser(ctx, t.UserID)
-	if err != nil {
-		return User{}, err
 	}
 	if u.Status != StatusActive && u.Status != StatusPendingEmail {
 		return User{}, ErrInvalidToken

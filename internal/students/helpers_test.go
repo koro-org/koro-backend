@@ -426,18 +426,39 @@ func (f *filesFake) wasDeleted(id uuid.UUID) bool {
 	return slices.Contains(f.deleted, id)
 }
 
-// contactsFake is identity's Contact: the address of every known user.
-type contactsFake struct{ users *usersFake }
+// contactsFake is identity's ContactMany: the address of every known user;
+// it records whose addresses were asked for.
+type contactsFake struct {
+	users *usersFake
+	mu    sync.Mutex
+	asked [][]uuid.UUID
+}
 
-func (c contactsFake) Contact(_ context.Context, id uuid.UUID) (identity.UserContact, error) {
+// emailOf is the address of a fake user.
+func emailOf(id uuid.UUID) string { return "student-" + id.String() + "@example.test" }
+
+func (c *contactsFake) ContactMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]identity.UserContact, error) {
+	c.mu.Lock()
+	c.asked = append(c.asked, slices.Clone(ids))
+	c.mu.Unlock()
 	c.users.mu.Lock()
 	defer c.users.mu.Unlock()
-	s, ok := c.users.sum[id]
-	if !ok || s.Status == identity.StatusErased {
-		return identity.UserContact{}, identity.ErrNotFound
+	out := map[uuid.UUID]identity.UserContact{}
+	for _, id := range ids {
+		if s, ok := c.users.sum[id]; ok && s.Status != identity.StatusErased {
+			out[id] = identity.UserContact{ID: id, Email: emailOf(id), FirstName: s.FirstName, LastName: s.LastName}
+		}
 	}
-	return identity.UserContact{ID: id, Email: "student-" + id.String()[:8] + "@example.test", FirstName: s.FirstName,
-		LastName: s.LastName}, nil
+	return out, nil
+}
+
+// taken returns the requests since the last call.
+func (c *contactsFake) taken() [][]uuid.UUID {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.asked
+	c.asked = nil
+	return out
 }
 
 // orgNamesFake is orgs' GetMany over named orgs.
@@ -524,6 +545,7 @@ type env struct {
 	resolver *authztest.Resolver // newHTTP
 	regs     *regsFake
 	orgNames *orgNamesFake
+	contacts *contactsFake
 	notices  *noticesFake
 	skillN   *atomic.Int32 // SkillNames calls
 	mod      students.Module
@@ -553,6 +575,7 @@ func newEnv(t *testing.T, opts ...func(*students.Deps)) *env {
 		uniA: uuid.NewV7(), uniB: uuid.NewV7(), deptA: uuid.NewV7(), deptB: uuid.NewV7(), deptA2: uuid.NewV7(),
 		skill1: uuid.NewV7(), skill2: uuid.NewV7(), clubPlain: uuid.NewV7(), clubSens: uuid.NewV7(),
 	}
+	e.contacts = &contactsFake{users: e.users}
 	e.catalog = &catalog{
 		unis: map[uuid.UUID]directory.University{
 			e.uniA: {ID: e.uniA, Name: "Boğaziçi Üniversitesi", IsActive: true},
@@ -582,7 +605,7 @@ func newEnv(t *testing.T, opts ...func(*students.Deps)) *env {
 			}
 			return e.regs
 		},
-		Contacts: contactsFake{users: e.users}, OrgNames: e.orgNames,
+		Contacts: e.contacts, OrgNames: e.orgNames,
 		SkillNames: skillNamesFake{names: map[uuid.UUID]string{e.skill1: "Go", e.skill2: "SQL"}, calls: e.skillN},
 		Sender:     e.notices,
 	}

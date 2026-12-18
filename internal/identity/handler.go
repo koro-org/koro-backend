@@ -18,6 +18,11 @@ import (
 	"koro/internal/platform/problem"
 )
 
+// resetProofsClose is what every operation that sets a password or changes
+// the account's address also does (closeResetProofs, BE-241), for their
+// descriptions.
+const resetProofsClose = "Every open password reset of the account (e-mail link, SMS code, reset_token) stops working."
+
 // Register adds the identity operations (04 §2.1; BE-014, BE-016, BE-018) to
 // api. svc may be nil (`koro openapi`): handlers only touch it when called.
 func Register(api huma.API, svc Service) {
@@ -89,7 +94,8 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "confirmPasswordReset", Method: http.MethodPost, Path: "/auth/password-resets/confirm", DefaultStatus: http.StatusNoContent,
-		Summary: "Set a new password with a reset token", Description: "Every session of the account is closed.",
+		Summary:     "Set a new password with a reset token",
+		Description: "Every session of the account is closed. " + resetProofsClose,
 	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateAuthPasswordReset,
 		Idempotency: op.IdempotencyOptional}, h.resetConfirm)
 
@@ -97,7 +103,7 @@ func Register(api huma.API, svc Service) {
 		OperationID: "changeMyPassword", Method: http.MethodPost, Path: "/me/password", DefaultStatus: http.StatusNoContent,
 		Summary: "Change my password",
 		Description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 " +
-			"identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed.",
+			"identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed. " + resetProofsClose,
 	}, op.Meta{Action: string(authz.IdentityPasswordChange), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.changePassword)
 
@@ -109,7 +115,8 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "confirmEmailChange", Method: http.MethodPost, Path: "/auth/email-change/confirm", DefaultStatus: http.StatusNoContent,
-		Summary: "Confirm a new e-mail address",
+		Summary:     "Confirm a new e-mail address",
+		Description: "The new address replaces the current one. " + resetProofsClose,
 	}, op.Meta{Action: string(authz.IdentityEmailChangeConfirm), Surface: op.SurfacePublic, RateLimit: op.RateTokenConfirm,
 		Idempotency: op.IdempotencyOptional}, h.confirmEmailChange)
 

@@ -322,7 +322,7 @@ type MemberList struct {
 	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
-// MembershipOrgDTO is the org of one of my memberships.
+// MembershipOrgDTO is the org of one of my memberships or of my invitation.
 type MembershipOrgDTO struct {
 	OrgID   string `json:"org_id"`
 	Kind    string `json:"kind" enum:"platform,university,club,company,ngo"`
@@ -351,7 +351,17 @@ type InvitationDTO struct {
 	InvitationID string    `json:"invitation_id"`
 	Email        string    `json:"email"`
 	Role         string    `json:"role"`
+	CreatedAt    time.Time `json:"created_at" doc:"When the invitation was sent"`
 	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// InvitationPreviewDTO is the answer of previewOrgInvitation (BE-241): what
+// the invited person decides on. The invited address is the caller's own and
+// the inviter is personal data, so neither is in it.
+type InvitationPreviewDTO struct {
+	Org       MembershipOrgDTO `json:"org"`
+	Role      string           `json:"role" enum:"member,club_admin,university_rep,career_staff,company_admin,recruiter" doc:"The role the invitation offers"`
+	ExpiresAt time.Time        `json:"expires_at" doc:"Until when the invitation can be accepted"`
 }
 
 // InvitationList is a page of InvitationDTO.
@@ -383,5 +393,10 @@ func toMemberDTO(v MemberView) MemberDTO {
 }
 
 func toInvitationDTO(i Invitation) InvitationDTO {
-	return InvitationDTO{InvitationID: i.ID.String(), Email: i.Email, Role: string(i.Role), ExpiresAt: i.ExpiresAt.UTC()}
+	return InvitationDTO{InvitationID: i.ID.String(), Email: i.Email, Role: string(i.Role), CreatedAt: i.CreatedAt.UTC(),
+		ExpiresAt: i.ExpiresAt.UTC()}
+}
+
+func toMembershipOrgDTO(o OrgSummary, logoURL string) MembershipOrgDTO {
+	return MembershipOrgDTO{OrgID: o.ID.String(), Kind: string(o.Kind), Name: o.Name, LogoURL: logoURL}
 }

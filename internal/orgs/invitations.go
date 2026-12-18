@@ -271,39 +271,85 @@ func (s *service) RevokeInvitation(ctx context.Context, a authz.Actor, orgID, id
 	})
 }
 
-// AcceptInvitation implements Service. Order: the token (malformed or
+// ownInvitation resolves the token raw to the caller's own invitation, for
+// previewOrgInvitation and acceptOrgInvitation alike: the token (malformed or
 // unknown → 404) → the address: the caller's account e-mail must equal the
-// invited one (otherwise 404: the invitation is not the caller's; decision
-// recorded in the ticket) → authz (O, the caller's own invitation) → a used
+// invited one (otherwise 404: the invitation is not the caller's; a
+// forwarded e-mail is worth nothing to another account) → authz (O, the
+// caller's own invitation). It also returns the token's hash. The invitation
+// may be used, revoked or expired: the caller decides.
+func (s *service) ownInvitation(ctx context.Context, a authz.Actor, raw string) (Invitation, []byte, error) {
+	h, ok := invitationTokenHash(raw)
+	if !ok || s.d.Users == nil {
+		return Invitation{}, nil, ErrNotFound
+	}
+	inv, err := s.invitations().LockInvitationByTokenHash(ctx, h)
+	if err != nil {
+		return Invitation{}, nil, err
+	}
+	if !token.Equal(h, inv.TokenHash) {
+		return Invitation{}, nil, ErrNotFound
+	}
+	c, err := s.d.Users.Contact(ctx, a.UserID)
+	switch {
+	case errors.Is(err, identity.ErrNotFound):
+		return Invitation{}, nil, ErrNotFound
+	case err != nil:
+		return Invitation{}, nil, err
+	}
+	if textx.NormalizeEmail(c.Email) != inv.EmailNormalized {
+		return Invitation{}, nil, ErrNotFound
+	}
+	me := a.UserID
+	if err := authz.Can(ctx, a, authz.OrgsInvitationAccept, invitationResource(inv.OrgID, inv.OrgKind, inv.Role, &me)); err != nil {
+		return Invitation{}, nil, err
+	}
+	return inv, h, nil
+}
+
+// InvitationPreview is what previewOrgInvitation shows before acceptance:
+// the org, the offered role and the deadline. It names neither the invited
+// address nor who sent the invitation.
+type InvitationPreview struct {
+	Org       OrgSummary
+	LogoURL   string
+	Role      authz.MemberRole
+	ExpiresAt time.Time
+}
+
+// PreviewInvitation implements Service (BE-241): the caller's own invitation
+// (ownInvitation) while it can still be accepted. An unknown token, another
+// account's invitation, a used, revoked or expired one and one of a closed
+// org are the same 404; nothing is written. A suspended org's invitation is
+// shown (its acceptance answers 403 orgs.org_suspended).
+func (s *service) PreviewInvitation(ctx context.Context, a authz.Actor, raw string) (InvitationPreview, error) {
+	inv, _, err := s.ownInvitation(ctx, a, raw)
+	if err != nil {
+		return InvitationPreview{}, err
+	}
+	if !inv.Open() || inv.Expired(s.now()) {
+		return InvitationPreview{}, ErrNotFound
+	}
+	o, err := s.orgs().GetOrg(ctx, inv.OrgID)
+	if err != nil {
+		return InvitationPreview{}, err
+	}
+	if o.Status == StatusClosed {
+		return InvitationPreview{}, ErrNotFound
+	}
+	return InvitationPreview{Org: o.Summary(), LogoURL: s.logoURL(ctx, o), Role: inv.Role, ExpiresAt: inv.ExpiresAt}, nil
+}
+
+// AcceptInvitation implements Service. Order: the caller's own invitation
+// (ownInvitation: otherwise 404; decision recorded in the ticket) → a used
 // or revoked invitation is 404 (single use), an expired one 409
 // orgs.invitation_expired → the org (closed 404, suspended 403) → k5 for
 // club_admin (422) → the membership: a pending request or an active
 // membership with another role ends (role_changed) and the invited role
 // starts; the same role is 409 orgs.already_member.
 func (s *service) AcceptInvitation(ctx context.Context, a authz.Actor, raw string) (Membership, error) {
-	h, ok := invitationTokenHash(raw)
-	if !ok || s.d.Users == nil {
-		return Membership{}, ErrNotFound
-	}
-	inv, err := s.invitations().LockInvitationByTokenHash(ctx, h)
+	inv, h, err := s.ownInvitation(ctx, a, raw)
 	if err != nil {
-		return Membership{}, err
-	}
-	if !token.Equal(h, inv.TokenHash) {
-		return Membership{}, ErrNotFound
-	}
-	c, err := s.d.Users.Contact(ctx, a.UserID)
-	switch {
-	case errors.Is(err, identity.ErrNotFound):
-		return Membership{}, ErrNotFound
-	case err != nil:
-		return Membership{}, err
-	}
-	if textx.NormalizeEmail(c.Email) != inv.EmailNormalized {
-		return Membership{}, ErrNotFound
-	}
-	me := a.UserID
-	if err := authz.Can(ctx, a, authz.OrgsInvitationAccept, invitationResource(inv.OrgID, inv.OrgKind, inv.Role, &me)); err != nil {
 		return Membership{}, err
 	}
 	hash, err := idempotency.Hash(struct {

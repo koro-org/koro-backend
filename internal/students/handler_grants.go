@@ -60,10 +60,11 @@ func registerGrants(api huma.API, h handler) {
 	op.Register(api, "students", huma.Operation{
 		OperationID: "queryCompanyGrantedStudents", Method: http.MethodPost, Path: "/orgs/{org_id}/students/search",
 		Summary: "Search the students who granted the company access",
-		Description: "Read-only: the name filter is in the body so that it never reaches a URL or an access log " +
+		Description: "Read-only: the filter is in the body so that it never reaches a URL or an access log " +
 			"(BE-128). Students with an active level 3 grant of this company (they accepted its contact request) and " +
-			"an active student verification, newest grant first; q filters by name. Minors never appear. next_cursor " +
-			"goes back in the body.",
+			"an active student verification, newest grant first; q filters by name or by the e-mail the student " +
+			"shares with this company (contact on getCompanyStudentProfile; BE-241). An e-mail that is not shared " +
+			"matches nothing, as an unknown one. Minors never appear. next_cursor goes back in the body.",
 	}, op.Meta{Action: string(authz.StudentsAccessGrantListCompany), Surface: op.SurfaceOrg, RateLimit: op.RateReadDefault,
 		Idempotency: op.IdempotencyOptional}, h.queryCompanyStudents)
 
@@ -228,7 +229,7 @@ func (p CompanyStudentPath) ids() (org, user uuid.UUID, err error) {
 type queryCompanyStudentsInput struct {
 	CompanyPath
 	Body struct {
-		Q string `json:"q,omitempty" maxLength:"100" doc:"Name filter (case-insensitive)"`
+		Q string `json:"q,omitempty" maxLength:"254" doc:"Part of the name or of the e-mail shared with this company (case-insensitive)"`
 		page.BodyParams
 	}
 }
@@ -242,7 +243,7 @@ func (h handler) queryCompanyStudents(ctx context.Context, in *queryCompanyStude
 }
 
 // companyStudentPage runs one page of a company's granted students; the
-// cursor is bound to the operation, the company and the name filter.
+// cursor is bound to the operation, the company and the filter.
 func (h handler) companyStudentPage(ctx context.Context, opID, rawOrg, q, cursor string, limit int) (*companyStudentsOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {

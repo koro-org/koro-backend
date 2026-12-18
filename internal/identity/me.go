@@ -273,10 +273,34 @@ func (s *service) Contact(ctx context.Context, id uuid.UUID) (UserContact, error
 	if err != nil {
 		return UserContact{}, err
 	}
-	if u.Status == StatusErased || u.Email == "" {
+	c, ok := u.contact()
+	if !ok {
 		return UserContact{}, ErrNotFound
 	}
-	return UserContact{ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale}, nil
+	return c, nil
+}
+
+// ContactMany implements Users.
+func (s *service) ContactMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]UserContact, error) {
+	us, err := s.users().Users(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]UserContact, len(us))
+	for _, u := range us {
+		if c, ok := u.contact(); ok {
+			out[u.ID] = c
+		}
+	}
+	return out, nil
+}
+
+// contact is the address of u; ok=false for an erased account.
+func (u User) contact() (c UserContact, ok bool) {
+	if u.Status == StatusErased || u.Email == "" {
+		return UserContact{}, false
+	}
+	return UserContact{ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale}, true
 }
 
 // FindByEmail implements Users.

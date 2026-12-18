@@ -117,9 +117,11 @@ func alertMessages(u User, template, key string) []notify.Message {
 }
 
 // issueToken opens a new e-mail token of purpose for u in the transaction
-// carried by ctx: the open tokens of the same purpose close, the row keeps
-// only the SHA-256 of the derived token, and identity.email_token_issued
-// (O) carries the token ID, never the token (01 §6.2).
+// carried by ctx: the account is locked (the lock order of
+// closeResetProofs), the open tokens of the same purpose close, the row
+// keeps only the SHA-256 of the derived token, and
+// identity.email_token_issued (O) carries the token ID, never the token
+// (01 §6.2).
 func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, target string) (EmailToken, error) {
 	now := s.now()
 	t := EmailToken{
@@ -131,6 +133,9 @@ func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, 
 		return EmailToken{}, err
 	}
 	t.TokenHash = token.Hash(raw)
+	if _, err := s.users().LockUser(ctx, u.ID); err != nil {
+		return EmailToken{}, err
+	}
 	if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, purpose, now); err != nil {
 		return EmailToken{}, err
 	}

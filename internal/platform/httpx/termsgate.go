@@ -178,6 +178,10 @@ var termsExemptOperations = map[string]string{
 	// up to 20 structured lines, no query string) and writes nothing — no
 	// stock, no order, no Idempotency-Key. Placing the order stays gated.
 	"quoteOrder": "POST " + APIPrefix + "/orgs/{org_id}/orders/quote",
+	// BE-241: the org and the role of an invitation, shown before its
+	// acceptance; the token is a credential, so it is in the body too.
+	// Accepting the invitation stays gated.
+	"previewOrgInvitation": "POST " + APIPrefix + "/invitations/preview",
 }
 
 // TermsExemptOperations returns a copy of the exemption table (the spec

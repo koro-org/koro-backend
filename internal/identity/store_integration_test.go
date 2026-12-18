@@ -58,7 +58,8 @@ type pgIdentity struct {
 	privacy consent.Notice
 	terms   consent.Notice
 	cc      consent.Notice
-	build   func(t *testing.T, out outbox.Writer) identity.Service
+	der     *crypto.Deriver
+	build   func(t *testing.T, out outbox.Writer, opts ...func(*identity.Deps)) identity.Service
 }
 
 func newPGIdentity(t *testing.T) *pgIdentity {
@@ -100,16 +101,21 @@ func newPGIdentity(t *testing.T) *pgIdentity {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.build = func(t *testing.T, out outbox.Writer) identity.Service {
+	p.der = der
+	p.build = func(t *testing.T, out outbox.Writer, opts ...func(*identity.Deps)) identity.Service {
 		t.Helper()
 		if out == nil {
 			out = ob
 		}
-		m, err := identity.New(identity.Deps{
+		deps := identity.Deps{
 			Store: identity.NewGormStore(d.ORM), Tx: d.Tx, Outbox: out, Queue: queue.NewMem(), Audit: au, Clock: clk, Log: log,
 			Limiter: ratelimit.NewMem(clk), Deriver: der, Consent: cm.Service, Terms: cm.Service, Notices: lookup{cm.Service}, Mailer: &mailer{},
 			LinkBaseURL: "https://app.koro.test", Hasher: sharedHasher(), Secrets: testEnvelope(), Challenges: identity.NewMemChallenges(clk),
-		})
+		}
+		for _, o := range opts {
+			o(&deps)
+		}
+		m, err := identity.New(deps)
 		if err != nil {
 			t.Fatal(err)
 		}

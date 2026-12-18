@@ -123,10 +123,14 @@ scenarios:
   invitation_rules:
     note: >-
       acceptOrgInvitation — another account with the token gets 404 (e-mail mismatch), the addressee 200
-      once (single use), an expired invitation 409, a minor's club_admin invitation 422 (03 k5, T-55)
+      once (single use), an expired invitation 409, a minor's club_admin invitation 422 (03 k5, T-55).
+      previewOrgInvitation (BE-241) shows the addressee an open invitation and leaves it open; once used it is 404
     steps:
+      - { persona: other_club_admin, operation: previewOrgInvitation, expect: 404, code: not_found }
       - { persona: other_club_admin, operation: acceptOrgInvitation, expect: 404 }
+      - { persona: student, operation: previewOrgInvitation, expect: 200 }
       - { persona: student, operation: acceptOrgInvitation, expect: 200 }
+      - { persona: student, operation: previewOrgInvitation, expect: 404, code: not_found }
       - { persona: student, operation: acceptOrgInvitation, expect: 404 }
       - { persona: student, operation: acceptOrgInvitation, body: bodies/orgs/accept_expired.json, expect: 409,
           code: orgs.invitation_expired }

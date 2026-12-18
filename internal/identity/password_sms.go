@@ -37,7 +37,8 @@ import (
 // 422 identity.invalid_sms_code on both code operations, whose wrong codes
 // count alike (the code's tries, the account's daily ceiling, the
 // auth_password_reset rate limit). Every session closes, as with the e-mail
-// link.
+// link, and so does every other open proof of a reset (setPassword,
+// BE-241).
 //
 // From the account lookup on, the request and both code operations answer
 // after AnswerFloor, whatever the account's state (BE-195, pace.go); the
@@ -110,6 +111,9 @@ func (s *service) RequestPasswordResetSMS(ctx context.Context, a authz.Actor, em
 				return err
 			}
 		} else {
+			if _, err := s.users().LockUser(ctx, u.ID); err != nil { // the lock order of closeResetProofs
+				return err
+			}
 			c, err := s.issueSMSCode(ctx, u.ID, SMSPasswordReset, number, time.Time{})
 			if err != nil {
 				return err
@@ -219,6 +223,11 @@ func (s *service) VerifyPasswordResetSMS(ctx context.Context, a authz.Actor, in 
 	}
 	var out ResetGrant
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		// The account first (the lock order of closeResetProofs): a password
+		// change under way has closed the code by the time it is spent.
+		if _, err := s.users().LockUser(ctx, u.ID); err != nil {
+			return err
+		}
 		now := s.now()
 		consumed, err := s.phones().ConsumeSMSCode(ctx, c.ID, now)
 		if err != nil {
@@ -401,13 +410,19 @@ func (s *service) newPasswordHash(ctx context.Context, u User, pw string) (strin
 	return s.d.Hasher.Hash(ctx, pw)
 }
 
-// setPasswordBySMS sets hash as the password of u in one transaction that
-// consumes proof, the SMS code of the single step or the grant of the
-// second (one already spent: spent). The account must still be active; the
-// failed sign-ins and the lock end, every session and every open reset
-// grant close, the holder is told, and the record carries meta.
+// setPasswordBySMS sets hash as the password of u (setPassword) in one
+// transaction that consumes proof, the SMS code of the single step or the
+// grant of the second (one already spent: spent). The account must still be
+// active; the record carries meta.
 func (s *service) setPasswordBySMS(ctx context.Context, u User, proof SMSCode, hash string, spent error, meta map[string]any) error {
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		cur, err := s.users().LockUser(ctx, u.ID)
+		if err != nil {
+			return err
+		}
+		if cur.Status != StatusActive {
+			return spent
+		}
 		now := s.now()
 		consumed, err := s.phones().ConsumeSMSCode(ctx, proof.ID, now)
 		if err != nil {
@@ -416,25 +431,10 @@ func (s *service) setPasswordBySMS(ctx context.Context, u User, proof SMSCode, h
 		if !consumed {
 			return spent
 		}
-		cur, err := s.users().LockUser(ctx, u.ID)
+		n, err := s.setPassword(ctx, cur, hash, nil, now)
 		if err != nil {
 			return err
 		}
-		if cur.Status != StatusActive {
-			return spent
-		}
-		cur.PasswordHash, cur.FailedLogins, cur.LockedUntil = hash, 0, nil
-		if err := s.users().UpdateUser(ctx, cur); err != nil {
-			return err
-		}
-		if err := s.closeResetGrants(ctx, cur.ID, now); err != nil {
-			return err
-		}
-		n, err := s.sessions().RevokeUserSessions(ctx, cur.ID, nil, now, RevokePasswordChange)
-		if err != nil {
-			return err
-		}
-		s.notifyUser(ctx, cur.ID, NoticePasswordChanged)
 		meta["channel"], meta["sessions_revoked"] = "sms", n
 		return s.d.Audit.Log(ctx, byUser(event(authz.IdentityPasswordReset, audit.Success, resourceUser, cur.ID, meta), cur.ID))
 	})
@@ -443,11 +443,4 @@ func (s *service) setPasswordBySMS(ctx context.Context, u User, proof SMSCode, h
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "password reset by SMS", slog.String("user_id", u.ID.String()))
 	return nil
-}
-
-// closeResetGrants ends the open reset grants of userID in the transaction
-// carried by ctx: a password set by any way (BE-240), and the end of the
-// account's reset by SMS, leave no grant of an earlier verification behind.
-func (s *service) closeResetGrants(ctx context.Context, userID uuid.UUID, at time.Time) error {
-	return s.phones().CloseOpenSMSCodes(ctx, userID, SMSResetGrant, at)
 }

@@ -297,7 +297,7 @@ func (s *service) ConfirmEduVerification(ctx context.Context, a authz.Actor, raw
 	}
 	var v EduRecord
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		cur, err := s.consumeToken(ctx, t.ID, PurposeEduEmail)
+		cur, err := s.consumeToken(ctx, t, PurposeEduEmail)
 		if err != nil {
 			return err
 		}

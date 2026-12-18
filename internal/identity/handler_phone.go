@@ -122,8 +122,8 @@ func registerPhone(api huma.API, h handler) {
 		Description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and " +
 			"code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays " +
 			"for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with " +
-			"channel sms. " + smsCodeRefusals + " Every session of the account is closed. Past the address check, every " +
-			"answer takes at least 0.5 s (BE-195).",
+			"channel sms. " + smsCodeRefusals + " Every session of the account is closed. " + resetProofsClose + " Past the " +
+			"address check, every answer takes at least 0.5 s (BE-195).",
 	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateAuthPasswordReset,
 		Idempotency: op.IdempotencyOptional}, h.resetConfirmSMS)
 
@@ -147,7 +147,7 @@ func registerPhone(api huma.API, h handler) {
 			"and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS " +
 			"(the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, " +
 			"are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it " +
-			"expires. Every session of the account is closed.",
+			"expires. Every session of the account is closed. " + resetProofsClose,
 	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateTokenConfirm,
 		Idempotency: op.IdempotencyOptional}, h.resetCompleteSMS)
 }

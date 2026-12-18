@@ -237,6 +237,10 @@ type Service interface {
 	ListInvitations(ctx context.Context, a authz.Actor, orgID uuid.UUID, q InvitationQuery) (InvitationPage, error)
 	// RevokeInvitation is revokeOrgInvitation (orgs.invitation.revoke).
 	RevokeInvitation(ctx context.Context, a authz.Actor, orgID, id uuid.UUID) error
+	// PreviewInvitation is previewOrgInvitation (orgs.invitation.accept;
+	// BE-241): the org and the role of the caller's own open invitation,
+	// before accepting it.
+	PreviewInvitation(ctx context.Context, a authz.Actor, token string) (InvitationPreview, error)
 	// AcceptInvitation is acceptOrgInvitation (orgs.invitation.accept): the
 	// token's invitation, addressed to the caller's own e-mail (otherwise
 	// 404), becomes an active membership.
@@ -303,7 +307,8 @@ type Deps struct {
 	// bound; BE-180). nil → a replaced logo is always deleted.
 	LogoKeeper LogoKeeper
 	// Deriver derives invitation tokens (CRYPTO_TOKEN_KEYS). nil →
-	// createOrgInvitation answers 503 and acceptOrgInvitation finds nothing.
+	// createOrgInvitation answers 503; previewOrgInvitation and
+	// acceptOrgInvitation find nothing.
 	Deriver *crypto.Deriver
 	// LinkBaseURL is the web application origin of the invitation link
 	// (APP_LINK_BASE_URL; internal/platform/applink).

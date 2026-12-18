@@ -144,7 +144,7 @@ func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, kind,
 			return ErrPhoneNotVerified // removed meanwhile
 		}
 		if !on {
-			if err := s.closeResetProofs(ctx, a.UserID, now); err != nil {
+			if err := s.closeSMSResetProofs(ctx, a.UserID, now); err != nil {
 				return err
 			}
 		}
@@ -159,14 +159,16 @@ func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, kind,
 	return nil
 }
 
-// closeResetProofs closes the open reset code and the open reset grant
-// (BE-240) of userID in the transaction carried by ctx: the reset by SMS
-// ended.
-func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
+// closeSMSResetProofs closes the open reset code and then the open reset
+// grant (BE-240) of userID in the transaction carried by ctx: the reset by
+// SMS ended, or the password changed (closeResetProofs). The code comes
+// first: a verification in flight has spent the code before it opens the
+// grant.
+func (s *service) closeSMSResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
 	if err := s.phones().CloseOpenSMSCodes(ctx, userID, SMSPasswordReset, at); err != nil {
 		return err
 	}
-	return s.closeResetGrants(ctx, userID, at)
+	return s.phones().CloseOpenSMSCodes(ctx, userID, SMSResetGrant, at)
 }
 
 // closeSMSReset closes the choice of p, when it is on, in the transaction
@@ -179,7 +181,7 @@ func (s *service) closeSMSReset(ctx context.Context, p Phone, by authz.Actor, ca
 	if _, err := s.phones().SetSMSReset(ctx, p.UserID, nil); err != nil {
 		return err
 	}
-	if err := s.closeResetProofs(ctx, p.UserID, s.now()); err != nil {
+	if err := s.closeSMSResetProofs(ctx, p.UserID, s.now()); err != nil {
 		return err
 	}
 	hint := MaskPhone(p.Number)

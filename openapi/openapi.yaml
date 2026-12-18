@@ -9137,6 +9137,10 @@ components:
     InvitationDTO:
       additionalProperties: false
       properties:
+        created_at:
+          description: When the invitation was sent
+          format: date-time
+          type: string
         email:
           type: string
         expires_at:
@@ -9150,6 +9154,7 @@ components:
         - invitation_id
         - email
         - role
+        - created_at
         - expires_at
       type: object
     InvitationList:
@@ -9163,6 +9168,30 @@ components:
           type: string
       required:
         - items
+      type: object
+    InvitationPreviewDTO:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: Until when the invitation can be accepted
+          format: date-time
+          type: string
+        org:
+          $ref: "#/components/schemas/MembershipOrgDTO"
+        role:
+          description: The role the invitation offers
+          enum:
+            - member
+            - club_admin
+            - university_rep
+            - career_staff
+            - company_admin
+            - recruiter
+          type: string
+      required:
+        - org
+        - role
+        - expires_at
       type: object
     InviteInputBody:
       additionalProperties: false
@@ -13751,6 +13780,17 @@ components:
       required:
         - items
       type: object
+    PreviewInputBody:
+      additionalProperties: false
+      properties:
+        token:
+          description: Token from the invitation e-mail
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - token
+      type: object
     PreviousCheckinDTO:
       additionalProperties: false
       properties:
@@ -14028,8 +14068,8 @@ components:
           minimum: 1
           type: integer
         q:
-          description: Name filter (case-insensitive)
-          maxLength: 100
+          description: Part of the name or of the e-mail shared with this company (case-insensitive)
+          maxLength: 254
           type: string
       type: object
     QueryOrgInputBody:
@@ -29765,6 +29805,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/email-change/confirm:
     post:
+      description: The new address replaces the current one. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working.
       operationId: confirmEmailChange
       requestBody:
         content:
@@ -29884,7 +29925,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/password-resets/confirm:
     post:
-      description: Every session of the account is closed.
+      description: Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working.
       operationId: confirmPasswordReset
       requestBody:
         content:
@@ -29912,7 +29953,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/password-resets/sms/complete:
     post:
-      description: "The second step of the password reset by SMS (BE-240): reset_token of verifyPasswordResetSmsCode and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it expires. Every session of the account is closed."
+      description: "The second step of the password reset by SMS (BE-240): reset_token of verifyPasswordResetSmsCode and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it expires. Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working."
       operationId: completePasswordResetSms
       requestBody:
         content:
@@ -29941,7 +29982,7 @@ paths:
   /api/v1/auth/password-resets/sms/confirm:
     post:
       deprecated: true
-      description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. Every session of the account is closed. Past the address check, every answer takes at least 0.5 s (BE-195)."
+      description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working. Past the address check, every answer takes at least 0.5 s (BE-195)."
       operationId: confirmPasswordResetSms
       requestBody:
         content:
@@ -32705,6 +32746,42 @@ paths:
       x-koro-rate-limit: token_confirm
       x-koro-surface: self
       x-koro-terms-gate: enforced
+  /api/v1/invitations/preview:
+    post:
+      description: "Read-only: the org and the role of the invitation, for the person who opened its link; the token from the invitation e-mail is in the body so that it never reaches a URL or an access log. As for acceptOrgInvitation, the invitation must be addressed to the signed-in account's e-mail. An unknown, used, revoked or expired token, another account's invitation and a closed org's are the same 404. Who sent the invitation is not shown."
+      operationId: previewOrgInvitation
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationPreviewDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Show an invitation before accepting it
+      tags:
+        - orgs
+      x-koro-action: orgs.invitation.accept
+      x-koro-idempotency: optional
+      x-koro-rate-limit: token_confirm
+      x-koro-surface: self
+      x-koro-terms-gate: exempt
   /api/v1/invoices/{invoice_id}:
     get:
       description: The invoice with its lines, for its issuing and receiving organizations and finance.
@@ -35480,7 +35557,7 @@ paths:
       x-koro-surface: self
   /api/v1/me/password:
     post:
-      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed."
+      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working."
       operationId: changeMyPassword
       requestBody:
         content:
@@ -42594,7 +42671,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/students/search:
     post:
-      description: "Read-only: the name filter is in the body so that it never reaches a URL or an access log (BE-128). Students with an active level 3 grant of this company (they accepted its contact request) and an active student verification, newest grant first; q filters by name. Minors never appear. next_cursor goes back in the body."
+      description: "Read-only: the filter is in the body so that it never reaches a URL or an access log (BE-128). Students with an active level 3 grant of this company (they accepted its contact request) and an active student verification, newest grant first; q filters by name or by the e-mail the student shares with this company (contact on getCompanyStudentProfile; BE-241). An e-mail that is not shared matches nothing, as an unknown one. Minors never appear. next_cursor goes back in the body."
       operationId: queryCompanyGrantedStudents
       parameters:
         - description: Company org ID

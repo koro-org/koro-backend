@@ -177,14 +177,13 @@ type Files interface {
 	Delete(ctx context.Context, a authz.Actor, fileID uuid.UUID) error
 }
 
-// Contacts is identity's address lookup (L4; identity.Users.Contact): the
-// e-mail of level 3 contact sharing (04 §V.3), read only when the student
-// turned show_contact_on_grant on and the contact_info_share consent is in
-// force.
+// Contacts is identity's address lookup (L4; identity.Users.ContactMany):
+// the e-mails of level 3 contact sharing (04 §V.3), asked only for the
+// students who share theirs with the reading company now (sharedEmails).
 type Contacts interface {
-	// Contact returns the address of a live user; identity.ErrNotFound for
-	// an unknown or erased one.
-	Contact(ctx context.Context, id uuid.UUID) (identity.UserContact, error)
+	// ContactMany returns the addresses of the live users among ids; an
+	// unknown or erased one is missing.
+	ContactMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]identity.UserContact, error)
 }
 
 // OrgNames is orgs' org directory (L5; orgs.OrgDirectory.GetMany): the

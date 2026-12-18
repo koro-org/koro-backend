@@ -29,10 +29,11 @@ const (
 	companyCVTTL = time.Minute
 	// maxRevokeReason is profile_access_grants.revoke_reason's limit.
 	maxRevokeReason = 300
-	// maxStudentQuery is the longest name filter of queryCompanyGrantedStudents.
-	maxStudentQuery = 100
+	// maxStudentQuery is the longest name or e-mail filter of
+	// queryCompanyGrantedStudents: the longest e-mail address.
+	maxStudentQuery = 254
 	// companyScanLimit is the most grants one company list request
-	// inspects; a sparse name filter answers a short page with a cursor.
+	// inspects; a sparse filter answers a short page with a cursor.
 	companyScanLimit = 1000
 	// grantBatch is how many grants a list reads per store call.
 	grantBatch = 100
@@ -64,8 +65,9 @@ type GrantPage struct {
 }
 
 // CompanyStudentQuery narrows queryCompanyGrantedStudents: Q filters by the
-// student's name (case and Turkish letters folded), After is the keyset
-// position (granted_at DESC, id DESC), Limit the page size (1–100).
+// student's name (case and Turkish letters folded) or by the e-mail the
+// student shares with the company (BE-241), After is the keyset position
+// (granted_at DESC, id DESC), Limit the page size (1–100).
 type CompanyStudentQuery struct {
 	Q     string
 	After *GrantKey
@@ -496,9 +498,15 @@ func (s *service) RevokeCompanyAccessGrant(ctx context.Context, a authz.Actor, o
 // ListCompanyStudents implements Service (students.access_grant.list_company):
 // the company's active grants, newest first, as level 3 cards of the
 // students a company may see (no minor, no inactive account, no lapsed
-// verification, no missing profile), optionally filtered by name. One
-// request inspects at most companyScanLimit grants; a sparse filter then
-// answers a short page with a cursor.
+// verification, no missing profile), optionally filtered by name or by the
+// e-mail (BE-241). One request inspects at most companyScanLimit grants; a
+// sparse filter then answers a short page with a cursor.
+//
+// The e-mail filter sees exactly the addresses the company sees on the
+// level 3 profile (sharedEmails). An address that is not shared with the
+// company is never read here, whatever q is, so neither the answer nor the
+// work done (nor the time) depends on q being such an address: a company
+// cannot learn that an account has it, or that a student it knows does.
 func (s *service) ListCompanyStudents(ctx context.Context, a authz.Actor, orgID uuid.UUID, q CompanyStudentQuery) (CompanyStudentPage, error) {
 	org := orgID
 	if err := authz.Can(ctx, a, authz.StudentsAccessGrantListCompany,
@@ -509,8 +517,13 @@ func (s *service) ListCompanyStudents(ctx context.Context, a authz.Actor, orgID 
 	if err != nil {
 		return CompanyStudentPage{}, err
 	}
-	match := func(first, last string) bool {
-		return needle == nil || strings.Contains(textx.LowerTR(first+" "+last), textx.LowerTR(*needle))
+	var name, address string
+	if needle != nil {
+		name, address = textx.LowerTR(*needle), textx.NormalizeEmail(*needle)
+	}
+	match := func(src CompanySource, email string) bool { // email "": not shared, holds no needle
+		return needle == nil || strings.Contains(textx.LowerTR(src.FirstName+" "+src.LastName), name) ||
+			strings.Contains(textx.NormalizeEmail(email), address)
 	}
 	limit := page.ClampLimit(q.Limit)
 	type card struct {
@@ -531,11 +544,18 @@ func (s *service) ListCompanyStudents(ctx context.Context, a authz.Actor, orgID 
 		if err != nil {
 			return CompanyStudentPage{}, err
 		}
+		var emails map[uuid.UUID]string
+		if needle != nil {
+			visible := func(g AccessGrant) bool { _, ok := srcs[g.StudentUserID]; return ok }
+			if emails, err = s.sharedEmails(ctx, rows, visible); err != nil {
+				return CompanyStudentPage{}, err
+			}
+		}
 		for _, g := range rows {
 			scanned++
 			pos = &GrantKey{GrantedAt: g.GrantedAt, ID: g.ID}
 			src, ok := srcs[g.StudentUserID]
-			if !ok || !match(src.FirstName, src.LastName) {
+			if !ok || !match(src, emails[g.ID]) {
 				continue
 			}
 			d, err := ToStudentL3Card(src, orgID, g.view())
@@ -654,10 +674,8 @@ func (s *service) auditRead(ctx context.Context, a authz.Actor, orgID uuid.UUID,
 
 // companySource fills the level 3 source of a visible target: the full
 // view, the names, the clubs (only with show_clubs_on_grant: the
-// projection drops the sensitive ones) and the e-mail (only when the
-// student shared it with this company, contact_shared_at of its grant
-// (BE-089, T-345), and the contact_info_share consent is in force, read
-// now: T-237).
+// projection drops the sensitive ones) and the e-mail when the student
+// shares it with this company now (sharedEmails).
 func (s *service) companySource(ctx context.Context, t companyTarget) (CompanySource, error) {
 	v, err := s.view(ctx, t.profile, true)
 	if err != nil {
@@ -679,20 +697,47 @@ func (s *service) companySource(ctx context.Context, t companyTarget) (CompanySo
 			return CompanySource{}, err
 		}
 	}
-	if t.grant.ContactSharedAt != nil {
-		if src.ContactConsent, err = s.consentActive(ctx, user, consent.PurposeContactInfoShare); err != nil {
-			return CompanySource{}, err
-		}
-		if src.ContactConsent && s.d.Contacts != nil {
-			switch c, err := s.d.Contacts.Contact(ctx, user); {
-			case err == nil:
-				src.Email = c.Email
-			case !errors.Is(err, identity.ErrNotFound):
-				return CompanySource{}, err
-			}
+	emails, err := s.sharedEmails(ctx, []AccessGrant{t.grant}, nil)
+	if err != nil {
+		return CompanySource{}, err
+	}
+	src.Email, src.ContactConsent = emails[t.grant.ID]
+	return src, nil
+}
+
+// sharedEmails returns, by grant ID, the student's e-mail of each grant
+// among rows (active grants of one company; keep, when set, narrows them)
+// that shares it with the company now: the one rule of the level 3 profile
+// and of the company's search. The student shared it with this company
+// (contact_shared_at of its own grant, BE-089, T-345) and the
+// contact_info_share consent is in force (read now, T-237; fail closed
+// without the checker). No other address is asked for.
+func (s *service) sharedEmails(ctx context.Context, rows []AccessGrant, keep func(AccessGrant) bool) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	var shared []AccessGrant
+	var ids []uuid.UUID
+	for _, g := range rows {
+		if g.ContactSharedAt != nil && (keep == nil || keep(g)) {
+			shared, ids = append(shared, g), append(ids, g.StudentUserID)
 		}
 	}
-	return src, nil
+	if len(ids) == 0 || s.d.Contacts == nil || s.d.Consents == nil {
+		return out, nil
+	}
+	on, err := s.d.Consents.FilterActive(ctx, ids, consent.PurposeContactInfoShare)
+	if err != nil || len(on) == 0 {
+		return out, err
+	}
+	contacts, err := s.d.Contacts.ContactMany(ctx, on)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range shared {
+		if c, ok := contacts[g.StudentUserID]; ok {
+			out[g.ID] = c.Email
+		}
+	}
+	return out, nil
 }
 
 // consentActive reports whether userID's consent for purpose is in force

@@ -14,7 +14,7 @@ import (
 )
 
 // registerMembers adds the 13 membership operations of BE-019 (04 §2.2,
-// §2.3 joinClub).
+// §2.3 joinClub) and the invitation preview of BE-241.
 func registerMembers(api huma.API, h handler) {
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "listOrgMembers", Method: http.MethodGet, Path: "/orgs/{org_id}/members",
@@ -91,6 +91,17 @@ func registerMembers(api huma.API, h handler) {
 		Summary:       "Revoke an open invitation",
 		Description:   asMemberNote,
 	}, op.Meta{Action: string(authz.OrgsInvitationRevoke), Surface: op.SurfaceOrg}, h.revokeInvitation)
+
+	op.Register(api, "orgs", huma.Operation{
+		OperationID: "previewOrgInvitation", Method: http.MethodPost, Path: "/invitations/preview",
+		Summary: "Show an invitation before accepting it",
+		Description: "Read-only: the org and the role of the invitation, for the person who opened its link; the token " +
+			"from the invitation e-mail is in the body so that it never reaches a URL or an access log. As for " +
+			"acceptOrgInvitation, the invitation must be addressed to the signed-in account's e-mail. An unknown, used, " +
+			"revoked or expired token, another account's invitation and a closed org's are the same 404. Who sent the " +
+			"invitation is not shown.",
+	}, op.Meta{Action: string(authz.OrgsInvitationAccept), Surface: op.SurfaceSelf, RateLimit: op.RateTokenConfirm,
+		Idempotency: op.IdempotencyOptional}, h.preview)
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "acceptOrgInvitation", Method: http.MethodPost, Path: "/invitations/accept",
@@ -301,7 +312,7 @@ func (h handler) listMine(ctx context.Context, in *listMineInput) (*myListOutput
 		m := x.Membership
 		out.Body.Items[i] = MyMembershipDTO{
 			MembershipID: m.ID.String(), Role: string(m.Role), Status: string(m.Status), JoinedAt: utc(m.JoinedAt),
-			Org: MembershipOrgDTO{OrgID: m.OrgID.String(), Kind: string(m.OrgKind), Name: x.Org.Name, LogoURL: x.LogoURL},
+			Org: toMembershipOrgDTO(x.Org, x.LogoURL),
 		}
 	}
 	out.Body.NextCursor = nextID(p.Next, fp)
@@ -406,6 +417,29 @@ func (h handler) revokeInvitation(ctx context.Context, in *revokeInvitationInput
 		return nil, err
 	}
 	return nil, h.svc.RevokeInvitation(ctx, a, in.id(), httpx.ParseID(in.InvitationID))
+}
+
+type previewInput struct {
+	Body struct {
+		Token string `json:"token" minLength:"1" maxLength:"128" doc:"Token from the invitation e-mail"`
+	}
+}
+
+type previewOutput struct {
+	Body InvitationPreviewDTO
+}
+
+func (h handler) preview(ctx context.Context, in *previewInput) (*previewOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := h.svc.PreviewInvitation(ctx, a, in.Body.Token)
+	if err != nil {
+		return nil, err
+	}
+	return &previewOutput{Body: InvitationPreviewDTO{Org: toMembershipOrgDTO(p.Org, p.LogoURL), Role: string(p.Role),
+		ExpiresAt: p.ExpiresAt.UTC()}}, nil
 }
 
 type acceptInput struct {

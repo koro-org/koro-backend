@@ -108,6 +108,11 @@ type Users interface {
 	// Contact returns the address of a live user; ErrNotFound for unknown
 	// or erased users. Worker/notification path only.
 	Contact(ctx context.Context, id uuid.UUID) (UserContact, error)
+	// ContactMany returns the addresses of the live users among ids; an
+	// unknown or erased user is missing. For the level 3 views of students
+	// who share their address with the reader (students, BE-241): the caller
+	// asks only for the users whose address the reader may see.
+	ContactMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]UserContact, error)
 	// FindByEmail returns the account of an address (invitations).
 	FindByEmail(ctx context.Context, email string) (uuid.UUID, bool, error)
 }

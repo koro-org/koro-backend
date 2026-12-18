@@ -30,7 +30,8 @@ import (
 //     BE-218), still waits for a platform admin (imported_clubs.needs_review);
 //   - unverified_club: the source's match to its club is not verified
 //     (Source.ClubVerified, R-006 §4.7), or the organizer an event of a
-//     university page was matched to a club by is not written on the page;
+//     university page was matched to a club by is not written on the page, or
+//     the post belongs to another account than the club's (shared_club.go);
 //   - site_suspect: the page reads like spam (two kinds of gambling, adult
 //     or pharmacy words: the injection hacked sites carry) or a club's own
 //     site is partly in another script (a site that may have changed hands;
@@ -132,26 +133,40 @@ func (s *service) reviewReasons(ctx context.Context, e ImportedEvent, page strin
 		out = append(out, ReviewEvidenceIncomplete)
 	}
 	if e.ClubOrgID != nil {
-		c, err := s.d.Directory.GetClub(ctx, *e.ClubOrgID)
+		club, err := s.clubReasons(ctx, *e.ClubOrgID, clubVerified)
 		if err != nil {
 			return nil, err
 		}
-		if c.IsSensitive {
-			out = append(out, ReviewSensitiveClub)
-		}
-		ic, err := s.d.Store.GetImportedClub(ctx, *e.ClubOrgID)
-		switch {
-		case err == nil && ic.NeedsReview:
-			out = append(out, ReviewClubUnreviewed)
-		case err != nil && !errors.Is(err, errNotFound):
-			return nil, err
-		}
-		if !clubVerified {
-			out = append(out, ReviewUnverifiedClub)
-		}
+		out = append(out, club...)
 	}
 	if suspect != "" {
 		out = append(out, ReviewSiteSuspect)
+	}
+	return out, nil
+}
+
+// clubReasons are the reasons that are about the club, not the event.
+var clubReasons = []ReviewReason{ReviewSensitiveClub, ReviewClubUnreviewed, ReviewUnverifiedClub}
+
+// clubReasons returns the ones that hold back an event of club.
+func (s *service) clubReasons(ctx context.Context, club uuid.UUID, verified bool) ([]ReviewReason, error) {
+	var out []ReviewReason
+	c, err := s.d.Directory.GetClub(ctx, club)
+	if err != nil {
+		return nil, err
+	}
+	if c.IsSensitive {
+		out = append(out, ReviewSensitiveClub)
+	}
+	ic, err := s.d.Store.GetImportedClub(ctx, club)
+	switch {
+	case err == nil && ic.NeedsReview:
+		out = append(out, ReviewClubUnreviewed)
+	case err != nil && !errors.Is(err, errNotFound):
+		return nil, err
+	}
+	if !verified {
+		out = append(out, ReviewUnverifiedClub)
 	}
 	return out, nil
 }

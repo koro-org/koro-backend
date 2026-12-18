@@ -177,7 +177,7 @@ type EventStore interface {
 	// location_text, category, expires_at) and last_seen_at.
 	RefreshEvent(ctx context.Context, e ImportedEvent) error
 	// UpdateEvent writes what a source's change touches (BE-250): the source
-	// columns with the post's owner, the facts, the fingerprint, the evidence,
+	// columns with the post's owner, the club with its university (BE-261), the facts, the fingerprint, the evidence,
 	// expires_at, last_seen_at, the status with its hidden_reason and the review reasons;
 	// never the poster with its source, the reject reason or the promoted event.
 	UpdateEvent(ctx context.Context, e ImportedEvent) error
@@ -277,9 +277,9 @@ type SocialStore interface {
 	// next_run_at is at or before now, earliest first (DueSources never
 	// returns a social source).
 	DueSocialSources(ctx context.Context, adapters []AdapterName, now time.Time, limit int) ([]Source, error)
-	// SeenSocialPosts returns the caption hash of each post of ids already
-	// processed (a post never processed has no key).
-	SeenSocialPosts(ctx context.Context, p Platform, ids []string) (map[string][]byte, error)
+	// SeenSocialPosts returns the row of each post of ids already processed (a
+	// post never processed has no key).
+	SeenSocialPosts(ctx context.Context, p Platform, ids []string) (map[string]SocialPostRow, error)
 	// UpsertSocialPost writes a processed post (a later read replaces it).
 	UpsertSocialPost(ctx context.Context, r SocialPostRow) error
 	// DeleteSocialPostsBefore deletes up to limit posts processed before

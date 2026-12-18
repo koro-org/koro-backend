@@ -133,6 +133,9 @@ type SocialPost struct {
 	ImageURLs []string
 	// Pinned: the account pinned it (it comes back on every read).
 	Pinned bool
+	// owned: the provider named Handle as the owner (cleanPosts), where an
+	// empty Owner alone may mean that it named none.
+	owned bool
 }
 
 // Post limits.
@@ -196,7 +199,8 @@ func permalinkOK(p Platform, raw string) bool {
 
 // cleanPosts keeps the posts of a provider's answer that belong to an
 // account asked for, carry a key, an https permalink on the platform and a
-// time no later than now (plus a minute), one per key (the first), the
+// time no later than now (plus a minute), one per account and key (the first;
+// a shared post is on each account's page), the
 // owner only when it is another account (accountName), captions cut to maxCaptionRunes, images only on the platform CDNs and at
 // most maxPostImages. It returns them by handle, oldest first (the cursor
 // moves with each processed post).
@@ -206,15 +210,16 @@ func cleanPosts(p Platform, posts []SocialPost, asked map[string]bool, now time.
 	for _, post := range posts {
 		post.Handle = strings.ToLower(strings.TrimSpace(post.Handle))
 		switch {
-		case !asked[post.Handle], !externalIDRe.MatchString(post.ExternalID), seen[post.ExternalID],
+		case !asked[post.Handle], !externalIDRe.MatchString(post.ExternalID), seen[post.Handle+"/"+post.ExternalID],
 			!permalinkOK(p, post.Permalink), post.PostedAt.IsZero(), post.PostedAt.After(now.Add(time.Minute)),
 			!utf8.ValidString(post.Caption):
 			continue
 		}
-		seen[post.ExternalID] = true
+		seen[post.Handle+"/"+post.ExternalID] = true
 		post.PostedAt = post.PostedAt.UTC().Truncate(time.Microsecond)
 		post.Caption = clip(post.Caption, maxCaptionRunes)
-		if post.Owner = accountName(post.Owner); post.Owner == post.Handle || !handleRe.MatchString(post.Owner) {
+		post.Owner = accountName(post.Owner)
+		if post.owned = post.Owner == post.Handle; post.owned || !handleRe.MatchString(post.Owner) {
 			post.Owner = ""
 		}
 		var imgs []string

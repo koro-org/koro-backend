@@ -150,8 +150,9 @@ const (
 	// set automatically) waits for a platform admin.
 	ReviewClubUnreviewed ReviewReason = "club_unreviewed"
 	// ReviewUnverifiedClub: the match to the club is not verified: the
-	// source's (Source.ClubVerified, R-006 §4.7) or the organizer's (its
-	// name is not on the page).
+	// source's (Source.ClubVerified, R-006 §4.7), the organizer's (its name is
+	// not on the page) or a shared post's (it belongs to an account that is no
+	// source, or whose source is off; BE-261, shared_club.go).
 	ReviewUnverifiedClub ReviewReason = "unverified_club"
 	// ReviewSiteSuspect: the page reads like spam or like a site that
 	// changed hands (gambling words, another script; BE-216 B-07).

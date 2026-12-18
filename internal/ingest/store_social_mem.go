@@ -80,13 +80,14 @@ func (s *MemStore) DueSocialSources(_ context.Context, adapters []AdapterName, n
 }
 
 // SeenSocialPosts implements Store.
-func (s *MemStore) SeenSocialPosts(_ context.Context, p Platform, ids []string) (map[string][]byte, error) {
+func (s *MemStore) SeenSocialPosts(_ context.Context, p Platform, ids []string) (map[string]SocialPostRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := map[string][]byte{}
+	out := map[string]SocialPostRow{}
 	for _, id := range ids {
 		if r, ok := s.social.posts[socialRowKey{p, id}]; ok {
-			out[id] = slices.Clone(r.CaptionSHA256)
+			r.CaptionSHA256 = slices.Clone(r.CaptionSHA256)
+			out[id] = r
 		}
 	}
 	return out, nil

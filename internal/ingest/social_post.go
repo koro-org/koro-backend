@@ -30,6 +30,8 @@ import (
 //     without a date goes with its poster only when posters may be read
 //     (INGEST_SOCIAL_IMAGES) and the caption names an event or is nearly
 //     empty; anything else is filtered, never sent;
+//   - a post shared with another account is read for its owner when that is a
+//     source (shared_club.go), and is never read twice;
 //   - the caption is masked (persons, contacts, @handles: mask.go) and
 //     read with the post's date as "today" (a date without a year is the
 //     nearest one after the post);
@@ -103,15 +105,17 @@ func (c *counters) post(label string) {
 // poll and its cursor stays before the post.
 var errPostExtract = errors.New("ingest: social post extraction failed")
 
-// accountPosts processes an account's posts, oldest first, and returns the
+// accountPosts processes the posts of an account's page, oldest first, each for
+// the account it belongs to when that is a source (shared_club.go), and returns the
 // cursor (the newest post processed, or left out because its owner opted out)
 // and whether the spend cap stopped the poll. A failed extractor call stops the
 // account (extract_error, not its fault); a store error stops the poll.
 func (s *service) accountPosts(ctx context.Context, p Platform, src Source, posts []SocialPost, st *runState,
 	res *SocialResult) (*time.Time, string, error) {
 	var cursor *time.Time
-	if len(posts) == 0 {
-		return nil, "", nil
+	own, err := s.readerOf(ctx, src)
+	if err != nil || len(posts) == 0 {
+		return nil, "", err
 	}
 	ids := make([]string, len(posts))
 	for i, post := range posts {
@@ -125,10 +129,7 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 	if err != nil {
 		return nil, "", err
 	}
-	book, err := s.openBook(ctx, src)
-	if err != nil {
-		return nil, "", err
-	}
+	owners := map[string]*postReader{} // the other accounts whose posts the page shows
 	for _, post := range posts {
 		st.run.Found++
 		owner := ownerKey(src, post)
@@ -142,14 +143,32 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 			cursor = &t
 			continue
 		}
+		as := own
+		if owner != nil {
+			of, ok := owners[post.Owner]
+			if !ok {
+				if of, err = s.readerFor(ctx, src, post.Owner); err != nil {
+					return cursor, "", err
+				}
+				owners[post.Owner] = of
+			}
+			if of != nil {
+				as, post = of, ownPost(post)
+			}
+		}
 		sum := sha256.Sum256([]byte(post.Caption))
-		if h, ok := seen[post.ExternalID]; ok && bytes.Equal(h, sum[:]) {
+		if row, ok := seen[post.ExternalID]; ok && bytes.Equal(row.CaptionSHA256, sum[:]) && !as.missed(row, post) {
+			if as != own {
+				if read, err := s.partnerSaw(ctx, src, as, owner, post.ExternalID); err != nil || !read {
+					return cursor, "", err
+				}
+			}
 			s.m.post("unchanged")
 			t := post.PostedAt
 			cursor = &t
 			continue
 		}
-		outcome, stop, err := s.socialPost(ctx, src, post, st, res, retention, book)
+		outcome, stop, err := s.socialPost(ctx, as.src, post, st, res, retention, as.book)
 		switch {
 		case errors.Is(err, errPostExtract):
 			s.m.post("failed")
@@ -165,18 +184,9 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 		}
 		s.m.post(string(outcome))
 		res.Posts++
-		read := false
-		if err := s.d.Tx.WithTx(ctx, func(ctx context.Context) (err error) {
-			stays, err := s.ownerStays(ctx, owner)
-			if err != nil {
-				return err
-			}
-			if read, err = s.stillRead(ctx, src, nil); err != nil || !read || !stays {
-				return err // !stays: the post's owner left meanwhile, the account's other posts are read
-			}
-			return s.d.Store.UpsertSocialPost(ctx, SocialPostRow{Platform: p, ExternalID: post.ExternalID, SourceID: src.ID,
-				PostedAt: post.PostedAt, CaptionSHA256: sum[:], ProcessedAt: s.now(), Outcome: outcome})
-		}); err != nil || !read {
+		read, err := s.keepPost(ctx, src, as, owner, SocialPostRow{Platform: p, ExternalID: post.ExternalID,
+			PostedAt: post.PostedAt, CaptionSHA256: sum[:], ProcessedAt: s.now(), Outcome: outcome})
+		if err != nil || !read {
 			return cursor, "", err // !read: the account opted out meanwhile, its other posts are not read
 		}
 		t := post.PostedAt
@@ -185,7 +195,8 @@ func (s *service) accountPosts(ctx context.Context, p Platform, src Source, post
 	return cursor, "", nil
 }
 
-// socialPost reads one new (or edited) post and stores its events.
+// socialPost reads one new (or edited) post and stores its events as those of
+// src, the source the post belongs to; st is the run of the page it was read on.
 func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, st *runState, res *SocialResult,
 	retention time.Duration, book *recordBook) (PostOutcome, string, error) {
 	if post.PostedAt.Before(s.d.Clock.Now().Add(-maxPostAge)) {
@@ -217,7 +228,7 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 	s.m.socialOutputTokens.Add(int64(x.OutputTokens))
 	st.run.InputTokens += x.InputTokens
 	st.run.OutputTokens += x.OutputTokens
-	s.recordUsage(ctx, callUsage{purpose: PurposeSocial, model: x.Model, sourceID: &src.ID, runID: &st.run.ID,
+	s.recordUsage(ctx, callUsage{purpose: PurposeSocial, model: x.Model, sourceID: &st.run.SourceID, runID: &st.run.ID,
 		input: x.InputTokens, output: x.OutputTokens, cacheRead: x.CacheReadTokens, cacheWrite: x.CacheWriteTokens})
 	if err != nil {
 		return "", "", errors.Join(errPostExtract, err)
@@ -404,7 +415,8 @@ func (s *service) sinkSocialEvent(ctx context.Context, src Source, post SocialPo
 	if club == nil {
 		return "", false, uuid.Nil(), ErrAdapterMismatch // a social source is a club's (000196 CHECK)
 	}
-	ref := recordRef{id: recordID(recordPost, post.ExternalID), model: true, text: masked,
+	id := recordID(recordPost, post.ExternalID)
+	ref := recordRef{id: id, series: id, model: true, text: masked,
 		off: speaksOfChange(ev.Title + "\n" + post.Caption)}
 	ev.Title, _ = offTitle(ev.Title)
 	if !only {
@@ -553,12 +565,13 @@ func trigrams(s string) map[string]bool {
 // socialReviewReasons are the review queue's reasons (review.go, BE-233)
 // for a social event: the masked caption is the page, the source's club
 // match must be verified (Source.ClubVerified: a bulk import's name match
-// is not), no site check (a platform's page), an event read from a poster
+// is not) and the post its own (one of an account that is no source may be
+// another club's, shared_club.go), no site check (a platform's page), an event read from a poster
 // alone (!quoted) fails the evidence check and a title that may name a
 // person waits (BE-219).
 func (s *service) socialReviewReasons(ctx context.Context, src Source, e ImportedEvent, ev ValidEvent, masked string,
 	quoted bool) ([]ReviewReason, error) {
-	reasons, err := s.reviewReasons(ctx, e, masked, src.ClubVerified, "")
+	reasons, err := s.reviewReasons(ctx, e, masked, src.ClubVerified && e.OwnerKey == nil, "")
 	if err != nil {
 		return nil, err
 	}

@@ -108,8 +108,10 @@ func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, worl
 			t.Fatalf("a later read: %v", err)
 		}
 		seen, err := st.SeenSocialPosts(ctx, ingest.PlatformInstagram, []string{id, "unknown"})
-		if err != nil || len(seen) != 1 || !bytes.Equal(seen[id], fp("v2")) {
-			t.Fatalf("seen = %v %v", seen, err)
+		if err != nil || len(seen) != 1 || !bytes.Equal(seen[id].CaptionSHA256, fp("v2")) ||
+			seen[id].SourceID != s.ID || seen[id].Outcome != ingest.PostImported || !seen[id].PostedAt.Equal(row.PostedAt) ||
+			!seen[id].ProcessedAt.Equal(row.ProcessedAt) || seen[id].Platform != row.Platform || seen[id].ExternalID != id {
+			t.Fatalf("seen = %+v %v", seen, err)
 		}
 		if seen, _ := st.SeenSocialPosts(ctx, ingest.PlatformX, []string{id}); len(seen) != 0 {
 			t.Fatal("a post of another platform was seen")

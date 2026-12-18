@@ -337,23 +337,23 @@ func apifyAccounts(accounts []SocialAccount, items []apifyItem, limit int, succe
 	return out
 }
 
-// apifyHandle is the asked account an item belongs to: its owner, else
-// the account its input names (a collaboration on the club's page: the post
-// is its owner's, SocialPost.Owner); "" for none asked.
+// apifyHandle is the asked account on whose page an item was found: the one its
+// input names (a collaboration is on the pages of both accounts, and its
+// owner's alone: SocialPost.Owner), else its owner; "" for none asked.
 func apifyHandle(it apifyItem, asked map[string]SocialAccount) string {
-	for _, c := range []string{it.OwnerUsername, it.Username} {
-		if h := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c)), "@"); h != "" {
-			if _, ok := asked[h]; ok {
-				return h
-			}
-		}
-	}
 	if it.InputURL != "" {
 		if u, err := url.Parse(it.InputURL); err == nil {
 			if h, ok := instagramAccount(u); ok {
 				if _, ok := asked[h]; ok {
 					return h
 				}
+			}
+		}
+	}
+	for _, c := range []string{it.OwnerUsername, it.Username} {
+		if h := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c)), "@"); h != "" {
+			if _, ok := asked[h]; ok {
+				return h
 			}
 		}
 	}

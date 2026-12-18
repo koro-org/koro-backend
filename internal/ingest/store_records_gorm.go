@@ -67,11 +67,13 @@ func (s gormStore) UpdateEvent(ctx context.Context, e ImportedEvent) error {
 	}
 	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET source_id = @source, source_url = @url,
 		source_kind = @kind, source_handle = @handle, source_published_at = @published, registration_url = @form, owner_key = @owner,
+		university_id = @uni, club_org_id = @club,
 		title = @title, starts_at = @starts, ends_at = @ends, all_day = @all_day, location_text = @loc, category = @cat,
 		evidence = @evidence, confidence = @confidence, fingerprint = @fp, expires_at = @expires, last_seen_at = @seen,
 		status = @status, hidden_reason = @hidden, review_reasons = @reasons WHERE id = @id`, map[string]any{
 		"id": e.ID, "source": e.SourceID, "url": e.SourceURL, "kind": string(cmp.Or(e.SourceKind, SourceKindWeb)), "handle": e.SourceHandle,
-		"published": e.SourcePublishedAt, "form": e.RegistrationURL, "owner": e.OwnerKey, "title": e.Title, "starts": e.StartsAt, "ends": e.EndsAt,
+		"published": e.SourcePublishedAt, "form": e.RegistrationURL, "owner": e.OwnerKey,
+		"uni": e.UniversityID, "club": e.ClubOrgID, "title": e.Title, "starts": e.StartsAt, "ends": e.EndsAt,
 		"all_day": e.AllDay, "loc": e.LocationText, "cat": string(e.Category), "evidence": e.Evidence,
 		"confidence": e.Confidence, "fp": e.Fingerprint, "expires": e.ExpiresAt, "seen": e.LastSeenAt,
 		"status": string(e.Status), "hidden": hidden, "reasons": append(db.TextArray{}, e.ReviewReasons...),

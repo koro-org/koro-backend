@@ -1,8 +1,11 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -52,12 +55,17 @@ func (b *recordBook) keep(r EventRecord) {
 	}
 }
 
-// key is the stored key of a source's record or series ID, nil for "".
+// key is the stored key of a source's record or series ID, nil for "". A post
+// has one key whichever source read it: it is one post (shared_club.go).
 func (b *recordBook) key(kind, id string) []byte {
 	if id == "" {
 		return nil
 	}
-	sum := sha256.Sum256([]byte(kind + "|" + b.scope.String() + "|" + id))
+	scope := b.scope.String()
+	if strings.HasPrefix(id, recordPost) {
+		scope = ""
+	}
+	sum := sha256.Sum256([]byte(kind + "|" + scope + "|" + id))
 	return sum[:]
 }
 
@@ -75,6 +83,18 @@ func (b *recordBook) recordOf(ref recordRef, e ImportedEvent, event uuid.UUID) E
 func (b *recordBook) ofEvent(id uuid.UUID) (EventRecord, bool) {
 	r, ok := b.known[b.latest[id]]
 	return r, ok && r.ImportedEventID == id
+}
+
+// ofPost returns the events a post of the source gave or was merged into, by ID.
+func (b *recordBook) ofPost(id string) []uuid.UUID {
+	var out []uuid.UUID
+	for _, r := range b.known {
+		if r.GroupKey != nil && bytes.Equal(r.GroupKey, b.seriesKey(recordPost+id)) {
+			out = append(out, r.ImportedEventID)
+		}
+	}
+	slices.SortFunc(out, uuid.UUID.Compare)
+	return slices.Compact(out)
 }
 
 // note keeps a stored record for the rest of the run.

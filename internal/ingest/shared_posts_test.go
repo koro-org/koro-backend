@@ -267,7 +267,7 @@ func TestSharedPost_EventFollowsItsPost(t *testing.T) {
 			p.feed.SetAccount("robotik", ingest.AccountOK, then)
 			p.clk.Advance(7 * time.Hour)
 			p.poll(t)
-			p.want(t, "changed", "Yapay Zekâ Atölyesi|11-14 19:00|B-201|pending_review:source_changed")
+			p.want(t, "changed", "Yapay Zekâ Atölyesi|11-14 19:00|B-201|pending_review:unverified_club,source_changed")
 			p.optOut(t, ingest.PlatformInstagram, sharedOwner)
 			if e := p.only(t); string(e.Status) != c.want {
 				t.Errorf("event = %s, want %s", e.Status, c.want)

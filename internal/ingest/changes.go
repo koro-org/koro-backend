@@ -40,6 +40,9 @@ import (
 //     rejected or made its own event is never touched, and its source's changes
 //     never bring it back as a new event.
 //   - The copied poster shows the old day, time or place: it goes with them.
+//   - An event may also move to another club: the one whose account the post
+//     behind it belongs to, once that account is a source (shared_club.go). Its
+//     facts and poster stay.
 
 // listed reports whether the source may change an event in this state.
 func listed(e ImportedEvent) bool {
@@ -286,8 +289,12 @@ func (s *service) rewrite(ctx context.Context, src Source, old, next ImportedEve
 			return changeNone, err
 		}
 	}
-	return as, s.logChange(ctx, src, old, next.Status, as, map[string]any{"changed": changed.names(),
-		"starts_at_from": old.StartsAt.Format(time.RFC3339), "starts_at_to": next.StartsAt.Format(time.RFC3339)})
+	meta := map[string]any{"changed": changed.names(),
+		"starts_at_from": old.StartsAt.Format(time.RFC3339), "starts_at_to": next.StartsAt.Format(time.RFC3339)}
+	if otherClub(old, next) {
+		meta["club_org_id_to"] = next.ClubOrgID.String()
+	}
+	return as, s.logChange(ctx, src, old, next.Status, as, meta)
 }
 
 // revive lists an event a source withdrew again, with the facts and the status
@@ -303,12 +310,21 @@ func (s *service) revive(ctx context.Context, src Source, twin, next ImportedEve
 	return s.logChange(ctx, src, twin, next.Status, changeRestored, map[string]any{"changed": twin.says().differs(next.says()).names()})
 }
 
-// twin finds the event Koro lists already where old moves to: the one of the
-// new fingerprint, or a club's near one of that day (dupMerge). maybe: one is
+// otherClub reports whether two events are of two clubs.
+func otherClub(a, b ImportedEvent) bool {
+	return a.ClubOrgID != nil && b.ClubOrgID != nil && *a.ClubOrgID != *b.ClubOrgID
+}
+
+// twin finds the event Koro lists already where old moves to, another day or
+// another club: the one of the new fingerprint, or a club's near one of that day (dupMerge). maybe: one is
 // near without being surely the same.
 func (s *service) twin(ctx context.Context, old, next ImportedEvent) (twin *ImportedEvent, maybe bool, err error) {
-	if next.ClubOrgID != nil && !sameDay(old.StartsAt, next.StartsAt, s.loc) {
-		known, sim, err := s.knownEvent(ctx, next, next.StartsAt.In(s.loc), next.SourceID)
+	if moved := otherClub(old, next); next.ClubOrgID != nil && (moved || !sameDay(old.StartsAt, next.StartsAt, s.loc)) {
+		except := next.SourceID
+		if moved {
+			except = nil // another post of its new source may have given it already
+		}
+		known, sim, err := s.knownEvent(ctx, next, next.StartsAt.In(s.loc), except)
 		if err != nil || known == nil || known.ID == old.ID || sim < dupMaybe {
 			return nil, false, err
 		}

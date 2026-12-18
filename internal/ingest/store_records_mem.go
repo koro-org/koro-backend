@@ -72,6 +72,7 @@ func (s *MemStore) UpdateEvent(_ context.Context, e ImportedEvent) error {
 	next := old
 	next.SourceID, next.SourceURL, next.SourceKind, next.SourceHandle = e.SourceID, e.SourceURL, e.SourceKind, e.SourceHandle
 	next.SourcePublishedAt, next.RegistrationURL, next.OwnerKey = e.SourcePublishedAt, e.RegistrationURL, slices.Clone(e.OwnerKey)
+	next.UniversityID, next.ClubOrgID = e.UniversityID, e.ClubOrgID
 	next.Title, next.StartsAt, next.EndsAt, next.AllDay = e.Title, e.StartsAt, e.EndsAt, e.AllDay
 	next.LocationText, next.Category, next.Evidence, next.Confidence = e.LocationText, e.Category, e.Evidence, e.Confidence
 	next.Fingerprint, next.ExpiresAt, next.LastSeenAt = slices.Clone(e.Fingerprint), e.ExpiresAt, e.LastSeenAt

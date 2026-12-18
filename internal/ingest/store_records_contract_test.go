@@ -103,11 +103,13 @@ func storeRecordsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, wor
 	}
 	next.Fingerprint = fp("new" + ev.ID.String())
 	next.Status, next.ReviewReasons = ingest.StatusPendingReview, []string{"low_confidence", "source_changed"}
+	uni2 := w.uni(t) // another club's from now on (BE-261)
+	next.UniversityID, next.ClubOrgID = uni2, new(w.club(t, uni2))
 	if err := st.UpdateEvent(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 	e, err := st.GetEvent(ctx, ev.ID)
-	if err != nil || e.Title != next.Title || *e.SourceID != b.ID || e.SourceURL != next.SourceURL || e.SourceKind != next.SourceKind ||
+	if err != nil || e.UniversityID != uni2 || deref(e.ClubOrgID) != *next.ClubOrgID || e.Title != next.Title || *e.SourceID != b.ID || e.SourceURL != next.SourceURL || e.SourceKind != next.SourceKind ||
 		deref(e.SourceHandle) != "robotik" || !e.SourcePublishedAt.Equal(now) || deref(e.RegistrationURL) != "https://forms.gle/x" ||
 		e.Category != "workshop" || e.Evidence != next.Evidence || e.Confidence != 0.8 || !e.StartsAt.Equal(next.StartsAt) ||
 		!e.EndsAt.Equal(later) || !e.AllDay || deref(e.LocationText) != "B Salonu" || !e.ExpiresAt.Equal(next.ExpiresAt) ||

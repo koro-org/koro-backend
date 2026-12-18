@@ -32,6 +32,10 @@ import (
 // instead of the post's link (sighting), and the post ledger has the post's
 // key for 30 days, without an account.
 //
+// Whose club the event goes to, the owner's or the partner's, is shared_club.go's
+// (BE-261). An owner whose account is a source answers for its posts as for any
+// other of its own: the key is kept only for one that is not.
+//
 // Both connectors name the owner (Apify ownerUsername, Business Discovery
 // username). A post whose owner is not named is read as the source's own.
 

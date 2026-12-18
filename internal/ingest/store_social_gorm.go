@@ -38,19 +38,19 @@ func (s gormStore) DueSocialSources(ctx context.Context, adapters []AdapterName,
 // SeenSocialPosts implements Store.
 //
 // cross-org: the platform's processed posts.
-func (s gormStore) SeenSocialPosts(ctx context.Context, p Platform, ids []string) (map[string][]byte, error) {
-	out := map[string][]byte{}
+func (s gormStore) SeenSocialPosts(ctx context.Context, p Platform, ids []string) (map[string]SocialPostRow, error) {
+	out := map[string]SocialPostRow{}
 	if len(ids) == 0 {
 		return out, nil
 	}
 	var rows []SocialPostRow
-	err := db.Conn(ctx, s.orm).Select("platform, external_id, caption_sha256").
+	err := db.Conn(ctx, s.orm).Select("platform, external_id, source_id, posted_at, caption_sha256, processed_at, outcome").
 		Where("platform = ? AND external_id IN ?", string(p), ids).Find(&rows).Error
 	if err != nil {
 		return nil, wrap("seen social posts", err)
 	}
 	for _, r := range rows {
-		out[r.ExternalID] = r.CaptionSHA256
+		out[r.ExternalID] = r
 	}
 	return out, nil
 }

@@ -788,7 +788,9 @@ func (s *service) sinkEvent(ctx context.Context, src Source, e ImportedEvent, re
 			if err != nil && !errors.Is(err, errNotFound) {
 				return err
 			}
-			if err == nil && s.sameOccasion(prev, old, e) {
+			// A club's event another club took over (shared_club.go) is not its own anymore.
+			moved := src.ClubOrgID != nil && otherClub(old, e)
+			if err == nil && !moved && s.sameOccasion(prev, old, e) {
 				out.known = true
 				return follow(old, prev)
 			}

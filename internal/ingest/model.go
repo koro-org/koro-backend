@@ -398,12 +398,15 @@ type ImportedEvent struct {
 	// BE-230 (000195): the source's facts, the sign-up form and the poster.
 	// SourceKind "" is stored as web (InsertEvent). SourceHandle is the
 	// Instagram account without "@" (nil for web). RegistrationURL is http
-	// or https. ImageFileID is the copied poster (files' public media).
+	// or https. ImageFileID is the copied poster (files' public media) and
+	// ImageSourceID the source it was copied from, which need not be SourceID
+	// (BE-257, 000207; nil with a poster: not known, the poster is not kept).
 	SourceKind        SourceKind `gorm:"column:source_kind"`
 	SourceHandle      *string    `gorm:"column:source_handle"`
 	SourcePublishedAt *time.Time `gorm:"column:source_published_at"`
 	RegistrationURL   *string    `gorm:"column:registration_url"`
 	ImageFileID       *uuid.UUID `gorm:"type:uuid;column:image_file_id"`
+	ImageSourceID     *uuid.UUID `gorm:"type:uuid;column:image_source_id"`
 }
 
 // TableName implements gorm's Tabler.

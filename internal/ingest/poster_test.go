@@ -2,6 +2,7 @@ package ingest_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -28,10 +29,43 @@ import (
 // as its poster store (BE-238).
 type posterEnv struct {
 	*socialEnv
-	files files.Service
-	fs    files.Store
-	img   string // the post image on the platform CDN
+	files   files.Service
+	fs      files.Store
+	fileMod files.Module
+	objects *storage.Mem
+	img     string // the post image on the platform CDN
+	// during runs while a poster is stored, before its event refers to it
+	// (BE-257); nil: nothing happens.
+	during func()
 }
+
+// PutFetched implements ingest.Posters: files', with during after it.
+func (p *posterEnv) PutFetched(ctx context.Context, a authz.Actor, in files.FetchedFile) (uuid.UUID, error) {
+	id, err := p.files.PutFetched(ctx, a, in)
+	if p.during != nil {
+		p.during()
+	}
+	return id, err
+}
+
+func (p *posterEnv) Attach(ctx context.Context, a authz.Actor, id uuid.UUID, o files.Owner) error {
+	return p.files.Attach(ctx, a, id, o)
+}
+func (p *posterEnv) Delete(ctx context.Context, a authz.Actor, id uuid.UUID) error {
+	return p.files.Delete(ctx, a, id)
+}
+func (p *posterEnv) Unpublish(ctx context.Context, a authz.Actor, id uuid.UUID) error {
+	return p.files.Unpublish(ctx, a, id)
+}
+func (p *posterEnv) Publish(ctx context.Context, id uuid.UUID) error { return p.files.Publish(ctx, id) }
+
+// MayPublish implements files.PublicGate: the ingest module's own.
+func (p *posterEnv) MayPublish(ctx context.Context, module string, id uuid.UUID) (bool, error) {
+	return p.mod.MayPublish(ctx, module, id)
+}
+
+// posterMedia is the public media bucket of posterEnv.
+var posterMedia = files.PublicMedia{Bucket: "public", BaseURL: "https://media.example.org"}
 
 // posterJPEG is a small synthetic JPEG (a red square; no person, no EXIF).
 func posterJPEG(t *testing.T) []byte {
@@ -52,8 +86,9 @@ func newPosterEnv(t *testing.T, cfg ingest.Config) *posterEnv {
 	t.Helper()
 	clk := clock.NewFake(t0)
 	fs := files.NewMemStore(clk.Now)
+	p := &posterEnv{fs: fs, objects: storage.NewMem(clk), img: "https://scontent-ist1-1.cdninstagram.com/v/" + next() + ".jpg"}
 	fm, err := files.New(files.Deps{
-		Store: fs, Objects: storage.NewMem(clk), Tx: db.NopTx{}, Outbox: outbox.NewMem(clk), Queue: queue.NewMem(),
+		Store: fs, Objects: p.objects, Public: posterMedia, PublicGate: p, Tx: db.NopTx{}, Outbox: outbox.NewMem(clk), Queue: queue.NewMem(),
 		Idempotency: idempotency.New(idempotency.Deps{Tx: db.NopTx{}, Store: idempotency.NewMemStore(), Clock: clk, Log: obs.Discard()}),
 		Clock:       clk, Log: obs.Discard(), Buckets: files.Buckets{Files: "files", Quarantine: "quarantine"},
 		Audit: audit.New(audit.Deps{Store: audit.NewMemStore(), Tx: db.NopTx{}, Clock: clk, Log: obs.Discard()}).Service,
@@ -61,8 +96,8 @@ func newPosterEnv(t *testing.T, cfg ingest.Config) *posterEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &posterEnv{files: fm.Service, fs: fs, img: "https://scontent-ist1-1.cdninstagram.com/v/" + next() + ".jpg"}
-	p.socialEnv = newSocialEnv(t, cfg, "robotik", func(d *ingest.Deps) { d.Posters = fm.Service })
+	p.fileMod, p.files = fm, fm.Service
+	p.socialEnv = newSocialEnv(t, cfg, "robotik", func(d *ingest.Deps) { d.Posters = p })
 	p.fetch.Set(p.img, ingest.Page{ContentType: "image/jpeg", Body: posterJPEG(t)})
 	p.setScript(func(ingest.DraftRequest) ([]ingest.DraftCandidate, error) {
 		return []ingest.DraftCandidate{workshop(0.95)}, nil

@@ -25,7 +25,10 @@ import (
 //   - a platform admin cannot publish one of its events, from any state
 //     (lockToPublish);
 //   - its source cannot bring an event back: what it had withdrawn itself is
-//     hidden by the request from then on (hideSourceEvents).
+//     hidden by the request from then on (hideSourceEvents);
+//   - the posters copied from it are deleted, also from another source's event,
+//     which stays (dropSourcePosters), and a copy under way is dropped
+//     (copyPoster; BE-257).
 //
 // The club's own acts are not the collection's and are never held: its quick
 // import, and making a listed event its own draft. An event hidden by an

@@ -226,8 +226,11 @@ func (s *MemStore) deleteSourceLocked(id uuid.UUID) {
 	for eid, e := range s.events {
 		if e.SourceID != nil && *e.SourceID == id {
 			e.SourceID = nil
-			s.events[eid] = e
 		}
+		if e.ImageSourceID != nil && *e.ImageSourceID == id {
+			e.ImageSourceID = nil
+		}
+		s.events[eid] = e
 	}
 	for cid, c := range s.clubs {
 		if c.SourceID != nil && *c.SourceID == id {
@@ -501,45 +504,57 @@ func (s *MemStore) SetEventStatus(_ context.Context, id uuid.UUID, st Status, re
 }
 
 // SetEventImage implements Store.
-func (s *MemStore) SetEventImage(_ context.Context, id uuid.UUID, fileID *uuid.UUID) error {
+func (s *MemStore) SetEventImage(_ context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, ok := s.events[id]
 	if !ok {
 		return errNotFound
 	}
+	e.ImageFileID, e.ImageSourceID = nil, nil
 	if fileID != nil {
-		f := *fileID
-		fileID = &f
+		e.ImageFileID = ptr(*fileID)
 	}
-	e.ImageFileID = fileID
+	if sourceID != nil {
+		if _, ok := s.sources[*sourceID]; !ok {
+			return errConflict
+		}
+		e.ImageSourceID = ptr(*sourceID)
+	}
 	e.UpdatedAt = s.stamp()
 	s.events[id] = e
 	return nil
 }
 
-// ExpiredEventImages implements Store.
-func (s *MemStore) ExpiredEventImages(_ context.Context, now time.Time, limit int) ([]EventImage, error) {
+// StaleEventImages implements Store.
+func (s *MemStore) StaleEventImages(_ context.Context, now time.Time, limit int) ([]EventImage, error) {
+	return s.eventImages(limit, func(e ImportedEvent) time.Time { return e.ExpiresAt },
+		func(e ImportedEvent) bool { return e.ImageSourceID == nil || !e.ExpiresAt.After(now) }), nil
+}
+
+// SourceEventImages implements Store.
+func (s *MemStore) SourceEventImages(_ context.Context, ids []uuid.UUID, limit int) ([]EventImage, error) {
+	return s.eventImages(limit, func(e ImportedEvent) time.Time { return e.StartsAt },
+		func(e ImportedEvent) bool { return e.ImageSourceID == nil || slices.Contains(ids, *e.ImageSourceID) }), nil
+}
+
+// eventImages returns the posters of the events that match, by (at, id).
+func (s *MemStore) eventImages(limit int, at func(ImportedEvent) time.Time, match func(ImportedEvent) bool) []EventImage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var evs []ImportedEvent
 	for _, e := range s.events {
-		if e.ImageFileID != nil && !e.ExpiresAt.After(now) {
+		if e.ImageFileID != nil && match(e) {
 			evs = append(evs, e)
 		}
 	}
-	slices.SortFunc(evs, func(a, b ImportedEvent) int {
-		if c := a.ExpiresAt.Compare(b.ExpiresAt); c != 0 {
-			return c
-		}
-		return bytes.Compare(a.ID[:], b.ID[:])
-	})
+	slices.SortFunc(evs, func(a, b ImportedEvent) int { return cmp.Or(at(a).Compare(at(b)), a.ID.Compare(b.ID)) })
 	evs = head(evs, limit)
 	out := make([]EventImage, len(evs))
 	for i, e := range evs {
 		out[i] = EventImage{EventID: e.ID, FileID: *e.ImageFileID}
 	}
-	return out, nil
+	return out
 }
 
 // DeleteEvent implements Store.

@@ -23468,7 +23468,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: admin
     post:
-      description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that it not be read (R-006 §4.8): the opt-out holds until adminWithdrawSocialOptOut takes it back, the account's sources pause (optout) and their public or waiting events are hidden (removal_request). A name that cannot be an account of the platform is 422 on body.handle (YouTube: the channel ID, not the @name). A Luma calendar read by its ID and by its page's name needs both. The request's contact details are not stored here."
+      description: "The owner of a social account, a YouTube channel, a Luma calendar or a Meetup group asked that it not be read (R-006 §4.8): the opt-out holds until adminWithdrawSocialOptOut takes it back, the account's sources pause (optout), their public or waiting events are hidden (removal_request) and the posters copied from the account are deleted, also from an event another source lists, which stays. A name that cannot be an account of the platform is 422 on body.handle (YouTube: the channel ID, not the @name). A Luma calendar read by its ID and by its page's name needs both. The request's contact details are not stored here."
       operationId: adminOptOutSocialAccount
       requestBody:
         content:

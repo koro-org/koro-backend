@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -83,6 +84,105 @@ func publicFieldsContract(t *testing.T, mk func(t *testing.T) (ingest.Store, pub
 				edit(&e)
 				wantStatus(t, st.InsertEvent(t.Context(), e), 422)
 			})
+		}
+	})
+
+	t.Run("posters and their sources", func(t *testing.T) { // BE-257, 000207
+		t.Parallel()
+		st, w := mk(t)
+		ctx := t.Context()
+		uni := w.uni(t)
+		account := socialSource(uni, w.club(t, uni), "afis_"+next())
+		list := src(uni, ingest.KindEvents, ingest.AdapterSitemap)
+		page := src(uni, ingest.KindEvents, ingest.AdapterHTMLPage) // a one-off page: the sources a purge deletes
+		page.ParentID, page.IntervalSeconds, page.LastFetchedAt = &list.ID, 0, new(t0.Add(-time.Hour))
+		for _, r := range []ingest.Source{account, list, page} {
+			if _, _, err := st.InsertSource(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// By start: one of the account (made the club's own), one of the page, one
+		// of neither, one without a poster; the last of the account, expired first.
+		var evs []ingest.ImportedEvent
+		for i, source := range []*uuid.UUID{&account.ID, &page.ID, nil, nil, &account.ID} {
+			e := importedEvent(uni, nil, t0.Add(time.Duration(i+1)*time.Hour).Truncate(time.Microsecond))
+			e.SourceID = &list.ID
+			switch i {
+			case 0:
+				e.Status = ingest.StatusPromoted
+			case 4:
+				e.ExpiresAt = e.StartsAt.Add(time.Hour)
+			}
+			if err := st.InsertEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			if i != 3 {
+				if err := st.SetEventImage(ctx, e.ID, new(w.file(t)), source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			evs = append(evs, e)
+		}
+		want := func(what string, got []ingest.EventImage, err error, idx ...int) {
+			t.Helper()
+			if err != nil || len(got) != len(idx) {
+				t.Fatalf("%s = %+v %v, want %v", what, got, err, idx)
+			}
+			for i, n := range idx {
+				e, err := st.GetEvent(ctx, evs[n].ID)
+				if err != nil || got[i].EventID != e.ID || e.ImageFileID == nil || got[i].FileID != *e.ImageFileID {
+					t.Errorf("%s: %d = %+v, want event %d (%v %v)", what, i, got[i], n, e.ImageFileID, err)
+				}
+			}
+		}
+		of := func(limit int, ids ...uuid.UUID) ([]ingest.EventImage, error) {
+			return st.SourceEventImages(ctx, ids, limit)
+		}
+		got, err := of(10, account.ID)
+		want("the account's and the unknown", got, err, 0, 2, 4)
+		got, err = of(2, account.ID, page.ID)
+		want("the first two of both", got, err, 0, 1)
+		got, err = of(10)
+		want("of no source", got, err, 2)
+		got, err = st.StaleEventImages(ctx, t0, 10)
+		want("stale", got, err, 2)
+		got, err = st.StaleEventImages(ctx, evs[4].ExpiresAt, 10)
+		want("stale, the last one expired", got, err, 4, 2)
+
+		// A change of the event leaves the poster with its source.
+		e, _ := st.GetEvent(ctx, evs[1].ID)
+		if deref(e.ImageSourceID) != page.ID {
+			t.Fatalf("poster of %v, want %v", e.ImageSourceID, page.ID)
+		}
+		e.Title, e.SourceID, e.ImageFileID, e.ImageSourceID = "Başka ad", &account.ID, nil, nil
+		if err := st.UpdateEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if e, _ = st.GetEvent(ctx, e.ID); e.Title != "Başka ad" || e.ImageFileID == nil || deref(e.ImageSourceID) != page.ID {
+			t.Fatalf("after a change = %q, poster %v of %v", e.Title, e.ImageFileID, e.ImageSourceID)
+		}
+
+		// The poster outlives its source, whose name is then not known.
+		if n, err := st.DeleteFetchedChildren(ctx, t0, 10); err != nil || n != 1 {
+			t.Fatalf("deleted pages = %d %v", n, err)
+		}
+		if e, _ = st.GetEvent(ctx, e.ID); e.ImageFileID == nil || e.ImageSourceID != nil || deref(e.SourceID) != account.ID {
+			t.Fatalf("after its source went = poster %v of %v, event of %v", e.ImageFileID, e.ImageSourceID, e.SourceID)
+		}
+		got, err = st.StaleEventImages(ctx, t0, 10)
+		want("stale with the page's", got, err, 1, 2)
+
+		if err := st.SetEventImage(ctx, evs[0].ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if e, _ = st.GetEvent(ctx, evs[0].ID); e.ImageFileID != nil || e.ImageSourceID != nil {
+			t.Fatalf("cleared = %v of %v", e.ImageFileID, e.ImageSourceID)
+		}
+		if err := st.SetEventImage(ctx, evs[0].ID, new(w.file(t)), new(uuid.NewV7())); err == nil {
+			t.Fatal("a poster of a source that does not exist was stored")
+		}
+		if err := st.SetEventImage(ctx, uuid.NewV7(), nil, nil); !errors.Is(err, ingest.ErrNoRow) {
+			t.Fatalf("no such event = %v", err)
 		}
 	})
 

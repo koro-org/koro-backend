@@ -18,7 +18,7 @@ const (
 	// each source keeps its own interval: lists 24h, events 6h).
 	FetchDueJobName = "ingest.fetch_due"
 	// PurgeExpiredJobName deletes the imported events past expires_at
-	// (imported_event), the runs older than RunRetention and the one-off
+	// (imported_event), the posters of an unknown source (BE-257), the runs older than RunRetention and the one-off
 	// sitemap pages fetched more than ChildRetention ago.
 	PurgeExpiredJobName = "ingest.purge_expired"
 )
@@ -65,7 +65,7 @@ func (s *service) purgeExpired(ctx context.Context) error {
 	now := s.now()
 	sys := authz.SystemActor(PurgeExpiredJobName)
 	posters, err := db.Batches(ctx, s.d.Tx, purgeBatch, func(ctx context.Context) (int, error) {
-		return s.dropExpiredPosters(ctx, sys, now) // BE-238: before their events
+		return s.dropStalePosters(ctx, sys, now) // BE-238: before their events
 	})
 	if err != nil {
 		return err

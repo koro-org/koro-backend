@@ -176,7 +176,7 @@ type EventStore interface {
 	// UpdateEvent writes what a source's change touches (BE-250): the source
 	// columns, the facts, the fingerprint, the evidence, expires_at,
 	// last_seen_at, the status with its hidden_reason and the review reasons;
-	// never the poster, the reject reason or the promoted event.
+	// never the poster with its source, the reject reason or the promoted event.
 	UpdateEvent(ctx context.Context, e ImportedEvent) error
 	// GetEvent returns an event or errNotFound.
 	GetEvent(ctx context.Context, id uuid.UUID) (ImportedEvent, error)
@@ -197,13 +197,19 @@ type EventStore interface {
 	// summary). The review queue's size is CountReviewQueue.
 	CountEvents(ctx context.Context, f EventFilter) (int, error)
 	ReviewQueueStore
-	// SetEventImage writes image_file_id (nil clears it; BE-238) or
-	// returns errNotFound.
-	SetEventImage(ctx context.Context, id uuid.UUID, fileID *uuid.UUID) error
-	// ExpiredEventImages returns up to limit events whose expires_at is at
-	// or before now and that still have a poster (BE-238: the purge drops
-	// the posters before the events), locked in the transaction.
-	ExpiredEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error)
+	// SetEventImage writes the poster (image_file_id) and the source it was
+	// copied from (image_source_id, BE-257), nil and nil to clear them (BE-238),
+	// or returns errNotFound.
+	SetEventImage(ctx context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID) error
+	// StaleEventImages returns up to limit posters that are not kept, locked in
+	// the transaction: those of the events whose expires_at is at or before now
+	// (BE-238: the purge drops the posters before the events) and those whose
+	// source is not known (BE-257).
+	StaleEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error)
+	// SourceEventImages returns up to limit posters copied from the sources of
+	// ids, or from one that is not known, whatever the event's own source and
+	// status, locked in the transaction (BE-257: an opt-out).
+	SourceEventImages(ctx context.Context, ids []uuid.UUID, limit int) ([]EventImage, error)
 }
 
 // RecordStore persists imported_event_records (BE-250): what each source last

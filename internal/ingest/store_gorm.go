@@ -36,7 +36,7 @@ const (
 	eventCols = `id, source_id, university_id, club_org_id, status, hidden_reason, title, starts_at, ends_at, all_day,
 		location_text, category, source_url, evidence, confidence, fingerprint, promoted_event_id, expires_at,
 		last_seen_at, review_reasons, reject_reason, created_at, updated_at, source_kind, source_handle,
-		source_published_at, registration_url, image_file_id`
+		source_published_at, registration_url, image_file_id, image_source_id`
 )
 
 // constraints maps the named constraints of 000187 onto module errors.
@@ -443,8 +443,9 @@ func (s gormStore) SetEventStatus(ctx context.Context, id uuid.UUID, st Status, 
 // SetEventImage implements Store.
 //
 // cross-org: public imported events.
-func (s gormStore) SetEventImage(ctx context.Context, id uuid.UUID, fileID *uuid.UUID) error {
-	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET image_file_id = ? WHERE id = ?`, fileID, id)
+func (s gormStore) SetEventImage(ctx context.Context, id uuid.UUID, fileID, sourceID *uuid.UUID) error {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE imported_events SET image_file_id = ?, image_source_id = ? WHERE id = ?`,
+		fileID, sourceID, id)
 	if res.Error != nil {
 		return wrap("set imported event image", res.Error)
 	}
@@ -454,16 +455,32 @@ func (s gormStore) SetEventImage(ctx context.Context, id uuid.UUID, fileID *uuid
 	return nil
 }
 
-// ExpiredEventImages implements Store.
+// StaleEventImages implements Store.
 //
 // cross-org: the platform-wide retention purge.
-func (s gormStore) ExpiredEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error) {
+func (s gormStore) StaleEventImages(ctx context.Context, now time.Time, limit int) ([]EventImage, error) {
+	return s.eventImages(ctx, "stale imported event images", `(expires_at <= ? OR image_source_id IS NULL)
+		ORDER BY expires_at, id LIMIT ? FOR UPDATE SKIP LOCKED`, now, limit)
+}
+
+// SourceEventImages implements Store. It waits for a locked event: a poster
+// left out would outlive the opt-out.
+//
+// cross-org: an opted-out account's posters.
+func (s gormStore) SourceEventImages(ctx context.Context, ids []uuid.UUID, limit int) ([]EventImage, error) {
+	return s.eventImages(ctx, "imported event images of sources", `(image_source_id IN ? OR image_source_id IS NULL)
+		ORDER BY starts_at, id LIMIT ? FOR UPDATE`, ids, limit)
+}
+
+// eventImages returns the posters that rest (conditions, order, lock) selects.
+//
+// cross-org: public imported events.
+func (s gormStore) eventImages(ctx context.Context, op, rest string, args ...any) ([]EventImage, error) {
 	var rows []ImportedEvent
-	err := db.Conn(ctx, s.orm).Raw(`SELECT id, image_file_id FROM imported_events
-		WHERE expires_at <= ? AND image_file_id IS NOT NULL ORDER BY expires_at, id LIMIT ? FOR UPDATE SKIP LOCKED`,
-		now, limit).Scan(&rows).Error
+	err := db.Conn(ctx, s.orm).Raw(`SELECT id, image_file_id FROM imported_events WHERE image_file_id IS NOT NULL AND `+rest,
+		args...).Scan(&rows).Error
 	if err != nil {
-		return nil, wrap("expired imported event images", err)
+		return nil, wrap(op, err)
 	}
 	out := make([]EventImage, 0, len(rows))
 	for _, r := range rows {

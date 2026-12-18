@@ -5,6 +5,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/platform/httpx"
 )
@@ -223,6 +224,8 @@ type FeedOrgDTO struct {
 	Slug     string `json:"slug"`
 	LogoURL  string `json:"logo_url,omitempty" doc:"Short-lived download URL of the org's logo (at most 5 minutes); absent when the org has no logo or the scan has not cleared it. Do not cache past its expiry; refetch the list. Carried by listMyFollows and listMyMutes; in admin report targets, by an org target only."`
 	Verified bool   `json:"verified" doc:"True when a platform admin has verified the org (the verification badge)"`
+
+	University *directory.ClubUniversityDTO `json:"university,omitempty" doc:"A club's university (name, short name); absent for another org. Carried by listMyFollows and listMyMutes only (BE-242)"`
 }
 
 // OrgRelationDTO is the reader's own relation to an org (listMyOrgRelations).
@@ -268,6 +271,11 @@ type FollowList struct {
 
 func toOrgDTO(it OrgItem) FeedOrgDTO {
 	o := it.Org
-	return FeedOrgDTO{OrgID: o.ID.String(), Kind: string(o.Kind), Name: o.Name, Slug: o.Slug,
+	d := FeedOrgDTO{OrgID: o.ID.String(), Kind: string(o.Kind), Name: o.Name, Slug: o.Slug,
 		LogoURL: it.LogoURL, Verified: o.Verified}
+	if it.University != nil {
+		u := directory.UniversityRefOf(*it.University)
+		d.University = &u
+	}
+	return d
 }

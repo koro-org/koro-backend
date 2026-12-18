@@ -248,3 +248,82 @@ func TestAdmin_QueuedEventShowsPosterAndSource(t *testing.T) {
 		t.Fatalf("approved event's admin image = %q, want the public copy", v.ImageURL)
 	}
 }
+
+// TestPublic_EndedEvent (BE-242): getImportedEvent keeps answering once an
+// event is over, with ended true, until its retention (expires_at) — not a
+// moment longer, whether or not the purge has run; the public list drops it
+// as before. Without an end in the source, an event is over when the day it
+// starts on is (Europe/Istanbul). An event waiting for review stays 404
+// whatever its dates, and an ended one can still be asked away: the request
+// hides it at once.
+func TestPublic_EndedEvent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ingest.Config{})
+	ctx := t.Context()
+	anon := authz.Anonymous()
+	uni := e.university(t, "GTU", "Gebze Teknik Üniversitesi", "gtu.example.org")
+	start := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC) // 18:00 in Istanbul
+	insert := func(edit func(*ingest.ImportedEvent)) uuid.UUID {
+		t.Helper()
+		ev := importedEvent(uni.ID, nil, start)
+		edit(&ev)
+		ev.ExpiresAt = ev.End().Add(7 * 24 * time.Hour)
+		if err := e.store.InsertEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		return ev.ID
+	}
+	withEnd := insert(func(ev *ingest.ImportedEvent) { ev.EndsAt = new(start.Add(2 * time.Hour)) })
+	noEnd := insert(func(ev *ingest.ImportedEvent) { ev.EndsAt = nil })
+	allDay := insert(func(ev *ingest.ImportedEvent) {
+		ev.StartsAt, ev.EndsAt, ev.AllDay = time.Date(2026, 12, 9, 21, 0, 0, 0, time.UTC), nil, true
+	})
+	asked := insert(func(ev *ingest.ImportedEvent) { ev.Title, ev.EndsAt = "Kaldırılması istenen etkinlik", nil })
+	waiting := insert(func(ev *ingest.ImportedEvent) {
+		ev.Status, ev.ReviewReasons = ingest.StatusPendingReview, []string{string(ingest.ReviewLowConfidence)}
+	})
+
+	midnight := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC) // the start's day is over in Istanbul
+	for _, c := range []struct {
+		name  string
+		at    time.Time
+		ended map[uuid.UUID]bool
+		gone  []uuid.UUID
+	}{
+		{"before", start.Add(-time.Minute), map[uuid.UUID]bool{withEnd: false, noEnd: false, allDay: false}, nil},
+		{"running", start.Add(time.Hour), map[uuid.UUID]bool{withEnd: false, noEnd: false, allDay: false}, nil},
+		{"at its end", start.Add(2 * time.Hour), map[uuid.UUID]bool{withEnd: true, noEnd: false, allDay: false}, nil},
+		{"next day", midnight, map[uuid.UUID]bool{withEnd: true, noEnd: true, allDay: true, asked: true}, nil},
+		{"past retention", start.Add(7 * 24 * time.Hour), map[uuid.UUID]bool{withEnd: true}, []uuid.UUID{noEnd, allDay}},
+	} {
+		e.clk.Set(c.at)
+		for id, want := range c.ended {
+			v, err := e.svc.GetImportedEvent(ctx, anon, id)
+			if err != nil || v.Ended != want || ingest.EventDTOForTest(v).Ended != want {
+				t.Errorf("%s: event %s ended = %v, %v; want %v", c.name, id, v.Ended, err, want)
+			}
+		}
+		for _, id := range append(c.gone, waiting) {
+			if _, err := e.svc.GetImportedEvent(ctx, anon, id); !errors.Is(err, ingest.ErrNotFound) {
+				t.Errorf("%s: event %s = %v, want 404", c.name, id, err)
+			}
+		}
+		p, err := e.svc.ListImportedEvents(ctx, anon, ingest.EventQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range p.Items {
+			if v.Ended {
+				t.Errorf("%s: the public list holds the ended event %s", c.name, v.Event.ID)
+			}
+		}
+		if c.at.Equal(midnight) {
+			if err := e.svc.RequestRemoval(ctx, anon, asked, ingest.RemovalPersonalData); err != nil {
+				t.Fatalf("removal of an ended event: %v", err)
+			}
+			if _, err := e.svc.GetImportedEvent(ctx, anon, asked); !errors.Is(err, ingest.ErrNotFound) {
+				t.Fatalf("an ended event after its removal request = %v", err)
+			}
+		}
+	}
+}

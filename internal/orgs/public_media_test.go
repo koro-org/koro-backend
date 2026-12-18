@@ -26,6 +26,13 @@ func (logoFiles) Attach(context.Context, authz.Actor, uuid.UUID, files.Owner) er
 func (logoFiles) PresignGet(_ context.Context, id uuid.UUID, _ time.Duration) (files.Download, error) {
 	return files.Download{URL: "https://s3.test/signed/" + id.String()}, nil
 }
+func (logoFiles) PresignGetMany(_ context.Context, ids []uuid.UUID, _ time.Duration) (map[uuid.UUID]files.Download, error) {
+	out := map[uuid.UUID]files.Download{}
+	for _, id := range ids {
+		out[id] = files.Download{URL: "https://s3.test/signed/" + id.String()}
+	}
+	return out, nil
+}
 func (logoFiles) PublicURL(_ context.Context, id uuid.UUID) (string, error) {
 	return publicLogo(id), nil
 }
@@ -183,5 +190,43 @@ func TestHTTP_ListCompanies_ActiveOnly(t *testing.T) {
 		if rec := call(t, app, "student", http.MethodGet, "/api/v1/companies", "", nil); rec.Code != http.StatusOK {
 			t.Fatalf("read %d = %d", i+1, rec.Code)
 		}
+	}
+}
+
+// TestOrgs_OrgCards (BE-242): the orgs behind the rows of a reader's own
+// list in one call: the summary and the signed logo URL, a suspended org
+// and a sensitive club included (the reader already deals with them); an
+// org without a logo has none, an unknown one no entry; without files the
+// names stay.
+func TestOrgs_OrgCards(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(d *orgs.Deps) { d.Files = logoFiles{} })
+	plain := e.club(t, "Robotik Kulübü", "open", false)
+	sensitive := e.club(t, "İnanç Topluluğu", "open", true)
+	suspended, _ := e.company(t, "Askıdaki Şirket")
+	logos := map[uuid.UUID]uuid.UUID{
+		sensitive:        e.withLogo(t, sensitive, orgs.StatusActive),
+		suspended.Org.ID: e.withLogo(t, suspended.Org.ID, orgs.StatusSuspended),
+	}
+	got, err := e.svc.OrgCards(t.Context(), []uuid.UUID{plain, sensitive, suspended.Org.ID, uuid.NewV7()})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("OrgCards = %+v, %v; want 3 orgs", got, err)
+	}
+	if c := got[plain]; c.Name != "Robotik Kulübü" || c.Slug == "" || c.Kind != orgs.KindClub || c.LogoURL != "" {
+		t.Fatalf("club without a logo = %+v", c)
+	}
+	for id, logo := range logos {
+		if got[id].LogoURL != "https://s3.test/signed/"+logo.String() {
+			t.Errorf("%s: logo_url = %q", got[id].Name, got[id].LogoURL)
+		}
+	}
+	if got, err := e.svc.OrgCards(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Fatalf("OrgCards(nil) = %v, %v", got, err)
+	}
+	noFiles := newEnv(t, func(d *orgs.Deps) { d.Files = nil })
+	c := noFiles.club(t, "Dosyasız Kulüp", "open", false)
+	noFiles.withLogo(t, c, orgs.StatusActive)
+	if got, err := noFiles.svc.OrgCards(t.Context(), []uuid.UUID{c}); err != nil || got[c].Name != "Dosyasız Kulüp" || got[c].LogoURL != "" {
+		t.Fatalf("without files = %+v, %v", got, err)
 	}
 }

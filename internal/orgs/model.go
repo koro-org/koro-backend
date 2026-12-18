@@ -296,6 +296,12 @@ type OrgSummary struct {
 	Verified   bool       // a platform admin verified the org (verified_at set)
 }
 
+// OrgCard is an OrgSummary with the signed logo URL (OrgLogos.OrgCards).
+type OrgCard struct {
+	OrgSummary
+	LogoURL string // short-lived (logoTTL); "" without a logo or before the scan cleared it
+}
+
 // Profile is what an org says about itself, as a moderator weighs a report
 // on it (OrgProfiles, BE-180): it changes with updateOrg, so feed copies it
 // into the report. A club's social links are directory's.

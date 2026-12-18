@@ -115,6 +115,9 @@ type RegistrationView struct {
 	// (getEventRegistration), never in a list or by break-glass.
 	AnswersSensitive map[string]any
 	ConsentSnapshot  map[string]bool
+	// Organizer is the org of the event (the registrant's views only,
+	// BE-242); nil when the org is gone.
+	Organizer *orgs.OrgCard
 	// WaitlistPosition is the current place on the waiting list.
 	WaitlistPosition *int
 	// TicketAvailable: the registration holds an active ticket.

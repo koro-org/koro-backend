@@ -5,11 +5,13 @@ import (
 	"errors"
 	"maps"
 	"testing"
+	"time"
 	"uuid"
 
 	"koro/internal/authz"
 	"koro/internal/files"
 	"koro/internal/platform/problem/problemtest"
+	"koro/internal/platform/storage"
 )
 
 // TestFileMeta_State (BE-154, T-393): what an owning module shows of an
@@ -186,4 +188,42 @@ func TestReplace_OnlyARejectedFile(t *testing.T) {
 	f.attachEr = files.ErrAlreadyAttached
 	_, err = files.Replace(t.Context(), f, a, ok, next, owner)
 	problemtest.WantErr(t, err, files.ErrAlreadyAttached)
+}
+
+// TestFiles_PresignGetMany (BE-242): a list of files is signed in one store
+// read under the rule of PresignGet: a file it would refuse (quarantined,
+// unscanned, infected) and a missing one have no entry; a TTL above the
+// limit is refused; no IDs read nothing.
+func TestFiles_PresignGetMany(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	insert := func(scan files.ScanStatus, bucket string) uuid.UUID {
+		t.Helper()
+		id, user, size := uuid.NewV7(), actor(t, "club_admin").UserID, int64(42)
+		if err := e.store.Insert(t.Context(), files.File{ID: id, Purpose: files.PurposeOrgLogo, UploadedBy: &user,
+			OwnerUserID: &user, Bucket: bucket, StorageKey: "k/" + id.String(), DeclaredMIME: files.MIMEPNG, SizeBytes: &size,
+			SHA256: make([]byte, 32), Status: files.StatusActive, ScanStatus: scan}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b := insert(files.ScanClean, buckets.Files), insert(files.ScanClean, buckets.Files)
+	refused := []uuid.UUID{insert(files.ScanClean, buckets.Quarantine), insert(files.ScanPending, buckets.Files),
+		insert(files.ScanInfected, buckets.Files), uuid.NewV7()}
+	got, err := e.svc.PresignGetMany(t.Context(), append([]uuid.UUID{a, b, a}, refused...), time.Minute)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("PresignGetMany = %v, %v; want the two clean files", got, err)
+	}
+	for _, id := range []uuid.UUID{a, b} {
+		one, err := e.svc.PresignGet(t.Context(), id, time.Minute)
+		if err != nil || got[id].URL == "" || !got[id].ExpiresAt.Equal(one.ExpiresAt) {
+			t.Fatalf("file %s = %+v, PresignGet = %+v, %v", id, got[id], one, err)
+		}
+	}
+	if _, err := e.svc.PresignGetMany(t.Context(), []uuid.UUID{a}, time.Hour); !errors.Is(err, storage.ErrInvalidTTL) {
+		t.Fatalf("TTL of an hour = %v", err)
+	}
+	if got, err := e.svc.PresignGetMany(t.Context(), nil, 0); err != nil || len(got) != 0 {
+		t.Fatalf("PresignGetMany(nil) = %v, %v", got, err)
+	}
 }

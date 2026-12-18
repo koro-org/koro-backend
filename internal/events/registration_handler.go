@@ -30,8 +30,9 @@ func registerRegistrations(api huma.API, h handler) {
 		Description: "Verified students only (403 students.verification_required). The answers are validated against " +
 			"the current form version (form_version_id of an older version: 409 events.form_version_stale; field " +
 			"errors: 422 at body.answers.<key>). Every consent field answered true needs its consent text proof in " +
-			"consents. auto mode: confirmed (with a ticket) or, when full, waitlisted (waiting list open) or 409 " +
-			"events.capacity_full; manual mode: pending. One live registration per user (409 " +
+			"consents. auto mode: confirmed (with a ticket) or, when full, waitlisted (waiting list open: 201 with " +
+			"status waitlisted and waitlist_position, also when the last seat went while the form was open) or 409 " +
+			"events.capacity_full (no seat left and no waiting list: nothing was registered); manual mode: pending. One live registration per user (409 " +
 			"events.already_registered). Outside the registration window: 409 events.registration_closed. " +
 			"Idempotency-Key is required: a retry with the same key and body replays the first answer.",
 	}, op.Meta{Action: string(authz.EventsRegistrationCreate), Surface: op.SurfaceResource, Idempotency: op.IdempotencyRequired},
@@ -97,6 +98,13 @@ func registerRegistrations(api huma.API, h handler) {
 
 // ---- DTOs
 
+// RegistrationOrganizerDTO is the organiser of a registration's event as
+// the registrant's ticket shows it (BE-242).
+type RegistrationOrganizerDTO struct {
+	EventOrgDTO
+	LogoURL string `json:"logo_url,omitempty" doc:"Short-lived download URL of the logo (at most 5 minutes); absent when the org has no logo or the scan has not cleared it. Do not cache past its expiry; refetch."`
+}
+
 // RegistrationEventDTO is the event of a registration (04 §E.2).
 type RegistrationEventDTO struct {
 	EventID         string    `json:"event_id" format:"uuid"`
@@ -107,6 +115,8 @@ type RegistrationEventDTO struct {
 	EndsAt          time.Time `json:"ends_at"`
 	DisplayTimezone string    `json:"display_timezone" enum:"Europe/Istanbul"`
 	LocationName    string    `json:"location_name,omitempty"`
+
+	Org *RegistrationOrganizerDTO `json:"org,omitempty" doc:"The organiser (name, slug, logo; BE-242)"`
 }
 
 // RegistrationSelfDTO is the registrant's view (04 §E.2, getMyRegistration
@@ -189,6 +199,9 @@ func toSelfDTO(v RegistrationView) RegistrationSelfDTO {
 		TicketAvailable: v.TicketAvailable, Answers: v.Answers, AnswersSensitive: v.AnswersSensitive,
 		Event: RegistrationEventDTO{EventID: e.ID.String(), Title: e.Title, Slug: e.Slug, Status: string(e.Status),
 			StartsAt: e.StartsAt, EndsAt: e.EndsAt, DisplayTimezone: displayTimezone, LocationName: str(e.LocationName)},
+	}
+	if o := v.Organizer; o != nil {
+		d.Event.Org = &RegistrationOrganizerDTO{EventOrgDTO: toEventOrgDTO(o.OrgSummary), LogoURL: o.LogoURL}
 	}
 	if len(v.ConsentSnapshot) > 0 {
 		d.ConsentSnapshot = v.ConsentSnapshot

@@ -21,6 +21,7 @@ import (
 	"koro/internal/identity"
 	"koro/internal/notify"
 	"koro/internal/notify/pushtest"
+	"koro/internal/orgs"
 	"koro/internal/platform/config"
 	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
@@ -402,5 +403,28 @@ func TestWire_Notify_WebPushFromConfig(t *testing.T) {
 	if err := broken.build(); err == nil || !strings.Contains(err.Error(), "PUSH_VAPID_PRIVATE_KEY") ||
 		strings.Contains(err.Error(), "not-a-vapid-key") {
 		t.Fatalf("build() with a broken key = %v", err)
+	}
+}
+
+// TestWire_Notify_SourceOrgsFromOrgs (BE-242): orgs fills notify's
+// sourceOrgs, so an inbox page names the org a notification comes from.
+func TestWire_Notify_SourceOrgsFromOrgs(t *testing.T) {
+	t.Parallel()
+	c, _ := buildNotify(t, nil)
+	club, err := c.orgs.svc.Create(workerContext(t), orgs.CreateOrg{Kind: orgs.KindClub, Name: "Robotik Kulübü"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := uuid.NewV7()
+	if _, err := c.notify.svc.Send(workerContext(t), notify.Message{UserID: &user, Channel: notify.ChannelInApp,
+		Category: notify.CategoryTransactional, Template: "notify.entitlement_granted", SourceOrgID: &club, DedupeKey: "be242"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.notify.svc.ListMine(t.Context(), authz.Actor{Kind: authz.KindUser, UserID: user}, notify.InAppQuery{})
+	if err != nil || len(p.Items) != 1 {
+		t.Fatalf("inbox = %+v, %v", p, err)
+	}
+	if o := p.Orgs[club]; o.Name != "Robotik Kulübü" || o.Kind != "club" || o.Slug == "" {
+		t.Fatalf("source org = %+v", o)
 	}
 }

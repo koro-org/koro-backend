@@ -108,6 +108,13 @@ type OrgLogos interface {
 	// files cleared and copied the image. The others are missing; a
 	// missing logo never fails the read.
 	PublicLogoURLs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error)
+	// OrgCards returns the summary of each of ids that exists (any status)
+	// with its short-lived logo URL: what a signed-in reader's own list
+	// shows of the org behind a row (a notification's source, a
+	// registration's organiser; BE-242). Two reads for the whole list. A
+	// system read without authorisation: the caller shows only orgs its
+	// reader already deals with.
+	OrgCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]OrgCard, error)
 }
 
 // OrgProfiles is the profile read of the moderators' evidence (BE-180,

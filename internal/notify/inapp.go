@@ -2,6 +2,8 @@ package notify
 
 import (
 	"context"
+	"log/slog"
+	"slices"
 	"uuid"
 
 	"koro/internal/audit"
@@ -20,6 +22,9 @@ type InAppQuery struct {
 type InAppPage struct {
 	Items []InAppNotification
 	Next  *Position // set when another page exists
+	// Orgs are the source orgs of Items by ID; one missing here is shown
+	// by its ID alone.
+	Orgs map[uuid.UUID]SourceOrg
 }
 
 // inAppResource is the authz view of a user's in-app inbox (03 §3.5).
@@ -38,12 +43,33 @@ func (s *service) ListMine(ctx context.Context, a authz.Actor, q InAppQuery) (In
 		return InAppPage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
-	out := InAppPage{Items: rows}
+	out := InAppPage{Items: rows, Orgs: s.sourceOrgs(ctx, rows)}
 	if more {
 		last := rows[len(rows)-1]
 		out.Next = &Position{At: last.CreatedAt, ID: last.ID}
 	}
 	return out, nil
+}
+
+// sourceOrgs names the source orgs of rows, each once. The inbox is worth
+// more than its logos: a failed lookup is logged and the IDs stand alone.
+func (s *service) sourceOrgs(ctx context.Context, rows []InAppNotification) map[uuid.UUID]SourceOrg {
+	var ids []uuid.UUID
+	for _, n := range rows {
+		if n.SourceOrgID != nil && !slices.Contains(ids, *n.SourceOrgID) {
+			ids = append(ids, *n.SourceOrgID)
+		}
+	}
+	if len(ids) == 0 || s.d.SourceOrgs == nil {
+		return nil
+	}
+	out, err := s.d.SourceOrgs(ctx, ids)
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "notification source orgs not read", slog.Int("orgs", len(ids)),
+			slog.String("err", err.Error()))
+		return nil
+	}
+	return out
 }
 
 // MarkRead implements Service. Only the owner's notification is found

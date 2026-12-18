@@ -2,12 +2,14 @@ package feed_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 	"uuid"
 
 	"koro/internal/authz"
+	"koro/internal/directory"
 	"koro/internal/feed"
 	"koro/internal/files"
 	"koro/internal/orgs"
@@ -731,5 +733,63 @@ func TestFollowMuteLists_LogoAndVerified(t *testing.T) {
 	raw, err := json.Marshal(feed.ToOrgDTO(follows.Items[0]))
 	if err != nil || !strings.Contains(string(raw), `"verified":`) {
 		t.Fatalf("org card JSON = %s, %v", raw, err)
+	}
+}
+
+// TestFollowMuteLists_ClubUniversity (BE-242): the cards of the follow and
+// mute lists name a club's university, read once per page; another kind of
+// org has none; a directory that cannot answer leaves the label out and
+// the list stands.
+func TestFollowMuteLists_ClubUniversity(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	reader := persona(t, "student")
+	uni := directory.University{ID: uuid.NewV7(), OrgID: uuid.NewV7(), Name: "İstanbul Teknik Üniversitesi", ShortName: new("İTÜ"), City: "İstanbul"}
+	e.clubs.mu.Lock()
+	e.clubs.clubUnis = map[uuid.UUID]directory.University{orgID("club_a"): uni, orgID("club_b"): uni}
+	e.clubs.mu.Unlock()
+	ids := []uuid.UUID{orgID("club_a"), orgID("club_b"), orgID("uni_a")}
+	for _, id := range ids {
+		if err := e.svc.FollowOrg(ctx, reader, id, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.MuteOrg(ctx, reader, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lists := map[string]func() (feed.OrgPage, error){
+		"ListFollows": func() (feed.OrgPage, error) { return e.svc.ListFollows(ctx, reader, feed.PageQuery{}) },
+		"ListMutes":   func() (feed.OrgPage, error) { return e.svc.ListMutes(ctx, reader, feed.PageQuery{}) },
+	}
+	for name, list := range lists {
+		before := e.clubs.uniReads
+		p, err := list()
+		if err != nil || len(p.Items) != len(ids) {
+			t.Fatalf("%s = %+v, %v", name, p, err)
+		}
+		if n := e.clubs.uniReads - before; n != 1 {
+			t.Fatalf("%s read the universities %d times, want 1", name, n)
+		}
+		for _, it := range p.Items {
+			d := feed.ToOrgDTO(it)
+			if it.Org.Kind != orgs.KindClub {
+				if d.University != nil {
+					t.Fatalf("%s: %s carries a university: %+v", name, d.Name, d.University)
+				}
+				continue
+			}
+			if d.University == nil || d.University.Name != uni.Name || d.University.ShortName != "İTÜ" ||
+				d.University.UniversityID != uni.ID.String() {
+				t.Fatalf("%s: %s university = %+v", name, d.Name, d.University)
+			}
+		}
+	}
+	e.clubs.failUnis = errors.New("directory is down")
+	for name, list := range lists {
+		p, err := list()
+		if err != nil || len(p.Items) != len(ids) || p.Items[0].University != nil {
+			t.Fatalf("%s without directory = %+v, %v", name, p, err)
+		}
 	}
 }

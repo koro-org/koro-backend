@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+	"uuid"
 )
 
 // BuildMIME renders the MIME message the SMTP transport would send for e.
@@ -38,3 +39,8 @@ func SNSStringToSign(t *testing.T, e map[string]any) string {
 
 // ToDeliveryDTO exposes the admin delivery DTO conversion.
 func ToDeliveryDTO(d Delivery) DeliveryDTO { return toDeliveryDTO(d) }
+
+// ToNotificationDTO exposes the in-app notification DTO conversion.
+func ToNotificationDTO(n InAppNotification, orgs map[uuid.UUID]SourceOrg) NotificationDTO {
+	return toNotificationDTO(n, orgs)
+}

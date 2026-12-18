@@ -33,6 +33,7 @@ type ImportedEventDTO struct {
 	StartsAt     time.Time             `json:"starts_at"`
 	EndsAt       *time.Time            `json:"ends_at,omitempty"`
 	AllDay       bool                  `json:"all_day" doc:"The source gives a date without a time"`
+	Ended        bool                  `json:"ended" doc:"The event is over: its end has passed or, when the source gives none, the day it starts on is over (Europe/Istanbul). getImportedEvent still answers with it (show \"Sona erdi\", no registration button) until the event is deleted 7 days after its end by default, then 404; the public list never holds one (BE-242)"`
 	LocationText string                `json:"location_text,omitempty" doc:"The place as the source writes it"`
 	Category     string                `json:"category" enum:"workshop,talk,competition,career,social,trip,sports,culture,volunteering,other"`
 	SourceURL    string                `json:"source_url"`
@@ -191,7 +192,7 @@ func toEventDTO(v EventView) ImportedEventDTO {
 	e := v.Event
 	d := ImportedEventDTO{
 		ID: e.ID, Kind: "imported", Label: SourceLabel, Title: e.Title, StartsAt: e.StartsAt, EndsAt: e.EndsAt,
-		AllDay: e.AllDay, LocationText: deref(e.LocationText), Category: string(e.Category), SourceURL: e.SourceURL,
+		AllDay: e.AllDay, Ended: v.Ended, LocationText: deref(e.LocationText), Category: string(e.Category), SourceURL: e.SourceURL,
 		SourceHost: v.SourceHost, UniversityID: e.UniversityID, FirstSeenAt: e.CreatedAt,
 		SourceKind: string(cmp.Or(e.SourceKind, SourceKindWeb)), SourceHandle: cmp.Or(deref(e.SourceHandle), v.SourceHost),
 		SourcePublishedAt: e.SourcePublishedAt, ImageURL: v.ImageURL,

@@ -345,3 +345,45 @@ func (indexer) Index(email string) []byte {
 type nopAudit struct{}
 
 func (nopAudit) Log(context.Context, audit.Event) error { return nil }
+
+// TestConversation_ContactSharedAt (BE-242): the student's conversation says
+// since when the company sees the e-mail (the "you shared your e-mail" line),
+// asked once per page for the page's companies; the company's view never
+// carries it, and a conversation without a share has none.
+func TestConversation_ContactSharedAt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	stu := actor(t, "student")
+	v := e.send(t, "student")
+	if _, err := e.svc.Respond(ctx, stu, v.Request.ID, acceptSharing(contactProof(), consent.ChannelWeb)); err != nil {
+		t.Fatal(err)
+	}
+	before := len(e.students.sharedAsked)
+	mine, err := e.svc.ListConversations(ctx, stu, asStudent, messaging.ConversationListQuery{})
+	if err != nil || len(mine.Items) != 1 {
+		t.Fatalf("my conversations = %+v, %v", mine, err)
+	}
+	d := messaging.ToConversationDTO(mine.Items[0], stu.UserID.String())
+	if d.ContactSharedAt == nil || !d.ContactSharedAt.Equal(t0) || d.CreatedAt.IsZero() {
+		t.Fatalf("my conversation = %+v", d)
+	}
+	if asked := e.students.sharedAsked[before:]; len(asked) != 1 || len(asked[0]) != 1 || asked[0][0] != e.companyA {
+		t.Fatalf("shares asked = %v", asked)
+	}
+	theirs, err := e.svc.ListConversations(ctx, actor(t, "company_member"), e.asCompany(), messaging.ConversationListQuery{})
+	if err != nil || len(theirs.Items) != 1 {
+		t.Fatalf("company conversations = %+v, %v", theirs, err)
+	}
+	if d := messaging.ToConversationDTO(theirs.Items[0], authztest.ID("company_member").String()); d.ContactSharedAt != nil {
+		t.Fatalf("the company's view carries contact_shared_at: %+v", d)
+	}
+	if len(e.students.sharedAsked) != before+1 {
+		t.Fatal("the company's list asked for the student's shares")
+	}
+	_, c := e.accepted(t, "student_granted")
+	other, err := e.svc.GetConversation(ctx, actor(t, "student_granted"), asStudent, c.Conversation.ID)
+	if err != nil || other.ContactSharedAt != nil {
+		t.Fatalf("a conversation without a share = %+v, %v", other.ContactSharedAt, err)
+	}
+}

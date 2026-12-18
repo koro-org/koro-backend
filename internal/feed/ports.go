@@ -61,6 +61,10 @@ type Clubs interface {
 	SensitiveOrgIDs(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 	// GetClub returns the catalog data of a club org or directory.ErrNotFound.
 	GetClub(ctx context.Context, orgID uuid.UUID) (directory.Club, error)
+	// ClubUniversities returns the university of each club among orgIDs by
+	// the club's org ID; another org has no key (the reader's follow and
+	// mute lists, BE-242).
+	ClubUniversities(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]directory.University, error)
 }
 
 // Viewers is what feed needs from students (L7; 01 §4.9 Profiles): the

@@ -112,6 +112,40 @@ func (s *service) PublicLogoURLs(ctx context.Context, ids []uuid.UUID) (map[uuid
 	return out, nil
 }
 
+// OrgCards implements OrgLogos: one read of the orgs, one of their logos.
+// A logo that cannot be read never fails the list.
+func (s *service) OrgCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]OrgCard, error) {
+	out := make(map[uuid.UUID]OrgCard, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.orgs().GetOrgs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var logos []uuid.UUID
+	for _, o := range rows {
+		if o.LogoFileID != nil {
+			logos = append(logos, *o.LogoFileID)
+		}
+	}
+	var signed map[uuid.UUID]files.Download
+	if s.d.Files != nil && len(logos) > 0 {
+		if signed, err = s.d.Files.PresignGetMany(ctx, logos, logoTTL); err != nil {
+			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "org logo URLs not signed", slog.Int("logos", len(logos)),
+				slog.String("err", err.Error()))
+		}
+	}
+	for _, o := range rows {
+		c := OrgCard{OrgSummary: o.Summary()}
+		if o.LogoFileID != nil {
+			c.LogoURL = signed[*o.LogoFileID].URL
+		}
+		out[o.ID] = c
+	}
+	return out, nil
+}
+
 // GetOrg implements Service.
 func (s *service) GetOrg(ctx context.Context, a authz.Actor, id uuid.UUID) (OrgView, error) {
 	o, err := s.orgs().GetOrg(ctx, id)

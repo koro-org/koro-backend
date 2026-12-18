@@ -54,6 +54,9 @@ import (
 //	unrevokedSessions  the sessions of a user nobody closed (BE-182). identity
 //	                sets it in wire_identity.go build, only when nil. nil → a
 //	                push fails and is retried; nothing is sent.
+//	sourceOrgs      the name, page and logo of the orgs notifications come
+//	                from (BE-242). orgs sets it in wire_orgs.go build. nil →
+//	                listMyNotifications shows their IDs only.
 type notifyWiring struct {
 	store     notify.Store
 	tx        db.TxManager
@@ -73,6 +76,7 @@ type notifyWiring struct {
 
 	platformAdmins    func(ctx context.Context) ([]uuid.UUID, error)
 	unrevokedSessions func(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	sourceOrgs        notify.SourceOrgs
 
 	deps notify.Deps // what build passed to notify.New
 	mod  notify.Module
@@ -268,6 +272,12 @@ func (w *notifyWiring) build(c *container) error {
 		AuditFeed:   feed,
 		Cursor:      cursor,
 		Admins:      lateAdmins{w: w},
+		SourceOrgs: func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]notify.SourceOrg, error) {
+			if w.sourceOrgs == nil {
+				return nil, nil
+			}
+			return w.sourceOrgs(ctx, ids)
+		},
 	}
 	if c.infra.inbox != nil {
 		d.Inbox = c.infra.inbox

@@ -119,6 +119,11 @@ type Files interface {
 	// is false, is served (else ErrNotClean). The caller (owning module) has
 	// checked authz and writes the access audit.
 	PresignGet(ctx context.Context, fileID uuid.UUID, ttl time.Duration) (Download, error)
+	// PresignGetMany is PresignGet for a whole list (the logos of a page of
+	// cards, BE-242): one store read. A file PresignGet would refuse
+	// (missing, unscanned, rejected) has no entry; a list never fails for
+	// one image.
+	PresignGetMany(ctx context.Context, ids []uuid.UUID, ttl time.Duration) (map[uuid.UUID]Download, error)
 	// PublicURL returns the permanent public URL of a publishable file
 	// (org_logo, event_cover; BE-120): content addressed (a new image is a
 	// new file and so a new URL) and served with an immutable

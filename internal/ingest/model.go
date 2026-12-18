@@ -7,6 +7,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/platform/civil"
 	"koro/internal/platform/db"
 )
 
@@ -401,6 +402,18 @@ func (e ImportedEvent) End() time.Time {
 		return *e.EndsAt
 	}
 	return e.StartsAt
+}
+
+// Ended reports whether e is over at now, as the public page says it
+// (BE-242): once its end has passed; without an end, once the day it
+// starts on is over (Europe/Istanbul) — the source did not say how long it
+// lasts, so a 18:00 event is not "ended" at 18:01, nor an all-day one at
+// midnight. The public list keeps its own rule (End).
+func (e ImportedEvent) Ended(now time.Time) bool {
+	if e.EndsAt != nil {
+		return !e.EndsAt.After(now)
+	}
+	return civil.Today(e.StartsAt).Before(civil.Today(now))
 }
 
 // PostOutcome is ingest_social_posts.outcome: what became of a post.

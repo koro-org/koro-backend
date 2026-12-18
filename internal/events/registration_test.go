@@ -1019,7 +1019,8 @@ func TestGetEvent_MyRegistrationAndOnlineURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j := eventJSON(t, vb); strings.Contains(j, "online_url") || !strings.Contains(j, `"status":"waitlisted"}`) {
+	if j := eventJSON(t, vb); strings.Contains(j, "online_url") ||
+		!strings.Contains(j, `"status":"waitlisted","waitlist_position":1}`) {
 		t.Fatalf("waitlisted view = %s", j)
 	}
 	anon, err := e.svc.GetEvent(ctx, authz.Anonymous(), ev.Event.ID)
@@ -1160,5 +1161,82 @@ func TestRegistrationTemplates_Exist(t *testing.T) {
 				t.Fatalf("template %s/%s = %+v, %v", id, loc, n, ok)
 			}
 		}
+	}
+}
+
+// TestGetEvent_MyWaitlistPosition (BE-242): the event page gives a waiting
+// caller their own place, which moves as the list does; a confirmed
+// caller, one without a registration and an anonymous reader have none.
+func TestGetEvent_MyWaitlistPosition(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	ev := e.regEvent(t, capacity(1, true), motivationField)
+	ss := []authz.Actor{newStudent(), newStudent(), newStudent()}
+	vs := make([]events.RegistrationView, len(ss))
+	for i, s := range ss {
+		e.clk.Advance(time.Second)
+		vs[i] = e.mustRegister(t, s, ev.Event.ID, motivation)
+	}
+	mine := func(a authz.Actor) *events.MyRegistrationDTO {
+		t.Helper()
+		v, err := e.svc.GetEvent(ctx, a, ev.Event.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events.ToEventDTO(v).MyRegistration
+	}
+	check := func(a authz.Actor, status string, want int) {
+		t.Helper()
+		r := mine(a)
+		if r == nil || r.Status != status || (want == 0) != (r.WaitlistPosition == nil) || (want > 0 && *r.WaitlistPosition != want) {
+			t.Fatalf("my_registration = %+v, want %s at %d", r, status, want)
+		}
+	}
+	check(ss[0], "confirmed", 0)
+	check(ss[1], "waitlisted", 1)
+	check(ss[2], "waitlisted", 2)
+	if r := mine(newStudent()); r != nil {
+		t.Fatalf("a caller without a registration = %+v", r)
+	}
+	if r := mine(authz.Anonymous()); r != nil {
+		t.Fatalf("an anonymous reader = %+v", r)
+	}
+	if _, err := e.svc.CancelMyRegistration(ctx, ss[0], vs[0].Registration.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(ss[1], "confirmed", 0)
+	check(ss[2], "waitlisted", 1)
+}
+
+// TestMyRegistrations_Organizer (BE-242): the registrant's views name the
+// event's organiser with its logo; a page reads its organisers in one call,
+// each once.
+func TestMyRegistrations_Organizer(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := newStudent()
+	first := e.mustRegister(t, s, e.regEvent(t, nil, motivationField).Event.ID, motivation)
+	e.mustRegister(t, s, e.regEvent(t, nil, motivationField).Event.ID, motivation)
+	want := events.RegistrationOrganizerDTO{EventOrgDTO: events.EventOrgDTO{OrgID: orgID("club_a").String(), Kind: "club",
+		Name: "Org club_a", Slug: "club-a"}, LogoURL: "https://files.example.test/logo/club-a"}
+	if d := events.ToSelfDTO(first); d.Event.Org == nil || *d.Event.Org != want {
+		t.Fatalf("createRegistration org = %+v", d.Event.Org)
+	}
+	if d := events.ToSelfDTO(e.reg(t, s, first.Registration.ID)); d.Event.Org == nil || *d.Event.Org != want {
+		t.Fatalf("getMyRegistration org = %+v", d.Event.Org)
+	}
+	before := len(e.orgs.cards)
+	p, err := e.svc.ListMyRegistrations(t.Context(), s, events.MyRegistrationQuery{})
+	if err != nil || len(p.Items) != 2 {
+		t.Fatalf("list = %+v, %v", p, err)
+	}
+	for _, v := range p.Items {
+		if d := events.ToSelfDTO(v); d.Event.Org == nil || *d.Event.Org != want {
+			t.Fatalf("listMyRegistrations org = %+v", d.Event.Org)
+		}
+	}
+	if asked := e.orgs.cards[before:]; len(asked) != 1 || len(asked[0]) != 1 {
+		t.Fatalf("organisers asked = %v, want one call with one org", asked)
 	}
 }

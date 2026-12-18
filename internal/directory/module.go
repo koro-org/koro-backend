@@ -78,6 +78,10 @@ type Catalog interface {
 	// UniversityNames names the universities (any is_active) among ids, each
 	// read once; an unknown ID has no key (identity.UniversityNames, T-223).
 	UniversityNames(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error)
+	// ClubUniversities returns the university (any is_active) of each club
+	// among orgIDs, by the club's org ID, in two reads for the whole list;
+	// an org that is no club has no key (feed's follow and mute lists, BE-242).
+	ClubUniversities(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]University, error)
 	// UniversityByEmailDomain maps an e-mail domain to the university that
 	// owns it (ingest: a club's address is the university's own): the
 	// domain equals a registered one of any kind or ends with "." + it; the

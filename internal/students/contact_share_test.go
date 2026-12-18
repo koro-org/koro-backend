@@ -330,6 +330,17 @@ func grantContactsContract(t *testing.T, s students.Store, w world) {
 	if got, err := s.GetGrant(ctx, u, g1.ID); err != nil || got.ContactSharedAt == nil || !got.ContactSharedAt.Equal(at1) {
 		t.Fatalf("stored = %+v, %v", got, err)
 	}
+	if got, err := s.SharedGrantContacts(ctx, u, []uuid.UUID{c1, c2, uuid.NewV7()}); err != nil || len(got) != 2 ||
+		got[0].StudentUserID != u || got[1].StudentUserID != u {
+		t.Fatalf("shared grants = %+v, %v; want u's two", got, err)
+	}
+	if got, err := s.SharedGrantContacts(ctx, u, []uuid.UUID{c1}); err != nil || len(got) != 1 || got[0].ID != g1.ID ||
+		!got[0].ContactSharedAt.Equal(at1) {
+		t.Fatalf("shared grants of c1 = %+v, %v", got, err)
+	}
+	if got, err := s.SharedGrantContacts(ctx, u, nil); err != nil || len(got) != 0 {
+		t.Fatalf("shared grants of no company = %+v, %v", got, err)
+	}
 	if ok, err := s.UnshareGrantContact(ctx, v, g1.ID); err != nil || ok {
 		t.Fatalf("another student's unshare = %v, %v", ok, err)
 	}
@@ -354,6 +365,9 @@ func grantContactsContract(t *testing.T, s students.Store, w world) {
 	}
 	if got, _ := s.GetGrant(ctx, v, g3.ID); got.ContactSharedAt == nil {
 		t.Fatal("another student's share was cleared")
+	}
+	if got, err := s.SharedGrantContacts(ctx, u, []uuid.UUID{c1, c2}); err != nil || len(got) != 0 {
+		t.Fatalf("shared grants after the clear = %+v, %v", got, err)
 	}
 	if _, err := s.RevokeGrants(ctx, u, c2, students.RevokedByStudent, nil, t0.Add(8*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -501,5 +515,52 @@ func TestReconcilePrivacy_ClearsContactShares(t *testing.T) {
 	e.setConsent(s, true)
 	if e.sharedWith(t, recA, orgA, s) {
 		t.Fatal("a new consent revived the old share")
+	}
+}
+
+// TestContactSharedSince (BE-242): the student's own views learn since when
+// each company sees the e-mail: only the companies asked for, only the
+// student's own shares; nothing once the share is stopped or the consent
+// is withdrawn.
+func TestContactSharedSince(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	orgA, _, _ := e.company("Acme")
+	orgB, _, _ := e.company("Beta")
+	s, req := e.granted(t, orgA)
+	if err := e.svc.Grant(ctx, s.UserID, orgB, students.SourceContactRequest, uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	since := func(who uuid.UUID, ids ...uuid.UUID) map[uuid.UUID]time.Time {
+		t.Helper()
+		got, err := e.svc.ContactSharedSince(ctx, who, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := since(s.UserID, orgA, orgB); len(got) != 0 {
+		t.Fatalf("before any share = %v", got)
+	}
+	for _, org := range []uuid.UUID{orgA, orgB} {
+		if err := e.svc.ShareContactWithCompany(ctx, s, org, *proof(), consent.ChannelWeb, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := since(s.UserID, orgA, uuid.NewV7()); len(got) != 1 || !got[orgA].Equal(t0) {
+		t.Fatalf("shared since = %v, want company A at %s", got, t0)
+	}
+	if got := since(uuid.NewV7(), orgA, orgB); len(got) != 0 {
+		t.Fatalf("another student = %v", got)
+	}
+	if got := since(s.UserID); len(got) != 0 {
+		t.Fatalf("no company = %v", got)
+	}
+	if err := e.svc.UnshareMyAccessGrantContact(ctx, s, e.grantOf(t, s, orgA).ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := since(s.UserID, orgA, orgB); len(got) != 1 || got[orgB].IsZero() {
+		t.Fatalf("after the unshare = %v, want company B alone", got)
 	}
 }

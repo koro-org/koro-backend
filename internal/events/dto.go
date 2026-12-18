@@ -3,6 +3,8 @@ package events
 import (
 	"encoding/json"
 	"time"
+
+	"koro/internal/orgs"
 )
 
 // displayTimezone is the fixed display zone of every event response (04
@@ -76,8 +78,9 @@ type EventDTO struct {
 
 // MyRegistrationDTO is the caller's live registration on the event page.
 type MyRegistrationDTO struct {
-	RegistrationID string `json:"registration_id" format:"uuid"`
-	Status         string `json:"status" enum:"pending,confirmed,waitlisted,checked_in,no_show"`
+	RegistrationID   string `json:"registration_id" format:"uuid"`
+	Status           string `json:"status" enum:"pending,confirmed,waitlisted,checked_in,no_show"`
+	WaitlistPosition *int   `json:"waitlist_position,omitempty" minimum:"1" doc:"The caller's own current place on the waiting list (1 is next, an estimate); absent when not waitlisted (BE-242)"`
 }
 
 // StaffDTO is one staff member (04 §2.6, §E.4): last_name is the initial.
@@ -100,6 +103,10 @@ func str(p *string) string {
 	return *p
 }
 
+func toEventOrgDTO(o orgs.OrgSummary) EventOrgDTO {
+	return EventOrgDTO{OrgID: o.ID.String(), Kind: string(o.Kind), Name: o.Name, Slug: o.Slug}
+}
+
 // CardOf is the list card of v (listEvents' EventCardDTO), for a module
 // that lists events it read from events (recommend, BE-174).
 func CardOf(v EventView) EventCardDTO { return toCardDTO(v) }
@@ -108,7 +115,7 @@ func toCardDTO(v EventView) EventCardDTO {
 	e := v.Event
 	return EventCardDTO{
 		EventID: e.ID.String(),
-		Org:     EventOrgDTO{OrgID: v.Org.ID.String(), Kind: string(v.Org.Kind), Name: v.Org.Name, Slug: v.Org.Slug},
+		Org:     toEventOrgDTO(v.Org),
 		Title:   e.Title, Slug: e.Slug, Summary: str(e.Summary), Category: string(e.Category), Format: string(e.Format),
 		LocationName: str(e.LocationName), City: str(e.City), StartsAt: e.StartsAt, EndsAt: e.EndsAt,
 		DisplayTimezone: displayTimezone, CoverURL: v.CoverURL, CoverPublicURL: v.CoverPublicURL, Visibility: string(e.Visibility), Status: string(e.Status),
@@ -138,7 +145,8 @@ func toEventDTO(v EventView) EventDTO {
 		out.OnlineURL = str(e.OnlineURL)
 	}
 	if r := v.MyRegistration; r != nil {
-		out.MyRegistration = &MyRegistrationDTO{RegistrationID: r.ID.String(), Status: string(r.Status)}
+		out.MyRegistration = &MyRegistrationDTO{RegistrationID: r.ID.String(), Status: string(r.Status),
+			WaitlistPosition: v.MyWaitlistPosition}
 	}
 	if v.Manager {
 		if e.CoverFileID != nil {

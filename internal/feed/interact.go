@@ -3,10 +3,12 @@ package feed
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"uuid"
 
 	"koro/internal/authz"
+	"koro/internal/directory"
 	"koro/internal/orgs"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
@@ -23,10 +25,12 @@ import (
 // follow (source and notify), nil for a mute. LogoURL is the org's
 // short-lived logo URL ("" without a logo, before the scan clears it or
 // without files; BE-098).
+// University is a club's university, nil for another org (BE-242).
 type OrgItem struct {
-	Org     orgs.OrgSummary
-	Follow  *Follow
-	LogoURL string
+	Org        orgs.OrgSummary
+	Follow     *Follow
+	LogoURL    string
+	University *directory.University
 }
 
 // OrgPage is a page of OrgItem; Next is the keyset position (created_at,
@@ -316,10 +320,10 @@ func (s *service) ListFollows(ctx context.Context, a authz.Actor, q PageQuery) (
 	if err != nil {
 		return OrgPage{}, err
 	}
-	logos := s.logoURLs(ctx, os)
+	logos, unis := s.logoURLs(ctx, os), s.clubUniversities(ctx, os)
 	for _, f := range rows {
 		if o, ok := os[f.OrgID]; ok {
-			out.Items = append(out.Items, OrgItem{Org: o, Follow: &f, LogoURL: logos[f.OrgID]})
+			out.Items = append(out.Items, OrgItem{Org: o, Follow: &f, LogoURL: logos[f.OrgID], University: unis[f.OrgID]})
 		}
 	}
 	return out, nil
@@ -349,13 +353,38 @@ func (s *service) ListMutes(ctx context.Context, a authz.Actor, q PageQuery) (Or
 	if err != nil {
 		return OrgPage{}, err
 	}
-	logos := s.logoURLs(ctx, os)
+	logos, unis := s.logoURLs(ctx, os), s.clubUniversities(ctx, os)
 	for _, m := range rows {
 		if o, ok := os[m.OrgID]; ok {
-			out.Items = append(out.Items, OrgItem{Org: o, LogoURL: logos[m.OrgID]})
+			out.Items = append(out.Items, OrgItem{Org: o, LogoURL: logos[m.OrgID], University: unis[m.OrgID]})
 		}
 	}
 	return out, nil
+}
+
+// clubUniversities are the universities of the clubs among os, read at
+// once. It is a label of the card: a failed read is logged, never an error.
+func (s *service) clubUniversities(ctx context.Context, os map[uuid.UUID]orgs.OrgSummary) map[uuid.UUID]*directory.University {
+	out := map[uuid.UUID]*directory.University{}
+	var ids []uuid.UUID
+	for id, o := range os {
+		if o.Kind == orgs.KindClub {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 || s.d.Clubs == nil {
+		return out
+	}
+	unis, err := s.d.Clubs.ClubUniversities(ctx, ids)
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "club universities not read", slog.Int("clubs", len(ids)),
+			slog.String("err", err.Error()))
+		return out
+	}
+	for id, u := range unis {
+		out[id] = &u
+	}
+	return out
 }
 
 // syncAutoFollow makes the automatic follow of userID and orgID match the

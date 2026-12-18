@@ -53,6 +53,11 @@ func (p pgShares) ShareContactWithCompany(ctx context.Context, a authz.Actor, co
 	return nil
 }
 
+// ContactSharedSince is not read in these tests.
+func (pgShares) ContactSharedSince(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	return nil, nil
+}
+
 // TestService_Postgres_AcceptShareContactSameTx (T-335/T-345, 01 §6.3;
 // BE-089): over PostgreSQL the acceptance, its level 3 grant, the
 // company's contact share (contact_shared_at, migration 000136) and

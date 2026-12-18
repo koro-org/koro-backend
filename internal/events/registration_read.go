@@ -11,6 +11,7 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
+	"koro/internal/orgs"
 	"koro/internal/platform/page"
 	"koro/internal/students"
 )
@@ -42,13 +43,17 @@ func (s *service) ListMyRegistrations(ctx context.Context, a authz.Actor, q MyRe
 	if err != nil {
 		return RegistrationPage{}, err
 	}
+	cards, err := s.d.Orgs.OrgCards(ctx, organiserIDs(rows))
+	if err != nil {
+		return RegistrationPage{}, err
+	}
 	out := RegistrationPage{Items: make([]RegistrationView, 0, len(rows))}
 	for _, r := range rows {
 		e, ok := evs[r.EventID]
 		if !ok {
 			continue // an event row never disappears once it has registrations
 		}
-		v, err := s.selfView(ctx, r, e)
+		v, err := s.selfView(ctx, r, e, cards)
 		if err != nil {
 			return RegistrationPage{}, err
 		}
@@ -122,7 +127,11 @@ func (s *service) ownView(ctx context.Context, userID, id uuid.UUID, withAnswers
 	if err != nil {
 		return RegistrationView{}, err
 	}
-	v, err := s.selfView(ctx, r, e)
+	cards, err := s.d.Orgs.OrgCards(ctx, []uuid.UUID{r.OrgID})
+	if err != nil {
+		return RegistrationView{}, err
+	}
+	v, err := s.selfView(ctx, r, e, cards)
 	if err != nil || !withAnswers {
 		return v, err
 	}
@@ -133,17 +142,19 @@ func (s *service) ownView(ctx context.Context, userID, id uuid.UUID, withAnswers
 	return v, nil
 }
 
-// selfView is the registrant's view of r (no answers): the waiting list
-// place and whether a ticket is ready.
-func (s *service) selfView(ctx context.Context, r Registration, e Event) (RegistrationView, error) {
+// selfView is the registrant's view of r (no answers): the organiser (of
+// cards), the waiting list place and whether a ticket is ready.
+func (s *service) selfView(ctx context.Context, r Registration, e Event, cards map[uuid.UUID]orgs.OrgCard) (RegistrationView, error) {
 	v := RegistrationView{Registration: r, Event: e, ConsentSnapshot: decodeSnapshot(r.ConsentSnapshot)}
+	if c, ok := cards[r.OrgID]; ok {
+		v.Organizer = &c
+	}
 	switch {
 	case r.Status == RegWaitlisted:
-		n, err := s.d.Store.WaitlistPosition(ctx, r.OrgID, r.EventID, r.ID)
-		if err != nil {
+		var err error
+		if v.WaitlistPosition, err = s.waitlistPosition(ctx, r); err != nil {
 			return RegistrationView{}, err
 		}
-		v.WaitlistPosition = &n
 	case r.Status.Counted():
 		_, ok, err := s.d.Store.ActiveTicket(ctx, r.OrgID, r.ID)
 		if err != nil {
@@ -152,6 +163,20 @@ func (s *service) selfView(ctx context.Context, r Registration, e Event) (Regist
 		v.TicketAvailable = ok
 	}
 	return v, nil
+}
+
+// waitlistPosition is r's place on the waiting list now (1 is next); nil
+// when r does not wait, or left the list since it was read (promoted,
+// withdrawn). Shown to its registrant only.
+func (s *service) waitlistPosition(ctx context.Context, r Registration) (*int, error) {
+	if r.Status != RegWaitlisted {
+		return nil, nil
+	}
+	n, err := s.d.Store.WaitlistPosition(ctx, r.OrgID, r.EventID, r.ID)
+	if err != nil || n < 1 {
+		return nil, err
+	}
+	return &n, nil
 }
 
 // registrationSurface is the event's resource for the registration actions of its
@@ -450,6 +475,17 @@ func eventIDs(rows []Registration) []uuid.UUID {
 	for _, r := range rows {
 		if !slices.Contains(out, r.EventID) {
 			out = append(out, r.EventID)
+		}
+	}
+	return out
+}
+
+// organiserIDs are the orgs of rows, each once.
+func organiserIDs(rows []Registration) []uuid.UUID {
+	out := []uuid.UUID{}
+	for _, r := range rows {
+		if !slices.Contains(out, r.OrgID) {
+			out = append(out, r.OrgID)
 		}
 	}
 	return out

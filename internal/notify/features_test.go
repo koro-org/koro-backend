@@ -1,6 +1,7 @@
 package notify_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -440,5 +441,71 @@ func TestPrivacy_ExportAndErase(t *testing.T) {
 	}
 	if res, _ := f.mod.Privacy.Erase(t.Context(), uid); res.Deleted != 0 {
 		t.Fatal("Erase() is not idempotent")
+	}
+}
+
+// TestListMine_SourceOrgs (BE-242): a page names the orgs its notifications
+// come from in one lookup with each org once; an org that is gone keeps its
+// ID alone, a notification without a source asks nothing, and a failed
+// lookup never fails the inbox.
+func TestListMine_SourceOrgs(t *testing.T) {
+	t.Parallel()
+	club, gone := newID(), newID()
+	var asked [][]uuid.UUID
+	var fail error
+	f := newFixture(t, func(d *notify.Deps) {
+		d.Templates = loadTemplates(t, withPromo(baseTemplates(t)))
+		d.SourceOrgs = func(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]notify.SourceOrg, error) {
+			asked = append(asked, ids)
+			if fail != nil {
+				return nil, fail
+			}
+			return map[uuid.UUID]notify.SourceOrg{club: {Kind: "club", Name: "Robotik Kulübü", Slug: "robotik",
+				LogoURL: "https://files.koro.test/logo"}}, nil
+		}
+	})
+	me, quiet := newID(), newID()
+	send := func(to uuid.UUID, org *uuid.UUID, key string) {
+		t.Helper()
+		mustSend(t, f, notify.Message{UserID: &to, Channel: notify.ChannelInApp, Category: notify.CategoryTransactional,
+			Template: "notify.test_notice", SourceOrgID: org, DedupeKey: key})
+	}
+	send(me, &club, "a")
+	send(me, &club, "b")
+	send(me, &gone, "c")
+	send(me, nil, "d")
+	send(quiet, nil, "e")
+
+	list := func() map[string][]notify.SourceOrgDTO {
+		t.Helper()
+		p, err := f.svc.ListMine(t.Context(), userActor(me), notify.InAppQuery{})
+		if err != nil || len(p.Items) != 4 {
+			t.Fatalf("ListMine = %+v, %v", p, err)
+		}
+		out := map[string][]notify.SourceOrgDTO{}
+		for _, n := range p.Items {
+			if d := notify.ToNotificationDTO(n, p.Orgs); d.SourceOrg != nil {
+				out[d.SourceOrg.OrgID] = append(out[d.SourceOrg.OrgID], *d.SourceOrg)
+			}
+		}
+		return out
+	}
+	got := list()
+	want := notify.SourceOrgDTO{OrgID: club.String(), Kind: "club", Name: "Robotik Kulübü", Slug: "robotik", LogoURL: "https://files.koro.test/logo"}
+	if len(got[club.String()]) != 2 || got[club.String()][0] != want || got[club.String()][1] != want {
+		t.Fatalf("club source = %+v", got[club.String()])
+	}
+	if g := got[gone.String()]; len(g) != 1 || g[0] != (notify.SourceOrgDTO{OrgID: gone.String()}) {
+		t.Fatalf("gone source = %+v", g)
+	}
+	if len(asked) != 1 || len(asked[0]) != 2 {
+		t.Fatalf("asked = %v, want one lookup of two orgs", asked)
+	}
+	if _, err := f.svc.ListMine(t.Context(), userActor(quiet), notify.InAppQuery{}); err != nil || len(asked) != 1 {
+		t.Fatalf("a page without sources: %v, asked %d times", err, len(asked))
+	}
+	fail = errors.New("orgs is down")
+	if g := list()[club.String()]; len(g) != 2 || g[0] != (notify.SourceOrgDTO{OrgID: club.String()}) {
+		t.Fatalf("after a failed lookup = %+v", g)
 	}
 }

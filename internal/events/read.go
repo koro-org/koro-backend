@@ -74,6 +74,9 @@ type EventView struct {
 	Targetable     bool
 	Manager        bool
 	MyRegistration *Registration
+	// MyWaitlistPosition is the place of MyRegistration on the waiting
+	// list (BE-242); nil when it does not wait.
+	MyWaitlistPosition *int
 }
 
 // Attendee reports whether the caller holds a seat of the event.
@@ -129,6 +132,11 @@ func (s *service) GetEvent(ctx context.Context, a authz.Actor, id uuid.UUID) (Ev
 	v := s.view(ctx, e, o, manager)
 	if v.MyRegistration, err = s.myRegistration(ctx, a, e); err != nil {
 		return EventView{}, err
+	}
+	if r := v.MyRegistration; r != nil {
+		if v.MyWaitlistPosition, err = s.waitlistPosition(ctx, *r); err != nil {
+			return EventView{}, err
+		}
 	}
 	return v, nil
 }

@@ -767,3 +767,44 @@ func TestCatalog_SkillsAndDepartments(t *testing.T) {
 		t.Fatalf("UniversityOrgs(unknown) = %v, %v", ids, err)
 	}
 }
+
+// TestClubUniversities_Catalog (BE-242): the university of each club by the
+// club's org ID, two clubs of one university and a sensitive club included,
+// with one university read for the whole list; an org that is no club and an
+// unknown ID have no key; no IDs read nothing.
+func TestClubUniversities_Catalog(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	if _, err := e.svc.ImportReference(ctx, directory.ReferenceData{
+		Universities: []directory.RefUniversity{
+			{YokCode: "U-1", Name: "Birinci Üniversitesi", City: "İstanbul", Type: directory.UniversityState},
+			{YokCode: "U-2", Name: "İkinci Üniversite", City: "İzmir", Type: directory.UniversityState},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u1, _ := e.mem.UniversityByYokCode(ctx, "U-1")
+	u2, _ := e.mem.UniversityByYokCode(ctx, "U-2")
+	club := func(uni uuid.UUID, name string) uuid.UUID {
+		t.Helper()
+		id, _, err := e.svc.ImportClub(ctx, directory.ImportedClub{UniversityID: uni, Name: name,
+			Category: directory.CategoryTechnology, Job: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b, c := club(u1.ID, "Robotik Kulübü"), club(u1.ID, "Yazılım Kulübü"), club(u2.ID, "Havacılık Kulübü")
+	e.store.uniReads = 0
+	got, err := e.svc.ClubUniversities(ctx, []uuid.UUID{a, b, c, u1.OrgID, uuid.NewV7()})
+	if err != nil || len(got) != 3 || got[a].ID != u1.ID || got[b].Name != "Birinci Üniversitesi" || got[c].ID != u2.ID {
+		t.Fatalf("ClubUniversities = %+v, %v", got, err)
+	}
+	if e.store.uniReads != 1 {
+		t.Fatalf("university reads = %d, want 1", e.store.uniReads)
+	}
+	if got, err := e.svc.ClubUniversities(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("ClubUniversities(nil) = %v, %v", got, err)
+	}
+}

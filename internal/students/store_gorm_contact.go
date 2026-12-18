@@ -21,6 +21,24 @@ func (s gormStore) ShareGrantContact(ctx context.Context, id uuid.UUID, at time.
 	return res.RowsAffected > 0, nil
 }
 
+// SharedGrantContacts implements Store.
+//
+// cross-org: the student's own grants, addressed by their student.
+func (s gormStore) SharedGrantContacts(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) ([]AccessGrant, error) {
+	if len(companyOrgIDs) == 0 {
+		return nil, nil
+	}
+	var rows []AccessGrant
+	err := db.Conn(ctx, s.orm).Raw(`SELECT `+grantCols+` FROM profile_access_grants
+		WHERE student_user_id = @student AND company_org_id = ANY( @companies) AND revoked_at IS NULL
+		 AND suspended_at IS NULL AND contact_shared_at IS NOT NULL
+		ORDER BY granted_at, id`, map[string]any{"student": studentID, "companies": db.UUIDArray(companyOrgIDs)}).Scan(&rows).Error
+	if err != nil {
+		return nil, wrap("shared grant contacts", err)
+	}
+	return rows, nil
+}
+
 // UnshareGrantContact implements Store.
 //
 // cross-org: the student's own grant, addressed by its student (IDOR).

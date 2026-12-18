@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"time"
 	"uuid"
@@ -33,6 +34,7 @@ type Me struct {
 	BirthDateRequired bool
 	StudentStatus     authz.StudentStatus
 	UniversityID      *uuid.UUID
+	UniversityName    string             // "" without UniversityID, or when directory could not be read (BE-242)
 	Memberships       []authz.Membership // sensitive clubs included: only the owner sees this
 	PlatformRoles     []authz.PlatformRole
 	// Capabilities are menu hints (04 §2.1): actions the client may offer.
@@ -89,9 +91,26 @@ func (s *service) me(ctx context.Context, u User, a authz.Actor) (Me, error) {
 		UserID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale,
 		Persona: u.Persona, MFAEnabled: u.MFAEnabled, EmailVerifiedAt: u.EmailVerifiedAt, BirthDate: u.clone().BirthDate,
 		IsMinor: a.IsMinor, BirthDateRequired: student && u.BirthDate == nil, StudentStatus: a.StudentStatus, UniversityID: a.UniversityID,
-		Memberships: slices.Clone(a.Memberships), PlatformRoles: slices.Clone(a.PlatformRoles),
+		UniversityName: s.universityName(ctx, a.UniversityID),
+		Memberships:    slices.Clone(a.Memberships), PlatformRoles: slices.Clone(a.PlatformRoles),
 		Capabilities: Capabilities(a), Terms: terms, Phone: phone, SMSAvailable: s.d.SMS != nil,
 	}, nil
+}
+
+// universityName names the caller's university for the account menu. Every
+// screen starts with getMe, so a failed read is logged and leaves the name
+// out instead of failing it.
+func (s *service) universityName(ctx context.Context, id *uuid.UUID) string {
+	if id == nil || s.d.UniversityNames == nil {
+		return ""
+	}
+	names, err := s.d.UniversityNames(ctx, []uuid.UUID{*id})
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "university name not read", slog.String("university_id", id.String()),
+			slog.String("err", err.Error()))
+		return ""
+	}
+	return names[*id]
 }
 
 // UpdateMe implements Service (updateMe): names, locale and, once, the

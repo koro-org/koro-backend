@@ -126,6 +126,19 @@ func TestWire_DirectoryNamesEduUniversities(t *testing.T) {
 		t.Fatalf("pending_document = %+v", got.PendingDocument)
 	}
 
+	// getMe names the verified student's university too (BE-242).
+	code, body := do(http.MethodGet, "/api/v1/me", e.session(t, renewing, identity.ClientMobile), "")
+	var me struct {
+		Student struct {
+			UniversityID   string `json:"university_id"`
+			UniversityName string `json:"university_name"`
+		} `json:"student"`
+	}
+	if err := json.Unmarshal([]byte(body), &me); err != nil || code != http.StatusOK ||
+		me.Student.UniversityID != known.ID.String() || me.Student.UniversityName != uniName {
+		t.Fatalf("getMe = %d %s, %v", code, body, err)
+	}
+
 	// Directory does not know the university: the ID alone, not an error.
 	lost := e.user(t, nil)
 	pending(lost, unknown)

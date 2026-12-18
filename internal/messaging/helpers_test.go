@@ -167,6 +167,7 @@ type studentsFake struct {
 	failGrant    error
 	shares       []share
 	failShare    error
+	sharedAsked  [][]uuid.UUID // the company lists of ContactSharedSince
 }
 
 func (s *studentsFake) ShareContactWithCompany(ctx context.Context, a authz.Actor, company uuid.UUID, proof students.ConsentProof,
@@ -180,6 +181,20 @@ func (s *studentsFake) ShareContactWithCompany(ctx context.Context, a authz.Acto
 	s.shares = append(s.shares, share{tx: fakeTxOf(ctx), student: a.UserID, company: company, proof: proof, channel: ch,
 		request: request})
 	return s.failShare
+}
+
+// ContactSharedSince: the shares of the acceptances so far, at t0.
+func (s *studentsFake) ContactSharedSince(_ context.Context, student uuid.UUID, companies []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sharedAsked = append(s.sharedAsked, slices.Clone(companies))
+	out := map[uuid.UUID]time.Time{}
+	for _, x := range s.shares {
+		if x.student == student && slices.Contains(companies, x.company) {
+			out[x.company] = t0
+		}
+	}
+	return out, nil
 }
 
 func (s *studentsFake) shared() []share {

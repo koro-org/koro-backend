@@ -14,6 +14,9 @@ type grantContacts interface {
 	// ShareGrantContact marks the open grant id as sharing the e-mail
 	// since at; false when it is not open or already shares it.
 	ShareGrantContact(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
+	// SharedGrantContacts returns studentID's active (open, not suspended)
+	// grants to the companies among companyOrgIDs that share the e-mail.
+	SharedGrantContacts(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) ([]AccessGrant, error)
 	// UnshareGrantContact stops studentID's grant id sharing the e-mail;
 	// false when it did not share it (or is not the student's).
 	UnshareGrantContact(ctx context.Context, studentID, id uuid.UUID) (bool, error)

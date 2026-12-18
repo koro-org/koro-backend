@@ -357,7 +357,8 @@ func TestPipeline_SitemapPagesFetchedOnce(t *testing.T) {
 // TestPublic_RemovalRequestHidesAtOnce (BE-210): anyone sees the upcoming
 // imported events; an anonymous removal request hides one at once
 // (audited, reason only) and the public read is 404 until an admin
-// restores it; an ended event is not public.
+// restores it; an ended event is still read, but is not in the list
+// (BE-242: TestPublic_EndedEvent).
 func TestPublic_RemovalRequestHidesAtOnce(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, ingest.Config{})
@@ -369,8 +370,8 @@ func TestPublic_RemovalRequestHidesAtOnce(t *testing.T) {
 	if v, err := e.svc.GetImportedEvent(ctx, anon, up.ID); err != nil || v.Event.ID != up.ID {
 		t.Fatalf("public read = %v", err)
 	}
-	if _, err := e.svc.GetImportedEvent(ctx, anon, past.ID); !errors.Is(err, ingest.ErrNotFound) {
-		t.Fatalf("an ended event = %v", err)
+	if v, err := e.svc.GetImportedEvent(ctx, anon, past.ID); err != nil || !v.Ended {
+		t.Fatalf("an ended event = %+v, %v", v, err)
 	}
 	problemtest.WantProblem(t, e.svc.RequestRemoval(ctx, anon, up.ID, "because"), 422, "validation_failed")
 	if err := e.svc.RequestRemoval(ctx, anon, up.ID, ingest.RemovalPersonalData); err != nil {

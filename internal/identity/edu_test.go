@@ -923,3 +923,42 @@ func TestIdentity_FileRejected_DropsReference(t *testing.T) {
 		t.Fatal("another module's file was deleted")
 	}
 }
+
+// TestGetMe_UniversityName (BE-242): getMe names the student's university
+// beside its ID; someone without a university has neither, and a directory
+// that cannot answer leaves the name out, never fails getMe.
+func TestGetMe_UniversityName(t *testing.T) {
+	t.Parallel()
+	var fail error
+	asked := 0
+	e := newEduEnv(t, func(d *identity.Deps) {
+		names := d.UniversityNames
+		d.UniversityNames = func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+			asked++
+			if fail != nil {
+				return nil, fail
+			}
+			return names(ctx, ids)
+		}
+	})
+	_, a := e.student(t, "ad@example.com")
+	student := func(a authz.Actor) identity.StudentDTO {
+		t.Helper()
+		me, err := e.svc.Me(t.Context(), a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identity.ToMeDTO(me).Student
+	}
+	if d := student(a); d.UniversityID != "" || d.UniversityName != "" || asked != 0 {
+		t.Fatalf("no university = %+v (asked %d)", d, asked)
+	}
+	a.StudentStatus, a.UniversityID = authz.StudentVerified, &eduUni
+	if d := student(a); d.UniversityID != eduUni.String() || d.UniversityName != "Koro Üniversitesi" {
+		t.Fatalf("student = %+v", d)
+	}
+	fail = errors.New("directory is down")
+	if d := student(a); d.UniversityID != eduUni.String() || d.UniversityName != "" {
+		t.Fatalf("without directory = %+v", d)
+	}
+}

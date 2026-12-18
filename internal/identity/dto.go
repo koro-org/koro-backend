@@ -51,6 +51,8 @@ type MembershipDTO struct {
 type StudentDTO struct {
 	Status       string `json:"status" enum:"none,verified,lapsed"`
 	UniversityID string `json:"university_id,omitempty" format:"uuid"`
+	// UniversityName: BE-242 (the account menu's second line).
+	UniversityName string `json:"university_name,omitempty" doc:"Name of the university of university_id; absent when there is none or it could not be read"`
 }
 
 // TermsDTO is the caller's position towards the terms of use (BE-118):
@@ -114,7 +116,7 @@ func toMeDTO(m Me) MeDTO {
 		d.Student.Status = "none"
 	}
 	if m.UniversityID != nil {
-		d.Student.UniversityID = m.UniversityID.String()
+		d.Student.UniversityID, d.Student.UniversityName = m.UniversityID.String(), m.UniversityName
 	}
 	if m.BirthDate != nil {
 		d.BirthDate = m.BirthDate.String()

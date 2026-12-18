@@ -202,6 +202,10 @@ func toDomainDTO(d EmailDomain) EmailDomainDTO {
 	return EmailDomainDTO{Domain: d.Domain, UniversityID: d.UniversityID.String(), DomainKind: string(d.DomainKind), IsActive: d.IsActive}
 }
 
+// UniversityRefOf is the university reference of u (ClubDTO.university) for
+// a module that lists clubs it read from directory (feed, BE-242).
+func UniversityRefOf(u University) ClubUniversityDTO { return toUniversityRef(u) }
+
 func toUniversityRef(u University) ClubUniversityDTO {
 	return ClubUniversityDTO{
 		UniversityID: u.ID.String(), OrgID: u.OrgID.String(), Name: u.Name, ShortName: str(u.ShortName), City: u.City,

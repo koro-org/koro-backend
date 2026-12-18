@@ -70,8 +70,9 @@ func (s *spyStore) UpdateEvent(ctx context.Context, e events.Event) (events.Even
 
 // fakeOrgs is the organiser directory of the authztest orgs.
 type fakeOrgs struct {
-	mu   sync.Mutex
-	orgs map[uuid.UUID]orgs.OrgSummary
+	mu    sync.Mutex
+	orgs  map[uuid.UUID]orgs.OrgSummary
+	cards [][]uuid.UUID // the ID lists of OrgCards
 }
 
 func newFakeOrgs() *fakeOrgs {
@@ -102,6 +103,22 @@ func (f *fakeOrgs) GetMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]or
 		if o, ok := f.orgs[id]; ok {
 			out[id] = o
 		}
+	}
+	return out, nil
+}
+
+// OrgCards: GetMany with a logo URL made of the slug.
+func (f *fakeOrgs) OrgCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgCard, error) {
+	os, err := f.GetMany(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cards = append(f.cards, slices.Clone(ids))
+	out := map[uuid.UUID]orgs.OrgCard{}
+	for id, o := range os {
+		out[id] = orgs.OrgCard{OrgSummary: o, LogoURL: "https://files.example.test/logo/" + o.Slug}
 	}
 	return out, nil
 }

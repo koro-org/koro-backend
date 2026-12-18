@@ -13,6 +13,21 @@ import (
 // from other modules, the platform or later tickets. The composition root
 // adapts the providers to them (cmd/koro/wire_notify.go).
 
+// SourceOrg is the org an in-app notification comes from as the inbox shows
+// it (BE-242): its public name, the kind and slug of its page and a
+// short-lived logo URL ("" without one).
+type SourceOrg struct {
+	Kind    string
+	Name    string
+	Slug    string
+	LogoURL string
+}
+
+// SourceOrgs resolves the source orgs of a page of notifications in one
+// call (orgs, L5: above notify, so the composition root binds it late). An
+// org that is gone has no entry.
+type SourceOrgs func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]SourceOrg, error)
+
 // ConsentChecker answers which users have a commercial consent in force. It
 // is the consumer-side port of consent.Checker.FilterActive (01 §4.3; 06
 // H-43 orchestrator note): unscoped grants only, so a per-registration

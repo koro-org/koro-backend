@@ -39,7 +39,8 @@ type ConversationDTO struct {
 	LastReadID       string             `json:"last_read_message_id,omitempty" format:"uuid" doc:"The caller's read marker (never shown to the other side)"`
 	LastMessage      *MessageDTO        `json:"last_message,omitempty"`
 	LastActivityAt   time.Time          `json:"last_activity_at" doc:"The last message or the closing moment"`
-	CreatedAt        time.Time          `json:"created_at"`
+	CreatedAt        time.Time          `json:"created_at" doc:"When the student accepted the contact request: the conversation starts with it"`
+	ContactSharedAt  *time.Time         `json:"contact_shared_at,omitempty" doc:"The student's view (BE-242): since when this company sees your e-mail; absent while it does not (never shared, or stopped since). May be earlier than created_at (shared in an earlier conversation)"`
 }
 
 // StudentNameDTO is a student's name as a company sees it at level 3
@@ -91,6 +92,7 @@ func ToConversationDTO(v ConversationView, callerID string) ConversationDTO {
 	} else {
 		card := companyCard(v.Company, c.OrgID.String())
 		d.Company = &card
+		d.ContactSharedAt = utc(v.ContactSharedAt)
 	}
 	if v.LastRead != nil {
 		d.LastReadID = v.LastRead.String()

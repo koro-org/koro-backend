@@ -33,6 +33,8 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, "ingest", huma.Operation{
 		OperationID: "getImportedEvent", Method: http.MethodGet, Path: "/imported-events/{imported_event_id}",
 		Summary: "Get an event collected from an official page",
+		Description: "An event that is over is still answered, with ended true, until its retention deletes it (7 days " +
+			"after its end by default); then, and for a hidden, rejected or promoted event, 404.",
 	}, op.Meta{Action: string(authz.IngestImportedEventRead), Surface: op.SurfacePublic}, h.getEvent)
 
 	op.Register(api, "ingest", huma.Operation{

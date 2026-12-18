@@ -189,6 +189,10 @@ type Deps struct {
 	Cursor    CursorStore
 	Admins    PlatformAdmins
 
+	// SourceOrgs names the source orgs of listMyNotifications (BE-242).
+	// nil → the IDs only.
+	SourceOrgs SourceOrgs
+
 	// Lease overrides DefaultLease (tests).
 	Lease time.Duration
 }

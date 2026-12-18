@@ -33,6 +33,9 @@ type Orgs interface {
 	Get(ctx context.Context, orgID uuid.UUID) (orgs.OrgSummary, error)
 	// GetMany returns the summaries of the ids that exist.
 	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error)
+	// OrgCards is GetMany with the signed logo URLs (the organisers of the
+	// caller's registrations, BE-242).
+	OrgCards(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgCard, error)
 	// ActiveMemberIDs returns the users with an active membership of orgID
 	// (the managers notified of a new application, 01 §6.2
 	// registration.submitted).

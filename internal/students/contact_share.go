@@ -64,6 +64,12 @@ type ContactSharing interface {
 	// accepted contact request (audit).
 	ShareContactWithCompany(ctx context.Context, a authz.Actor, companyOrgID uuid.UUID, proof ConsentProof,
 		channel consent.Channel, requestID uuid.UUID) error
+	// ContactSharedSince returns since when each company among
+	// companyOrgIDs sees studentID's e-mail: the student's active grants
+	// that share it, while the contact_info_share consent is in force. The
+	// others are absent. For the student's own views (the conversation's
+	// "you shared your e-mail" line, BE-242); it does not authorise.
+	ContactSharedSince(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) (map[uuid.UUID]time.Time, error)
 }
 
 // contactShareService is ContactSharing plus the HTTP use case of the
@@ -144,6 +150,24 @@ func (s *service) ShareContactWithCompany(ctx context.Context, a authz.Actor, co
 		ev := grantEvent(auditContactShare, g, meta)
 		return s.d.Audit.Log(ctx, ev.By(a))
 	})
+}
+
+// ContactSharedSince implements ContactSharing: one read of the grants and,
+// when one shares, one of the consent.
+func (s *service) ContactSharedSince(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	out := map[uuid.UUID]time.Time{}
+	gs, err := s.grants().SharedGrantContacts(ctx, studentID, companyOrgIDs)
+	if err != nil || len(gs) == 0 {
+		return out, err
+	}
+	on, err := s.consentActive(ctx, studentID, consent.PurposeContactInfoShare)
+	if err != nil || !on {
+		return out, err
+	}
+	for _, g := range gs {
+		out[g.CompanyOrgID] = g.ContactSharedAt.UTC()
+	}
+	return out, nil
 }
 
 // UnshareMyAccessGrantContact implements Service. Order: authz (O on the

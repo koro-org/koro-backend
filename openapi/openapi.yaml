@@ -872,6 +872,9 @@ components:
         created_at:
           format: date-time
           type: string
+        ended:
+          description: "The event is over: its end has passed or, when the source gives none, the day it starts on is over (Europe/Istanbul). getImportedEvent still answers with it (show \"Sona erdi\", no registration button) until the event is deleted 7 days after its end by default, then 404; the public list never holds one (BE-242)"
+          type: boolean
         ends_at:
           format: date-time
           type: string
@@ -1000,6 +1003,7 @@ components:
         - title
         - starts_at
         - all_day
+        - ended
         - category
         - source_url
         - source_host
@@ -4937,10 +4941,15 @@ components:
           description: The accepted contact request it started from (absent once that request's retention deleted it)
           format: uuid
           type: string
+        contact_shared_at:
+          description: "The student's view (BE-242): since when this company sees your e-mail; absent while it does not (never shared, or stopped since). May be earlier than created_at (shared in an earlier conversation)"
+          format: date-time
+          type: string
         conversation_id:
           format: uuid
           type: string
         created_at:
+          description: "When the student accepted the contact request: the conversation starts with it"
           format: date-time
           type: string
         last_activity_at:
@@ -7513,6 +7522,9 @@ components:
           type: string
         slug:
           type: string
+        university:
+          $ref: "#/components/schemas/ClubUniversityDTO"
+          description: A club's university (name, short name); absent for another org. Carried by listMyFollows and listMyMutes only (BE-242)
         verified:
           description: True when a platform admin has verified the org (the verification badge)
           type: boolean
@@ -8220,6 +8232,9 @@ components:
           type: string
         club:
           $ref: "#/components/schemas/ImportedEventClubDTO"
+        ended:
+          description: "The event is over: its end has passed or, when the source gives none, the day it starts on is over (Europe/Istanbul). getImportedEvent still answers with it (show \"Sona erdi\", no registration button) until the event is deleted 7 days after its end by default, then 404; the public list never holds one (BE-242)"
+          type: boolean
         ends_at:
           format: date-time
           type: string
@@ -8279,6 +8294,7 @@ components:
         - title
         - starts_at
         - all_day
+        - ended
         - category
         - source_url
         - source_host
@@ -8332,6 +8348,9 @@ components:
           type: string
         club:
           $ref: "#/components/schemas/ImportedEventClubDTO"
+        ended:
+          description: "The event is over: its end has passed or, when the source gives none, the day it starts on is over (Europe/Istanbul). getImportedEvent still answers with it (show \"Sona erdi\", no registration button) until the event is deleted 7 days after its end by default, then 404; the public list never holds one (BE-242)"
+          type: boolean
         ends_at:
           format: date-time
           type: string
@@ -8395,6 +8414,7 @@ components:
         - title
         - starts_at
         - all_day
+        - ended
         - category
         - source_url
         - source_host
@@ -10781,6 +10801,11 @@ components:
             - checked_in
             - no_show
           type: string
+        waitlist_position:
+          description: The caller's own current place on the waiting list (1 is next, an estimate); absent when not waitlisted (BE-242)
+          format: int64
+          minimum: 1
+          type: integer
       required:
         - registration_id
         - status
@@ -15276,6 +15301,9 @@ components:
           type: string
         location_name:
           type: string
+        org:
+          $ref: "#/components/schemas/RegistrationOrganizerDTO"
+          description: The organiser (name, slug, logo; BE-242)
         slug:
           description: "The event's public URL identifier (web: /etkinlikler/<event_id>-<slug>; BE-126)"
           type: string
@@ -15379,6 +15407,30 @@ components:
           type: string
       required:
         - items
+      type: object
+    RegistrationOrganizerDTO:
+      additionalProperties: false
+      properties:
+        kind:
+          enum:
+            - platform
+            - university
+            - club
+          type: string
+        logo_url:
+          description: Short-lived download URL of the logo (at most 5 minutes); absent when the org has no logo or the scan has not cleared it. Do not cache past its expiry; refetch.
+          type: string
+        name:
+          type: string
+        org_id:
+          type: string
+        slug:
+          type: string
+      required:
+        - org_id
+        - kind
+        - name
+        - slug
       type: object
     RegistrationSelfDTO:
       additionalProperties: false
@@ -15841,6 +15893,9 @@ components:
             type: string
           description: A club target's social links now
           type: object
+        university:
+          $ref: "#/components/schemas/ClubUniversityDTO"
+          description: A club's university (name, short name); absent for another org. Carried by listMyFollows and listMyMutes only (BE-242)
         verified:
           description: True when a platform admin has verified the org (the verification badge)
           type: boolean
@@ -16800,8 +16855,24 @@ components:
     SourceOrgDTO:
       additionalProperties: false
       properties:
+        kind:
+          description: Absent, like the fields below, when the org is gone or could not be read (BE-242)
+          enum:
+            - platform
+            - university
+            - club
+            - company
+            - ngo
+          type: string
+        logo_url:
+          description: Short-lived download URL of the logo (at most 5 minutes); absent when the org has no logo or the scan has not cleared it. Do not cache past its expiry; refetch the list.
+          type: string
+        name:
+          type: string
         org_id:
           format: uuid
+          type: string
+        slug:
           type: string
       required:
         - org_id
@@ -17267,6 +17338,9 @@ components:
         university_id:
           format: uuid
           type: string
+        university_name:
+          description: Name of the university of university_id; absent when there is none or it could not be read
+          type: string
       required:
         - status
       type: object
@@ -17592,6 +17666,10 @@ components:
             - graduated
             - inactive
           type: string
+        total_sections:
+          description: "How many sections a complete profile has: \"<completed_sections length>/<total_sections> sections done\" (BE-242)"
+          format: int64
+          type: integer
         university:
           $ref: "#/components/schemas/StudentUniversityDTO"
           description: From the active student verification; not editable
@@ -17604,6 +17682,7 @@ components:
         - degree_level
         - status
         - completed_sections
+        - total_sections
         - interests
         - skills
         - experiences
@@ -31570,7 +31649,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: resource
     post:
-      description: "Verified students only (403 students.verification_required). The answers are validated against the current form version (form_version_id of an older version: 409 events.form_version_stale; field errors: 422 at body.answers.<key>). Every consent field answered true needs its consent text proof in consents. auto mode: confirmed (with a ticket) or, when full, waitlisted (waiting list open) or 409 events.capacity_full; manual mode: pending. One live registration per user (409 events.already_registered). Outside the registration window: 409 events.registration_closed. Idempotency-Key is required: a retry with the same key and body replays the first answer."
+      description: "Verified students only (403 students.verification_required). The answers are validated against the current form version (form_version_id of an older version: 409 events.form_version_stale; field errors: 422 at body.answers.<key>). Every consent field answered true needs its consent text proof in consents. auto mode: confirmed (with a ticket) or, when full, waitlisted (waiting list open: 201 with status waitlisted and waitlist_position, also when the last seat went while the form was open) or 409 events.capacity_full (no seat left and no waiting list: nothing was registered); manual mode: pending. One live registration per user (409 events.already_registered). Outside the registration window: 409 events.registration_closed. Idempotency-Key is required: a retry with the same key and body replays the first answer."
       operationId: createRegistration
       parameters:
         - description: Event ID
@@ -32440,6 +32519,7 @@ paths:
       x-koro-surface: public
   /api/v1/imported-events/{imported_event_id}:
     get:
+      description: An event that is over is still answered, with ended true, until its retention deletes it (7 days after its end by default); then, and for a hidden, rejected or promoted event, 404.
       operationId: getImportedEvent
       parameters:
         - in: path
@@ -35140,7 +35220,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/notifications:
     get:
-      description: Newest first. Texts are fixed per notification kind and carry no personal data; data holds opaque IDs only.
+      description: Newest first. Texts are fixed per notification kind and carry no personal data; data holds opaque IDs only. source_org names the organization a notification comes from (name, page, logo as they are now).
       operationId: listMyNotifications
       parameters:
         - description: Page size

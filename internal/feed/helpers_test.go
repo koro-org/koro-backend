@@ -292,6 +292,9 @@ type fakeClubs struct {
 	sensitive map[uuid.UUID]bool
 	unis      map[uuid.UUID]directory.University
 	links     map[uuid.UUID]directory.SocialLinks // the clubs directory knows (BE-180)
+	clubUnis  map[uuid.UUID]directory.University  // ClubUniversities (BE-242)
+	uniReads  int                                 // ClubUniversities calls
+	failUnis  error
 }
 
 func (f *fakeClubs) GetClub(_ context.Context, id uuid.UUID) (directory.Club, error) {
@@ -330,6 +333,23 @@ func (f *fakeClubs) SensitiveOrgIDs(_ context.Context, ids []uuid.UUID) (map[uui
 	for _, id := range ids {
 		if f.sensitive[id] {
 			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+// ClubUniversities: the clubs of clubUnis.
+func (f *fakeClubs) ClubUniversities(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]directory.University, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uniReads++
+	if f.failUnis != nil {
+		return nil, f.failUnis
+	}
+	out := map[uuid.UUID]directory.University{}
+	for _, id := range ids {
+		if u, ok := f.clubUnis[id]; ok {
+			out[id] = u
 		}
 	}
 	return out, nil

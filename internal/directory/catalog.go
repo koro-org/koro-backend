@@ -65,6 +65,38 @@ func (s *service) UniversityNames(ctx context.Context, ids []uuid.UUID) (map[uui
 	return out, nil
 }
 
+// ClubUniversities implements Catalog.
+func (s *service) ClubUniversities(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]University, error) {
+	out := map[uuid.UUID]University{}
+	if len(orgIDs) == 0 {
+		return out, nil
+	}
+	clubs, err := s.d.Store.GetClubs(ctx, orgIDs)
+	if err != nil || len(clubs) == 0 {
+		return out, err
+	}
+	var ids []uuid.UUID
+	for _, c := range clubs {
+		if !slices.Contains(ids, c.UniversityID) {
+			ids = append(ids, c.UniversityID)
+		}
+	}
+	unis, err := s.d.Store.GetUniversities(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uuid.UUID]University, len(unis))
+	for _, u := range unis {
+		byID[u.ID] = u
+	}
+	for _, c := range clubs {
+		if u, ok := byID[c.UniversityID]; ok {
+			out[c.OrgID] = u
+		}
+	}
+	return out, nil
+}
+
 // UniversityByEmailDomain implements Catalog: ownership, the domain or a
 // dot-suffix of it, any kind. The domain is a machine identifier: it is
 // lower-cased without Turkish rules (05 §9.5).

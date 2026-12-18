@@ -26,6 +26,9 @@ func (logoFiles) Attach(context.Context, authz.Actor, uuid.UUID, files.Owner) er
 func (logoFiles) PresignGet(_ context.Context, id uuid.UUID, _ time.Duration) (files.Download, error) {
 	return files.Download{URL: "https://s3.test/signed/" + id.String()}, nil
 }
+func (logoFiles) PresignGetMany(context.Context, []uuid.UUID, time.Duration) (map[uuid.UUID]files.Download, error) {
+	return nil, nil
+}
 func (logoFiles) PublicURL(_ context.Context, id uuid.UUID) (string, error) {
 	return "https://media.test/org_logo/" + id.String() + ".png", nil
 }

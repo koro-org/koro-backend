@@ -481,16 +481,59 @@ func (s *service) Attach(ctx context.Context, a authz.Actor, fileID uuid.UUID, o
 
 // PresignGet implements Files.
 func (s *service) PresignGet(ctx context.Context, fileID uuid.UUID, ttl time.Duration) (Download, error) {
-	if ttl == 0 {
-		ttl = storage.MaxGetTTL
-	}
-	if ttl < 0 || ttl > storage.MaxGetTTL {
-		return Download{}, fmt.Errorf("files: %w: %s", storage.ErrInvalidTTL, ttl)
+	ttl, err := getTTL(ttl)
+	if err != nil {
+		return Download{}, err
 	}
 	f, err := s.d.Store.Get(ctx, fileID)
 	if err != nil {
 		return Download{}, err
 	}
+	return s.presignGet(ctx, f, ttl)
+}
+
+// PresignGetMany implements Files.
+func (s *service) PresignGetMany(ctx context.Context, ids []uuid.UUID, ttl time.Duration) (map[uuid.UUID]Download, error) {
+	ttl, err := getTTL(ttl)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]Download, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.d.Store.GetMany(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range rows {
+		if s.servable(f) != nil {
+			continue
+		}
+		dl, err := s.presignGet(ctx, f, ttl)
+		if err != nil {
+			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "file download url not signed",
+				slog.String("file_id", f.ID.String()), slog.String("err", err.Error()))
+			continue
+		}
+		out[f.ID] = dl
+	}
+	return out, nil
+}
+
+// getTTL is the lifetime of a download URL (0 → the longest).
+func getTTL(ttl time.Duration) (time.Duration, error) {
+	if ttl == 0 {
+		return storage.MaxGetTTL, nil
+	}
+	if ttl < 0 || ttl > storage.MaxGetTTL {
+		return 0, fmt.Errorf("files: %w: %s", storage.ErrInvalidTTL, ttl)
+	}
+	return ttl, nil
+}
+
+// presignGet signs a download of f under the rule of PresignGet.
+func (s *service) presignGet(ctx context.Context, f File, ttl time.Duration) (Download, error) {
 	if err := s.servable(f); err != nil {
 		return Download{}, err
 	}

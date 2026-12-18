@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
@@ -64,12 +65,15 @@ type ConversationView struct {
 	// the student has not revoked, an active verification: the name
 	// getCompanyStudentProfile shows).
 	StudentName *students.GrantedName
-	Subject     *string // the request's subject; nil once the request's retention deleted it
-	Muted       bool
-	Unread      int
-	LastRead    *uuid.UUID
-	Last        *Message
-	CanSend     bool
+	// ContactSharedAt is the student's view only (BE-242): since when the
+	// company sees the student's e-mail; nil when it does not.
+	ContactSharedAt *time.Time
+	Subject         *string // the request's subject; nil once the request's retention deleted it
+	Muted           bool
+	Unread          int
+	LastRead        *uuid.UUID
+	Last            *Message
+	CanSend         bool
 }
 
 // ConversationPage is a page of a conversation list.
@@ -233,6 +237,12 @@ func (s *service) conversationViews(ctx context.Context, p Party, rows []Convers
 	if err != nil {
 		return nil, err
 	}
+	var shared map[uuid.UUID]time.Time
+	if p.Side == SideStudent && len(rows) > 0 { // the student's path: every row is the caller's own
+		if shared, err = s.d.Contacts.ContactSharedSince(ctx, rows[0].Conversation.StudentUserID, ids); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]ConversationView, len(rows))
 	for i, r := range rows {
 		c := r.Conversation
@@ -241,6 +251,9 @@ func (s *service) conversationViews(ctx context.Context, p Party, rows []Convers
 		company, found := companies[c.OrgID]
 		if p.Side == SideStudent {
 			v.Company = company
+			if at, ok := shared[c.OrgID]; ok {
+				v.ContactSharedAt = &at
+			}
 		} else if n, ok := names[c.StudentUserID]; ok {
 			v.StudentName = &n
 		}

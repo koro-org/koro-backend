@@ -41,7 +41,7 @@ func Register(api huma.API, svc Service) {
 		OperationID: "listMyNotifications", Method: http.MethodGet, Path: "/me/notifications", Tags: tags,
 		Summary: "List my in-app notifications",
 		Description: "Newest first. Texts are fixed per notification kind and carry no personal data; data holds " +
-			"opaque IDs only.",
+			"opaque IDs only. source_org names the organization a notification comes from (name, page, logo as they are now).",
 	}, op.Meta{Action: string(authz.NotifyInAppListOwn), Surface: op.SurfaceSelf}), h.listMine)
 
 	huma.Register(api, op.Koro(huma.Operation{
@@ -186,7 +186,7 @@ func (h handler) listMine(ctx context.Context, in *listMineInput) (*listMineOutp
 	}
 	out := &listMineOutput{Body: NotificationList{Items: make([]NotificationDTO, len(p.Items)), NextCursor: cursorOf(fp, p.Next)}}
 	for i, n := range p.Items {
-		out.Body.Items[i] = toNotificationDTO(n)
+		out.Body.Items[i] = toNotificationDTO(n, p.Orgs)
 	}
 	return out, nil
 }

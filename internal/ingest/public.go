@@ -57,6 +57,8 @@ type EventView struct {
 	EvidenceGaps []string
 	// ImageURL is the copied poster's public media URL ("" none yet).
 	ImageURL string
+	// Ended: the event is over (ImportedEvent.Ended; BE-242).
+	Ended bool
 }
 
 // EventPage is a page of imported events.
@@ -169,9 +171,10 @@ func (s *service) views(ctx context.Context, rows []ImportedEvent, admin bool) (
 	if err != nil {
 		return nil, err
 	}
+	now := s.now()
 	out := make([]EventView, len(rows))
 	for i, r := range rows {
-		out[i] = EventView{Event: r, SourceHost: hostOf(r.SourceURL)}
+		out[i] = EventView{Event: r, SourceHost: hostOf(r.SourceURL), Ended: r.Ended(now)}
 		if admin {
 			out[i].ImageURL = s.adminImage(ctx, r)
 		} else {
@@ -213,8 +216,12 @@ func hostOf(raw string) string {
 	return u.Hostname()
 }
 
-// publicEvent reads an event the public surface shows (imported, not
-// ended); anything else is 404.
+// publicEvent reads an event the public surface shows: imported and within
+// its retention. An event that is over stays readable ("Sona erdi",
+// EventView.Ended; BE-242) until expires_at, when ingest.purge_expired
+// deletes it: a row the job has not reached yet is already 404, so the read
+// never lengthens the retention. Anything else is 404 (hidden, rejected,
+// promoted, waiting for review).
 func (s *service) publicEvent(ctx context.Context, id uuid.UUID) (ImportedEvent, error) {
 	e, err := s.d.Store.GetEvent(ctx, id)
 	switch {
@@ -223,7 +230,7 @@ func (s *service) publicEvent(ctx context.Context, id uuid.UUID) (ImportedEvent,
 	case err != nil:
 		return ImportedEvent{}, err
 	}
-	if e.Status != StatusImported || !e.End().After(s.now()) {
+	if e.Status != StatusImported || !e.ExpiresAt.After(s.now()) {
 		return ImportedEvent{}, ErrNotFound
 	}
 	return e, nil

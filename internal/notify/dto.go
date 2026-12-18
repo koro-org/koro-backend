@@ -1,14 +1,22 @@
 package notify
 
-import "time"
+import (
+	"time"
+	"uuid"
+)
 
 // Response DTOs of the notify operations (04 §2.19). Input DTOs are copied
 // field by field into the service types (05 §14.4: no mass assignment).
 
-// SourceOrgDTO names the org an in-app notification comes from. Only the ID:
-// the org's display name belongs to orgs (L5, above notify).
+// SourceOrgDTO names the org an in-app notification comes from. The ID is
+// notify's; the rest belongs to orgs (L5, above notify: Deps.SourceOrgs) and
+// is read with the list, so it is the org's name and logo of today.
 type SourceOrgDTO struct {
-	OrgID string `json:"org_id" format:"uuid"`
+	OrgID   string `json:"org_id" format:"uuid"`
+	Kind    string `json:"kind,omitempty" enum:"platform,university,club,company,ngo" doc:"Absent, like the fields below, when the org is gone or could not be read (BE-242)"`
+	Name    string `json:"name,omitempty"`
+	Slug    string `json:"slug,omitempty"`
+	LogoURL string `json:"logo_url,omitempty" doc:"Short-lived download URL of the logo (at most 5 minutes); absent when the org has no logo or the scan has not cleared it. Do not cache past its expiry; refetch the list."`
 }
 
 // NotificationDTO is one in-app notification.
@@ -30,14 +38,15 @@ type NotificationList struct {
 	NextCursor string            `json:"next_cursor,omitempty"`
 }
 
-func toNotificationDTO(n InAppNotification) NotificationDTO {
+func toNotificationDTO(n InAppNotification, orgs map[uuid.UUID]SourceOrg) NotificationDTO {
 	d := NotificationDTO{NotificationID: n.ID.String(), Kind: n.Kind, Title: n.Title, Body: n.Body, LinkPath: linkPathText(n.LinkPath),
 		Data: n.Data, CreatedAt: n.CreatedAt.UTC(), ReadAt: timeOrNil(n.ReadAt)}
 	if len(d.Data) == 0 {
 		d.Data = nil
 	}
 	if n.SourceOrgID != nil {
-		d.SourceOrg = &SourceOrgDTO{OrgID: n.SourceOrgID.String()}
+		o := orgs[*n.SourceOrgID]
+		d.SourceOrg = &SourceOrgDTO{OrgID: n.SourceOrgID.String(), Kind: o.Kind, Name: o.Name, Slug: o.Slug, LogoURL: o.LogoURL}
 	}
 	return d
 }

@@ -2,6 +2,7 @@ package messaging
 
 import (
 	"context"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
@@ -67,6 +68,10 @@ type ContactSharing interface {
 	// sync-write: students.ContactSharing.ShareContactWithCompany
 	ShareContactWithCompany(ctx context.Context, a authz.Actor, companyOrgID uuid.UUID, proof students.ConsentProof,
 		channel consent.Channel, requestID uuid.UUID) error
+	// ContactSharedSince returns since when each company among
+	// companyOrgIDs sees studentID's e-mail; the others are absent (the
+	// student's own conversations, BE-242).
+	ContactSharedSince(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) (map[uuid.UUID]time.Time, error)
 }
 
 // Discoverable is students' level 2 contract (L7; 01 §4.9): whether a

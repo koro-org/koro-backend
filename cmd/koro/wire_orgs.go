@@ -10,6 +10,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/identity"
+	"koro/internal/notify"
 	"koro/internal/orgs"
 	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
@@ -56,7 +57,8 @@ import (
 // Provided, all set in build: svc (orgs.OrgDirectory / orgs.OrgAdmin for
 // directory and later layers), hooks.memberships (Actor memberships,
 // 03 §2.1), c.entitlements.orgKind (06 H-40: admin grants go to companies
-// only) and the orgs KVKK provider.
+// only), c.notify.sourceOrgs (the source orgs of the in-app notifications,
+// BE-242) and the orgs KVKK provider.
 type orgsWiring struct {
 	store   orgs.Store
 	tx      db.TxManager
@@ -183,6 +185,17 @@ func (w *orgsWiring) build(c *container) error {
 	svc := mod.Service
 	c.hooks.memberships = func(ctx context.Context, userID uuid.UUID) ([]authz.Membership, error) {
 		return svc.MembershipsOf(ctx, userID)
+	}
+	c.notify.sourceOrgs = func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]notify.SourceOrg, error) {
+		cards, err := svc.OrgCards(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[uuid.UUID]notify.SourceOrg, len(cards))
+		for id, o := range cards {
+			out[id] = notify.SourceOrg{Kind: string(o.Kind), Name: o.Name, Slug: o.Slug, LogoURL: o.LogoURL}
+		}
+		return out, nil
 	}
 	c.entitlements.orgKind = func(ctx context.Context, orgID uuid.UUID) (string, bool, error) {
 		o, err := svc.Get(ctx, orgID)

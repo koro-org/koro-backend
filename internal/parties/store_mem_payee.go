@@ -142,6 +142,19 @@ func (s *MemStore) PayeeOrgs(_ context.Context, legalPartyID uuid.UUID) ([]uuid.
 	return out, nil
 }
 
+// PayeeSides implements Store.
+func (s *MemStore) PayeeSides(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]PayeeSides, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[uuid.UUID]PayeeSides, len(ids))
+	for _, id := range ids {
+		if p, ok := s.payees[id]; ok {
+			out[id] = PayeeSides{OrgID: p.OrgID, LegalOrgID: s.parties[p.LegalPartyID].OrgID}
+		}
+	}
+	return out, nil
+}
+
 // ListPayees implements Store.
 func (s *MemStore) ListPayees(_ context.Context, f PayeeFilter, after *uuid.UUID, limit int) ([]Payee, error) {
 	s.mu.Lock()

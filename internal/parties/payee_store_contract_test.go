@@ -209,6 +209,23 @@ func payeeStoreContract(t *testing.T, newStore func(t *testing.T) (parties.Store
 		if got, err := s.PayeeOrgs(ctx, party.ID); err != nil || !slices.Equal(got, both) {
 			t.Fatalf("PayeeOrgs = %v, %v; want %v", got, err, both)
 		}
+		// BE-258: both sides of the payees of a list, whatever their status; an
+		// unknown payee is left out.
+		uni, vkn3 := w.org(t), vknE
+		party3, err := s.InsertParty(ctx, parties.LegalParty{ID: uuid.NewV7(), Kind: parties.KindPayee, LegalType: parties.LegalUniversity,
+			Title: "Örnek Üniversitesi", OrgID: &uni, TaxNo: &vkn3, VATStatus: parties.VATUnknown, Status: parties.StatusPendingVerification})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newPayee(t, s, w, org, party3.ID, parties.PayeeActive, false)
+		sides, err := s.PayeeSides(ctx, []uuid.UUID{c.ID, d.ID, uuid.NewV7()})
+		if err != nil || len(sides) != 2 || sides[c.ID].OrgID != other || sides[c.ID].LegalOrgID != nil ||
+			sides[d.ID].OrgID != org || sides[d.ID].LegalOrgID == nil || *sides[d.ID].LegalOrgID != uni {
+			t.Fatalf("PayeeSides = %+v, %v", sides, err)
+		}
+		if sides, err := s.PayeeSides(ctx, nil); err != nil || len(sides) != 0 {
+			t.Fatalf("PayeeSides of no payee = %v, %v", sides, err)
+		}
 		closed := a
 		closed.Status = parties.PayeeClosed
 		if _, err := s.UpdatePayee(ctx, closed); err != nil {

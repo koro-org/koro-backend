@@ -86,6 +86,19 @@ func (p payees) StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.
 	return p.s.payeeOrgs(ctx, payeeID)
 }
 
+// StakeholdersOf implements Payees.
+func (p payees) StakeholdersOf(ctx context.Context, payeeIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	sides, err := p.s.d.Store.PayeeSides(ctx, payeeIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID][]uuid.UUID, len(sides))
+	for id, sd := range sides {
+		out[id] = StakeholderOrgs(Payee{OrgID: sd.OrgID}, LegalParty{OrgID: sd.LegalOrgID})
+	}
+	return out, nil
+}
+
 // SellerStakeholders implements Payees.
 func (p payees) SellerStakeholders(ctx context.Context, sellerOrgID uuid.UUID) ([]uuid.UUID, error) {
 	ps, err := p.s.d.Store.OrgPayees(ctx, sellerOrgID)

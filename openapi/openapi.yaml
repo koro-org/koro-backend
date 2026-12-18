@@ -2635,6 +2635,9 @@ components:
           type: string
         bank_name:
           type: string
+        evidence_downloadable:
+          description: "Whether adminDownloadBankAccountEvidence gives you the evidence now (BE-258). false with evidence_file_state clean: you are refused as a party of the payee (403); with another state the file itself cannot be downloaded (409). For display only: the download asks again"
+          type: boolean
         evidence_file_id:
           description: adminDownloadBankAccountEvidence
           format: uuid
@@ -2720,6 +2723,7 @@ components:
         - submitted_by_admin
         - party_title
         - holder_matches_title
+        - evidence_downloadable
         - bank_account_id
         - payee_id
         - iban_masked
@@ -13031,6 +13035,9 @@ components:
         payout_id:
           format: uuid
           type: string
+        receipt_downloadable:
+          description: "Paid payouts: whether downloadOrgPayoutReceipt (with org_id) gives you the bank receipt now (BE-258); absent while the payout has no receipt. false with receipt_file_state clean: you are refused as a party of the payout (403); with another state the file itself cannot be downloaded (409). For display only: the download asks again"
+          type: boolean
         receipt_file_id:
           format: uuid
           type: string
@@ -13131,6 +13138,9 @@ components:
         payout_id:
           format: uuid
           type: string
+        receipt_downloadable:
+          description: "Paid payouts: whether downloadOrgPayoutReceipt (with org_id) gives you the bank receipt now (BE-258); absent while the payout has no receipt. false with receipt_file_state clean: you are refused as a party of the payout (403); with another state the file itself cannot be downloaded (409). For display only: the download asks again"
+          type: boolean
         receipt_file_state:
           description: "Paid payouts: the state of the bank receipt file. rejected: it was found infected or could not be processed after its upload and cannot be downloaded (409); finance uploads it again (adminReplacePayoutReceipt). pending: not scanned yet"
           enum:
@@ -26408,7 +26418,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/payouts/{payout_id}:
     get:
-      description: "The payout with its eyes, its items and, once paid, the receipt URL. The IBAN snapshot is masked (BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban. Platform staff who belong to the payee's organization, or to the organization the money is paid to (the platform organization aside), read the payout without receipt_url and receipt_url_expires_at: the receipt may show the IBAN (BE-248)."
+      description: "The payout with its eyes, its items and, once paid, the receipt URL. The IBAN snapshot is masked (BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban. Platform staff who belong to the payee's organization, or to the organization the money is paid to (the platform organization aside), read the payout without receipt_url and receipt_url_expires_at: the receipt may show the IBAN (BE-248). receipt_downloadable tells each reader whether downloadOrgPayoutReceipt serves them the receipt (BE-258)."
       operationId: adminGetPayout
       parameters:
         - in: path
@@ -41808,7 +41818,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/payouts/{payout_id}:
     get:
-      description: The payout with the order lines it pays and, once paid, a download URL of the bank receipt valid for 5 minutes. The IBAN is masked. A payout of another organization is 404. Finance and platform admins who belong to the organization the money is paid to (the platform organization aside) read it without receipt_url and receipt_url_expires_at, as with adminGetPayout (BE-254); a member of this organization reads it with that membership only.
+      description: The payout with the order lines it pays and, once paid, a download URL of the bank receipt valid for 5 minutes. The IBAN is masked. A payout of another organization is 404. Finance and platform admins who belong to the organization the money is paid to (the platform organization aside) read it without receipt_url and receipt_url_expires_at, as with adminGetPayout (BE-254); a member of this organization reads it with that membership only. receipt_downloadable tells each reader whether downloadOrgPayoutReceipt serves them the receipt (BE-258).
       operationId: getOrgPayout
       parameters:
         - in: path

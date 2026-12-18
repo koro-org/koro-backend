@@ -88,10 +88,18 @@ func accountDenied(act authz.Action, accountID *uuid.UUID, payeeID, orgID uuid.U
 		Metadata: map[string]any{"payee_id": payeeID.String()}}
 }
 
-// accountViews builds the views of bs: the party title for the first
-// eye's check and the states and the uploaders of the evidence files (one
-// files read; BE-154b, BE-159).
-func (s *service) accountViews(ctx context.Context, bs []BankAccount) ([]BankAccountView, error) {
+// opensEvidence asks, without a record, what decidesAccount asks of the
+// evidence download: may a open the evidence of account id, whose payee the
+// orgs have a stake in (BE-258).
+func opensEvidence(ctx context.Context, a authz.Actor, id uuid.UUID, orgs []uuid.UUID) bool {
+	return authz.Can(ctx, a, authz.PartiesBankAccountList, authz.DecisionResource(id, orgs...)) == nil
+}
+
+// accountViews builds the views of bs for a: the party title for the first
+// eye's check, the states and the uploaders of the evidence files (one
+// files read; BE-154b, BE-159) and whether a may download them (BE-258: of
+// the rows the title needs anyway).
+func (s *service) accountViews(ctx context.Context, a authz.Actor, bs []BankAccount) ([]BankAccountView, error) {
 	out := make([]BankAccountView, len(bs))
 	fids := make([]*uuid.UUID, len(bs))
 	for i := range bs {
@@ -104,9 +112,13 @@ func (s *service) accountViews(ctx context.Context, bs []BankAccount) ([]BankAcc
 			return nil, err
 		}
 	}
-	titles := map[uuid.UUID]string{} // payee → party title
+	type side struct {
+		title string
+		orgs  []uuid.UUID
+	}
+	sides := map[uuid.UUID]side{} // by payee
 	for i, b := range bs {
-		title, ok := titles[b.PayeeID]
+		sd, ok := sides[b.PayeeID]
 		if !ok {
 			p, err := s.d.Store.GetPayee(ctx, b.PayeeID, false)
 			if err != nil {
@@ -116,18 +128,19 @@ func (s *service) accountViews(ctx context.Context, bs []BankAccount) ([]BankAcc
 			if err != nil {
 				return nil, err
 			}
-			title = lp.Title
-			titles[b.PayeeID] = title
+			sd = side{title: lp.Title, orgs: StakeholderOrgs(p, lp)}
+			sides[b.PayeeID] = sd
 		}
 		ev := evidence[b.EvidenceFileID]
-		out[i] = BankAccountView{Account: b, PartyTitle: title, HolderMatchesTitle: holderMatchesTitle(b.HolderName, title),
-			EvidenceState: ev.State, EvidenceUploadedBy: ev.UploadedBy}
+		out[i] = BankAccountView{Account: b, PartyTitle: sd.title, HolderMatchesTitle: holderMatchesTitle(b.HolderName, sd.title),
+			EvidenceState: ev.State, EvidenceUploadedBy: ev.UploadedBy,
+			EvidenceDownloadable: ev.State == files.StateClean && opensEvidence(ctx, a, b.ID, sd.orgs)}
 	}
 	return out, nil
 }
 
-func (s *service) accountView(ctx context.Context, b BankAccount) (BankAccountView, error) {
-	vs, err := s.accountViews(ctx, []BankAccount{b})
+func (s *service) accountView(ctx context.Context, a authz.Actor, b BankAccount) (BankAccountView, error) {
+	vs, err := s.accountViews(ctx, a, []BankAccount{b})
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -148,7 +161,7 @@ func (s *service) ListPayeeBankAccounts(ctx context.Context, a authz.Actor, orgI
 	if err != nil {
 		return nil, err
 	}
-	return s.accountViews(ctx, bs)
+	return s.accountViews(ctx, a, bs)
 }
 
 // SubmitPayeeBankAccount implements Service (R). Order: the org (404) →
@@ -275,7 +288,7 @@ func (s *service) submit(ctx context.Context, a authz.Actor, p Payee, in BankAcc
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.accountView(ctx, stored)
+	return s.accountView(ctx, a, stored)
 }
 
 // emit writes an outbox event of the bank account flow (O) in the
@@ -328,7 +341,7 @@ func (s *service) AdminListBankAccounts(ctx context.Context, a authz.Actor, q Ba
 		return BankAccountPage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
-	views, err := s.accountViews(ctx, rows)
+	views, err := s.accountViews(ctx, a, rows)
 	if err != nil {
 		return BankAccountPage{}, err
 	}
@@ -430,7 +443,7 @@ func (s *service) AdminVerifyBankAccount(ctx context.Context, a authz.Actor, id 
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		v, err := s.accountView(ctx, cur)
+		v, err := s.accountView(ctx, a, cur)
 		if err != nil {
 			return uuid.Nil(), err
 		}
@@ -464,7 +477,7 @@ func (s *service) AdminVerifyBankAccount(ctx context.Context, a authz.Actor, id 
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.reloadAccount(ctx, id)
+	return s.reloadAccount(ctx, a, id)
 }
 
 // AdminApproveBankAccount implements Service, the second eye (03 §6.1, R):
@@ -543,7 +556,7 @@ func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.reloadAccount(ctx, id)
+	return s.reloadAccount(ctx, a, id)
 }
 
 // AdminRejectBankAccount implements Service: authz (403) → the reason
@@ -603,7 +616,7 @@ func (s *service) AdminRejectBankAccount(ctx context.Context, a authz.Actor, id 
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.reloadAccount(ctx, id)
+	return s.reloadAccount(ctx, a, id)
 }
 
 // AdminRevokeBankAccount implements Service (R): authz (403) → the reason
@@ -666,7 +679,7 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.reloadAccount(ctx, id)
+	return s.reloadAccount(ctx, a, id)
 }
 
 // AdminDownloadBankAccountEvidence implements Service: authz (403) → the
@@ -718,10 +731,10 @@ func (s *service) AdminRevealBankAccountIBAN(ctx context.Context, a authz.Actor,
 		ResourceID: b.ID, OrgID: &org, Field: "iban", IBAN: b.IBAN}, reason)
 }
 
-func (s *service) reloadAccount(ctx context.Context, id uuid.UUID) (BankAccountView, error) {
+func (s *service) reloadAccount(ctx context.Context, a authz.Actor, id uuid.UUID) (BankAccountView, error) {
 	b, err := s.d.Store.GetBankAccount(ctx, id, false)
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.accountView(ctx, b)
+	return s.accountView(ctx, a, b)
 }

@@ -107,6 +107,9 @@ type PayeeStore interface {
 	// its payees that are not closed, the relation of OrgParties), by ID: who
 	// has a stake in it beside its own org (the party rule, BE-229).
 	PayeeOrgs(ctx context.Context, legalPartyID uuid.UUID) ([]uuid.UUID, error)
+	// PayeeSides returns the seller org and the legal side's org of the
+	// payees of ids that exist, by payee ID (one read for a page of them).
+	PayeeSides(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]PayeeSides, error)
 	// ListPayees returns up to limit payees of every org matching f, newest
 	// first, after the position after (nil: the first page; BE-129).
 	ListPayees(ctx context.Context, f PayeeFilter, after *uuid.UUID, limit int) ([]Payee, error)
@@ -125,6 +128,13 @@ type PayeeStore interface {
 	// PayeesCreatedBy returns the payees a user created, oldest first
 	// (KVKK export).
 	PayeesCreatedBy(ctx context.Context, userID uuid.UUID) ([]Payee, error)
+}
+
+// PayeeSides are the orgs on both sides of a payee: what StakeholderOrgs
+// reads of it.
+type PayeeSides struct {
+	OrgID      uuid.UUID  // the seller org
+	LegalOrgID *uuid.UUID // the org that is its legal party; nil: none is (a foundation)
 }
 
 // BankAccountStore is the payee_bank_accounts part of Store (02 §17.4).

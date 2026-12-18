@@ -86,6 +86,30 @@ func (s gormStore) PayeeOrgs(ctx context.Context, legalPartyID uuid.UUID) ([]uui
 	return out, nil
 }
 
+// PayeeSides implements Store.
+//
+// cross-org: the payees of a page of payouts (the party rule of the staff
+// who read it, BE-258).
+func (s gormStore) PayeeSides(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]PayeeSides, error) {
+	out := make(map[uuid.UUID]PayeeSides, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID         uuid.UUID
+		OrgID      uuid.UUID
+		LegalOrgID *uuid.UUID
+	}
+	if err := db.Conn(ctx, s.orm).Raw(`SELECT p.id, p.org_id, lp.org_id AS legal_org_id
+		FROM payees p JOIN legal_parties lp ON lp.id = p.legal_party_id WHERE p.id IN ?`, ids).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("parties: payee sides: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ID] = PayeeSides{OrgID: r.OrgID, LegalOrgID: r.LegalOrgID}
+	}
+	return out, nil
+}
+
 // ListPayees implements Store.
 //
 // cross-org: the staff search of every org's payees (finance and platform

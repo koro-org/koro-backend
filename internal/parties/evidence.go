@@ -308,7 +308,7 @@ func (s *service) ReplaceBankAccountEvidence(ctx context.Context, a authz.Actor,
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	return s.reloadAccount(ctx, accountID)
+	return s.reloadAccount(ctx, a, accountID)
 }
 
 // evidenceReplaceable checks that a's replacement of b's evidence keeps the

@@ -11,7 +11,6 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
-	"koro/internal/files"
 	"koro/internal/identity"
 	"koro/internal/parties"
 	"koro/internal/platform/db"
@@ -47,7 +46,8 @@ func registerPayouts(api huma.API, h handler) {
 			"for 5 minutes. The IBAN is masked. A payout of another organization is 404. Finance and platform admins who " +
 			"belong to the organization the money is paid to (the platform organization aside) read it without " +
 			"receipt_url and receipt_url_expires_at, as with adminGetPayout (BE-254); a member of this organization " +
-			"reads it with that membership only.",
+			"reads it with that membership only. receipt_downloadable tells each reader whether downloadOrgPayoutReceipt " +
+			"serves them the receipt (BE-258).",
 	}, op.Meta{Action: string(authz.LedgerPayoutRead), Surface: op.SurfaceOrg}, h.getOrg)
 
 	op.Register(api, "ledger", huma.Operation{
@@ -80,7 +80,8 @@ func registerPayouts(api huma.API, h handler) {
 		Description: "The payout with its eyes, its items and, once paid, the receipt URL. The IBAN snapshot is masked " +
 			"(BE-129): the finance admin who types the EFT reveals it with adminRevealPayoutIban. Platform staff who belong " +
 			"to the payee's organization, or to the organization the money is paid to (the platform organization aside), read " +
-			"the payout without receipt_url and receipt_url_expires_at: the receipt may show the IBAN (BE-248).",
+			"the payout without receipt_url and receipt_url_expires_at: the receipt may show the IBAN (BE-248). " +
+			"receipt_downloadable tells each reader whether downloadOrgPayoutReceipt serves them the receipt (BE-258).",
 	}, op.Meta{Action: string(authz.LedgerPayoutRead), Surface: op.SurfaceAdmin}, h.adminGet)
 
 	op.Register(api, "ledger", huma.Operation{
@@ -198,6 +199,7 @@ type PayoutDTO struct {
 	ReceiptURL          string          `json:"receipt_url,omitempty" deprecated:"true" doc:"Paid payouts: a download URL of the bank receipt. Deprecated (BE-127): use downloadOrgPayoutReceipt, which audits each download; this field will be removed"`
 	ReceiptURLExpiresAt *time.Time      `json:"receipt_url_expires_at,omitempty" deprecated:"true"`
 	ReceiptFileState    string          `json:"receipt_file_state,omitempty" enum:"clean,pending,rejected" doc:"Paid payouts: the state of the bank receipt file. rejected: it was found infected or could not be processed after its upload and cannot be downloaded (409); finance uploads it again (adminReplacePayoutReceipt). pending: not scanned yet"`
+	ReceiptDownloadable *bool           `json:"receipt_downloadable,omitempty" doc:"Paid payouts: whether downloadOrgPayoutReceipt (with org_id) gives you the bank receipt now (BE-258); absent while the payout has no receipt. false with receipt_file_state clean: you are refused as a party of the payout (403); with another state the file itself cannot be downloaded (409). For display only: the download asks again"`
 }
 
 // PayoutAdminDTO is a payout as finance sees it (04 §C.5). The IBAN
@@ -219,7 +221,7 @@ func payoutDTO(v PayoutView) PayoutDTO {
 		CreatedAt: p.CreatedAt.UTC(), ApprovedAt: db.UTCPtr(p.ApprovedAt), PaidAt: db.UTCPtr(p.PaidAt),
 		BankReference: strVal(p.BankReference), FailureReason: strVal(p.FailureReason), CancelledAt: db.UTCPtr(p.CancelledAt),
 		CancelReason: strVal(p.CancelReason), ReceiptURL: v.ReceiptURL, ReceiptURLExpiresAt: db.UTCPtr(v.ReceiptExp),
-		ReceiptFileState: string(v.ReceiptState),
+		ReceiptFileState: string(v.ReceiptState), ReceiptDownloadable: v.ReceiptDownloadable,
 	}
 	if d.Currency == "" {
 		d.Currency = Currency
@@ -301,7 +303,7 @@ func (h handler) listOrg(ctx context.Context, in *listOrgPayoutsInput) (*payoutL
 	}
 	out := &payoutListOutput{Body: PayoutList{Items: make([]PayoutDTO, len(p.Items))}}
 	for i, po := range p.Items {
-		out.Body.Items[i] = payoutDTO(PayoutView{Payout: po, ReceiptState: files.StateOf(p.ReceiptStates, po.ReceiptFileID)})
+		out.Body.Items[i] = payoutDTO(p.view(po))
 	}
 	out.Body.NextCursor = payoutNext(p.Next, fp)
 	return out, nil
@@ -334,7 +336,7 @@ func (h handler) adminList(ctx context.Context, in *adminListPayoutsInput) (*pay
 	}
 	out := &payoutAdminListOutput{Body: PayoutAdminList{Items: make([]PayoutAdminDTO, len(p.Items))}}
 	for i, po := range p.Items {
-		out.Body.Items[i] = payoutAdminDTO(PayoutView{Payout: po, ReceiptState: files.StateOf(p.ReceiptStates, po.ReceiptFileID)})
+		out.Body.Items[i] = payoutAdminDTO(p.view(po))
 	}
 	out.Body.NextCursor = payoutNext(p.Next, fp)
 	return out, nil

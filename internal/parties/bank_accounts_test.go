@@ -750,7 +750,7 @@ func TestBankAccount_HTTPAdminQueue(t *testing.T) {
 	if len(items) != 1 || item["bank_account_id"] != a.Account.ID.String() || item["iban"] != nil ||
 		item["iban_masked"] != "TR33 **** **** **** **** 8413 26" ||
 		item["submitted_by"] != authztest.ID("club_admin").String() || item["party_title"] != "Örnek Eğitim Vakfı" ||
-		item["holder_matches_title"] != true || out["next_cursor"] == "" {
+		item["holder_matches_title"] != true || item["evidence_downloadable"] != true || out["next_cursor"] == "" {
 		t.Fatalf("queue page 1:\n%s", rec.Body.String())
 	}
 	rec, out = call(t, app, "finance_admin", http.MethodGet, "/api/v1/admin/bank-accounts?limit=1&cursor="+out["next_cursor"].(string), nil, nil)

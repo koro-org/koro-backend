@@ -308,6 +308,8 @@ type BankAccountAdminDTO struct {
 	EvidenceUploadedBy string `json:"evidence_uploaded_by,omitempty" format:"uuid" doc:"Who uploaded the evidence: the submitter, or whoever replaced a rejected one (replacePayeeBankAccountEvidence). That user is no eye of the account (verify/approve 403 authz.four_eyes_violation, BE-154b). Finance and platform admins only (BE-159)"`
 	PartyTitle         string `json:"party_title" doc:"The legal party's invoice title the holder is checked against"`
 	HolderMatchesTitle bool   `json:"holder_matches_title" doc:"Holder equals the title after Turkish-insensitive folding (advisory)"`
+
+	EvidenceDownloadable bool `json:"evidence_downloadable" doc:"Whether adminDownloadBankAccountEvidence gives you the evidence now (BE-258). false with evidence_file_state clean: you are refused as a party of the payee (403); with another state the file itself cannot be downloaded (409). For display only: the download asks again"`
 }
 
 func accountAdminDTO(v BankAccountView) BankAccountAdminDTO {
@@ -317,7 +319,7 @@ func accountAdminDTO(v BankAccountView) BankAccountAdminDTO {
 		SubmittedBy: b.SubmittedBy.String(), SubmittedByAdmin: b.SubmittedByAdmin, VerifiedBy: httpx.IDStr(b.VerifiedBy),
 		ApprovedBy: httpx.IDStr(b.ApprovedBy), RejectedBy: httpx.IDStr(b.RejectedBy), RevokedBy: httpx.IDStr(b.RevokedBy),
 		SupersededByID: httpx.IDStr(b.SupersededByID), EvidenceUploadedBy: httpx.IDStr(v.EvidenceUploadedBy),
-		PartyTitle: v.PartyTitle, HolderMatchesTitle: v.HolderMatchesTitle,
+		PartyTitle: v.PartyTitle, HolderMatchesTitle: v.HolderMatchesTitle, EvidenceDownloadable: v.EvidenceDownloadable,
 	}
 }
 

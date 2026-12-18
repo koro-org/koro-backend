@@ -221,6 +221,9 @@ type Payees interface {
 	// (StakeholderOrgs) for the party rule of the staff (BE-229, BE-254);
 	// ErrNotFound for an unknown payee. SaleOrgs asks it of what is sold.
 	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
+	// StakeholdersOf is StakeholderOrgs of every payee of a list, by payee
+	// ID, in one read (BE-258); an unknown payee is left out.
+	StakeholdersOf(ctx context.Context, payeeIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
 	// SellerStakeholders returns the orgs with a stake in all the money of a
 	// seller org: itself and the StakeholderOrgs of each payee it still has
 	// (the party rule of its commission, BE-256).

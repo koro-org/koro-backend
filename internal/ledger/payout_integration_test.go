@@ -86,6 +86,22 @@ func (p pgPayees) IsActive(ctx context.Context, id uuid.UUID) (bool, error) {
 	return py.Status == parties.PayeeActive, err
 }
 
+func (p pgPayees) StakeholdersOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	out := map[uuid.UUID][]uuid.UUID{}
+	for _, id := range ids {
+		py, err := p.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		lp, err := pgParties(p).Get(ctx, py.LegalPartyID)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = parties.StakeholderOrgs(py, lp)
+	}
+	return out, nil
+}
+
 // pgParties is the parties port over the legal_parties rows: the orgs with a
 // stake in a payee (the party rule, BE-229).
 type pgParties struct{ d *db.DB }

@@ -266,7 +266,7 @@ func (s *service) ListOrgPayouts(ctx context.Context, a authz.Actor, orgID uuid.
 		return PayoutPage{}, err
 	}
 	org := orgID
-	return s.listPayouts(ctx, PayoutFilter{OrgID: &org}, q)
+	return s.listPayouts(ctx, a, PayoutFilter{OrgID: &org}, q)
 }
 
 // GetOrgPayout implements PayoutService. Staff who belong to the org the
@@ -291,26 +291,62 @@ func (s *service) GetOrgPayout(ctx context.Context, a authz.Actor, orgID, payout
 	if err != nil {
 		return PayoutView{}, err
 	}
-	if opens := authz.Can(ctx, a, authz.LedgerPayoutRead, r) == nil; !opens {
+	opens := opensReceipt(ctx, a, r)
+	v.setDownloadable(opens)
+	if !opens {
 		return v, nil
 	}
 	return s.withReceipt(ctx, v)
 }
 
-// receiptResource is payout p as the org surface asks for its bank receipt
-// (BE-254): for staff, who do not belong to the org of the path (a member of
-// it acts as a member, BE-214), it names every org with a stake in p, so
-// that nobody opens the receipt of money landing in an org of their own by
-// way of the seller's surface. Anyone else was authorised by a membership.
+// receiptResource is payout p as its bank receipt is asked for (BE-254): for
+// staff, who do not belong to the seller org (a member of it acts as a
+// member, BE-214), it names every org with a stake in p, so that nobody
+// opens the receipt of money landing in an org of their own by way of the
+// seller's surface. Anyone else is authorised by a membership.
 func (s *service) receiptResource(ctx context.Context, a authz.Actor, p Payout) (authz.Resource, error) {
-	if !authz.ActsAsStaff(a, p.OrgID) {
-		return payoutResource(p), nil
-	}
-	orgs, err := s.payoutOrgs(ctx, p)
+	rs, err := s.receiptResources(ctx, a, p)
 	if err != nil {
 		return authz.Resource{}, err
 	}
-	return payoutResource(p, orgs...), nil
+	return rs[0], nil
+}
+
+// receiptResources is receiptResource of every payout of ps, in order; the
+// payees are read once for all of them.
+func (s *service) receiptResources(ctx context.Context, a authz.Actor, ps ...Payout) ([]authz.Resource, error) {
+	var payees []uuid.UUID
+	for _, p := range ps {
+		if authz.ActsAsStaff(a, p.OrgID) && !slices.Contains(payees, p.PayeeID) {
+			payees = append(payees, p.PayeeID)
+		}
+	}
+	var stakes map[uuid.UUID][]uuid.UUID
+	if len(payees) > 0 {
+		var err error
+		if stakes, err = s.d.Payees.StakeholdersOf(ctx, payees); err != nil {
+			return nil, fmt.Errorf("ledger: payees of payout receipts: %w", err)
+		}
+	}
+	out := make([]authz.Resource, len(ps))
+	for i, p := range ps {
+		if !authz.ActsAsStaff(a, p.OrgID) {
+			out[i] = payoutResource(p)
+			continue
+		}
+		orgs, ok := stakes[p.PayeeID]
+		if !ok {
+			return nil, fmt.Errorf("ledger: payee of payout %s: %w", p.ID, parties.ErrNotFound)
+		}
+		out[i] = payoutResource(p, orgs...)
+	}
+	return out, nil
+}
+
+// opensReceipt is the rule of the receipt download on r (receiptResource),
+// asked without a record: OrgPayoutReceipt asks the same with one.
+func opensReceipt(ctx context.Context, a authz.Actor, r authz.Resource) bool {
+	return authz.Can(ctx, a, authz.LedgerPayoutRead, r) == nil
 }
 
 // OrgPayoutReceipt implements PayoutService: the same people and the same
@@ -447,10 +483,12 @@ func (s *service) AdminListPayouts(ctx context.Context, a authz.Actor, q PayoutQ
 	if q.Status != "" && !q.Status.Valid() {
 		return PayoutPage{}, problem.Field("query.status", "is not a payout status")
 	}
-	return s.listPayouts(ctx, PayoutFilter{Status: q.Status}, q)
+	return s.listPayouts(ctx, a, PayoutFilter{Status: q.Status}, q)
 }
 
-func (s *service) listPayouts(ctx context.Context, f PayoutFilter, q PayoutQuery) (PayoutPage, error) {
+// listPayouts is a page of f with, per receipt, its file state and whether
+// a may open it (one read each for the page, BE-258).
+func (s *service) listPayouts(ctx context.Context, a authz.Actor, f PayoutFilter, q PayoutQuery) (PayoutPage, error) {
 	if q.invalid != nil {
 		return PayoutPage{}, q.invalid
 	}
@@ -472,6 +510,15 @@ func (s *service) listPayouts(ctx context.Context, f PayoutFilter, q PayoutQuery
 	if out.ReceiptStates, err = s.d.Files.States(ctx, files.IDs(ids...)); err != nil {
 		return PayoutPage{}, err
 	}
+	paid := slices.DeleteFunc(slices.Clone(rows), func(p Payout) bool { return !hasReceipt(p) })
+	rs, err := s.receiptResources(ctx, a, paid...)
+	if err != nil {
+		return PayoutPage{}, err
+	}
+	out.ReceiptOpens = make(map[uuid.UUID]bool, len(paid))
+	for i, p := range paid {
+		out.ReceiptOpens[p.ID] = opensReceipt(ctx, a, rs[i])
+	}
 	return out, nil
 }
 
@@ -492,11 +539,12 @@ func (s *service) AdminGetPayout(ctx context.Context, a authz.Actor, payoutID uu
 	if err != nil || !hasReceipt(p) {
 		return v, err
 	}
-	orgs, err := s.payoutOrgs(ctx, p)
+	r, err := s.receiptResource(ctx, a, p)
 	if err != nil {
 		return PayoutView{}, err
 	}
-	if _, party := authz.PartyOf(a, authz.DecisionResource(p.ID, orgs...)); party {
+	v.setDownloadable(opensReceipt(ctx, a, r))
+	if _, party := authz.PartyOf(a, r); party {
 		return v, nil
 	}
 	return s.withReceipt(ctx, v)
@@ -506,11 +554,16 @@ func (s *service) AdminGetPayout(ctx context.Context, a authz.Actor, payoutID uu
 func hasReceipt(p Payout) bool { return p.Status == StatusPaid && p.ReceiptFileID != nil }
 
 // view is detail and, for a paid payout, a short-lived URL of its receipt.
-func (s *service) view(ctx context.Context, p Payout) (PayoutView, error) {
+func (s *service) view(ctx context.Context, a authz.Actor, p Payout) (PayoutView, error) {
 	v, err := s.detail(ctx, p)
 	if err != nil || !hasReceipt(p) {
 		return v, err
 	}
+	r, err := s.receiptResource(ctx, a, p)
+	if err != nil {
+		return PayoutView{}, err
+	}
+	v.setDownloadable(opensReceipt(ctx, a, r))
 	return s.withReceipt(ctx, v)
 }
 
@@ -681,7 +734,7 @@ func (s *service) AdminCreatePayout(ctx context.Context, a authz.Actor, in Creat
 	if err != nil {
 		return PayoutView{}, translatePayout(err)
 	}
-	return s.reload(ctx, id)
+	return s.reload(ctx, a, id)
 }
 
 // payee reads the payee of a payout request (422 unknown).
@@ -856,7 +909,7 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 	if err != nil {
 		return PayoutView{}, translatePayout(err)
 	}
-	return s.reload(ctx, payoutID)
+	return s.reload(ctx, a, payoutID)
 }
 
 // AdminMarkPayoutPaid implements PayoutService (01 §6.3 "Payout ödendi"):
@@ -918,7 +971,7 @@ func (s *service) AdminMarkPayoutPaid(ctx context.Context, a authz.Actor, payout
 	if err != nil {
 		return PayoutView{}, translatePayout(err)
 	}
-	return s.reload(ctx, payoutID)
+	return s.reload(ctx, a, payoutID)
 }
 
 // checkReceipt checks the receipt of mark-paid and of its replacement
@@ -1048,7 +1101,7 @@ func (s *service) AdminReplacePayoutReceipt(ctx context.Context, a authz.Actor, 
 	if err != nil {
 		return PayoutView{}, translatePayout(err)
 	}
-	return s.reload(ctx, payoutID)
+	return s.reload(ctx, a, payoutID)
 }
 
 // AdminMarkPayoutFailed implements PayoutService: authz (403) → the reason
@@ -1127,14 +1180,14 @@ func (s *service) release(ctx context.Context, a authz.Actor, act authz.Action, 
 	if err != nil {
 		return PayoutView{}, translatePayout(err)
 	}
-	return s.reload(ctx, payoutID)
+	return s.reload(ctx, a, payoutID)
 }
 
 // reload reads a payout after a write for the response.
-func (s *service) reload(ctx context.Context, id uuid.UUID) (PayoutView, error) {
+func (s *service) reload(ctx context.Context, a authz.Actor, id uuid.UUID) (PayoutView, error) {
 	p, err := s.d.Payouts.GetPayout(ctx, id, false)
 	if err != nil {
 		return PayoutView{}, err
 	}
-	return s.view(ctx, p)
+	return s.view(ctx, a, p)
 }

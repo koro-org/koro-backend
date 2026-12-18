@@ -67,6 +67,11 @@ func TestBankAccount_PartyIsNoEye(t *testing.T) {
 	if _, err := e.payees().StakeholderOrgs(t.Context(), uuid.NewV7()); !errors.Is(err, parties.ErrNotFound) {
 		t.Fatalf("StakeholderOrgs of an unknown payee: %v", err)
 	}
+	// The same of a list, in one read (BE-258); an unknown payee is left out.
+	if m, err := e.payees().StakeholdersOf(t.Context(), []uuid.UUID{payee, uuid.NewV7()}); err != nil || len(m) != 1 ||
+		!slices.Equal(m[payee], []uuid.UUID{org("club_a"), org("uni_a")}) {
+		t.Fatalf("StakeholdersOf = %v, %v; want the club and the university", m, err)
+	}
 	// All the money of a seller org (BE-256); a closed payee takes none any more.
 	gone := parties.LegalParty{ID: uuid.NewV7(), Kind: parties.KindPayee, LegalType: parties.LegalUniversity, Title: "Eski Üniversite",
 		OrgID: ptr(org("uni_b")), VATStatus: parties.VATUnknown, Status: parties.StatusPendingVerification}
@@ -124,8 +129,13 @@ func TestBankAccount_PartyIsNoEye(t *testing.T) {
 				return err
 			}})
 		// The queue stays readable (BE-208): nothing in it is masked away.
-		if q, err := e.svc.AdminListBankAccounts(ctxOf(t, party), party, parties.BankAccountQuery{}); err != nil || len(q.Items) != 1 {
+		q, err := e.svc.AdminListBankAccounts(ctxOf(t, party), party, parties.BankAccountQuery{})
+		if err != nil || len(q.Items) != 1 {
 			t.Fatalf("the queue of a party = %d, %v", len(q.Items), err)
+		}
+		// It says that the evidence is not theirs (BE-258), as the download did.
+		if v := q.Items[0]; v.EvidenceDownloadable || v.EvidenceState != files.StateClean {
+			t.Errorf("the evidence in a party's queue: downloadable %v, %s", v.EvidenceDownloadable, v.EvidenceState)
 		}
 	}
 	// The university's finance admin is no member of the club: on the club's
@@ -136,7 +146,18 @@ func TestBankAccount_PartyIsNoEye(t *testing.T) {
 		_, err := e.svc.SubmitPayeeBankAccount(ctx, a, org("club_a"), payee, e.accountInput(t, ibanB, "finance_admin"), identity.ReauthProof{})
 		return err
 	}})
+	// Anyone else is told the download's answer: served, then not (the file).
+	downloadable := func(want bool) {
+		t.Helper()
+		_, err := e.svc.AdminDownloadBankAccountEvidence(ctxOf(t, fin), fin, waiting)
+		q, qerr := e.svc.AdminListBankAccounts(ctxOf(t, fin), fin, parties.BankAccountQuery{})
+		if qerr != nil || len(q.Items) != 1 || q.Items[0].EvidenceDownloadable != want || (err == nil) != want {
+			t.Errorf("downloadable for finance = %+v, %v (download: %v); want %v", q.Items, qerr, err, want)
+		}
+	}
+	downloadable(true)
 	e.infected(e.account(t, waiting).EvidenceFileID)
+	downloadable(false)
 	e.refuses(t, uniFin, refusal{authz.PartiesBankAccountSubmit, audit.Event{OrgID: ptr(org("uni_a")), ResourceType: authz.TypeBankAccount,
 		ResourceID: &waiting, Metadata: map[string]any{"payee_id": payee.String()}}, func(ctx context.Context, a authz.Actor) error {
 		next := e.files.addPurpose(files.PurposeBankAccountEvidence, a.UserID, nil)

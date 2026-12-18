@@ -155,6 +155,17 @@ type PayoutView struct {
 	ReceiptURL   string
 	ReceiptExp   *time.Time
 	ReceiptState files.State
+	// ReceiptDownloadable reports whether the reader can download the
+	// receipt now with downloadOrgPayoutReceipt (BE-258); nil: the payout
+	// shows no receipt.
+	ReceiptDownloadable *bool
+}
+
+// setDownloadable sets ReceiptDownloadable: opens is the answer of the
+// receipt's rule (opensReceipt), and the file must be served.
+func (v *PayoutView) setDownloadable(opens bool) {
+	ok := opens && v.ReceiptState == files.StateClean
+	v.ReceiptDownloadable = &ok
 }
 
 // PayoutPage is a page of payouts, newest first, with the states of their
@@ -163,6 +174,18 @@ type PayoutPage struct {
 	Items         []Payout
 	Next          *PayoutCursor // nil on the last page
 	ReceiptStates map[uuid.UUID]files.State
+	// ReceiptOpens is the answer of the receipt's rule to the reader, by
+	// payout ID; a payout without a receipt is left out (BE-258).
+	ReceiptOpens map[uuid.UUID]bool
+}
+
+// view is payout po of the page without its items.
+func (p PayoutPage) view(po Payout) PayoutView {
+	v := PayoutView{Payout: po, ReceiptState: files.StateOf(p.ReceiptStates, po.ReceiptFileID)}
+	if opens, ok := p.ReceiptOpens[po.ID]; ok {
+		v.setDownloadable(opens)
+	}
+	return v
 }
 
 // PayoutQuery narrows listOrgPayouts and adminListPayouts.

@@ -172,6 +172,7 @@ type fakePayees struct {
 	payees   map[uuid.UUID]parties.Payee
 	accounts map[uuid.UUID]parties.BankAccount // approved, by payee
 	parties  map[uuid.UUID]parties.LegalParty
+	stakes   int // StakeholdersOf calls
 }
 
 func (f *fakePayees) Get(_ context.Context, id uuid.UUID) (parties.Payee, error) {
@@ -202,6 +203,21 @@ func (f *fakePayees) IsActive(_ context.Context, id uuid.UUID) (bool, error) {
 		return false, parties.ErrNotFound
 	}
 	return p.Status == parties.PayeeActive, nil
+}
+
+func (f *fakePayees) StakeholdersOf(_ context.Context, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stakes++
+	out := map[uuid.UUID][]uuid.UUID{}
+	for _, id := range ids {
+		p, known := f.payees[id]
+		lp, ok := f.parties[p.LegalPartyID]
+		if known && ok {
+			out[id] = parties.StakeholderOrgs(p, lp)
+		}
+	}
+	return out, nil
 }
 
 // approve replaces the payee's approved account (the old one is superseded).

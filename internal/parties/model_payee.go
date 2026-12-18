@@ -194,4 +194,8 @@ type BankAccountView struct {
 	// or whoever replaced a rejected one; nil when unknown): no eye of the
 	// account (BE-154b). Finance's view only (BE-159).
 	EvidenceUploadedBy *uuid.UUID
+	// EvidenceDownloadable reports whether the reader can download the
+	// evidence now with adminDownloadBankAccountEvidence: a clean file and the
+	// party rule (BE-258). The admin view only: an org has no download.
+	EvidenceDownloadable bool
 }

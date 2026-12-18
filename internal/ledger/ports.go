@@ -58,6 +58,10 @@ type Payees interface {
 	ApprovedAccount(ctx context.Context, payeeID uuid.UUID) (parties.BankAccount, error)
 	// IsActive reports whether the payee may be paid now.
 	IsActive(ctx context.Context, payeeID uuid.UUID) (bool, error)
+	// StakeholdersOf returns the orgs with a stake in each payee's money, by
+	// payee ID, in one read (the party rule of the receipts of a list,
+	// BE-258); an unknown payee is left out.
+	StakeholdersOf(ctx context.Context, payeeIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
 }
 
 // Parties reads the legal party of a payee: the contact address of the

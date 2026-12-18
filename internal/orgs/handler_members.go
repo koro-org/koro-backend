@@ -104,16 +104,17 @@ func registerMembers(api huma.API, h handler) {
 			"from the invitation e-mail is in the body so that it never reaches a URL or an access log. As for " +
 			"acceptOrgInvitation, the invitation must be addressed to the signed-in account's e-mail. An unknown, used, " +
 			"revoked or expired token, another account's invitation and a closed org's are the same 404. Who sent the " +
-			"invitation is not shown.",
-	}, op.Meta{Action: string(authz.OrgsInvitationAccept), Surface: op.SurfaceSelf, RateLimit: op.RateTokenConfirm,
+			"invitation is not shown. At most 20 an hour per account, counted apart from acceptOrgInvitation.",
+	}, op.Meta{Action: string(authz.OrgsInvitationAccept), Surface: op.SurfaceSelf, RateLimit: op.RateInvitationPreview,
 		Idempotency: op.IdempotencyOptional}, h.preview)
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "acceptOrgInvitation", Method: http.MethodPost, Path: "/invitations/accept",
 		Summary: "Accept an invitation",
 		Description: "The token comes from the invitation e-mail. The invitation must be addressed to the signed-in " +
-			"account's e-mail (otherwise 404); an expired one is 409 orgs.invitation_expired.",
-	}, op.Meta{Action: string(authz.OrgsInvitationAccept), Surface: op.SurfaceSelf, RateLimit: op.RateTokenConfirm,
+			"account's e-mail (otherwise 404); an expired one is 409 orgs.invitation_expired. At most 20 an hour " +
+			"per account.",
+	}, op.Meta{Action: string(authz.OrgsInvitationAccept), Surface: op.SurfaceSelf, RateLimit: op.RateInvitationAccept,
 		Idempotency: op.IdempotencyOptional}, h.accept)
 
 	op.Register(api, "orgs", huma.Operation{

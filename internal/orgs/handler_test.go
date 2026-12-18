@@ -21,11 +21,17 @@ import (
 // middleware (as cmd/koro does).
 func newHTTP(t *testing.T, e *env) *httpx.App {
 	t.Helper()
+	return newHTTPLimited(t, e, ratelimit.NewMem(e.clk))
+}
+
+// newHTTPLimited is newHTTP with the caller's limiter.
+func newHTTPLimited(t *testing.T, e *env, l ratelimit.Limiter) *httpx.App {
+	t.Helper()
 	app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: authztest.NewResolver(append(authztest.Personas(), authztest.Helpers()...)...)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.API.UseMiddleware(ratelimit.Middleware(app.API, ratelimit.NewMem(e.clk), obs.Discard()))
+	app.API.UseMiddleware(ratelimit.Middleware(app.API, l, obs.Discard()))
 	app.API.UseMiddleware(idempotency.Middleware(app.API))
 	orgs.Register(app.V1, e.svc)
 	return app

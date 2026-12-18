@@ -39,7 +39,8 @@ func TestRateLimit_RulesCoverEveryClass(t *testing.T) {
 		t.Errorf("%d rules for %d classes", len(rules), len(op.RateLimits()))
 	}
 	// 04 §1.9 "Strict (Redis yoksa 503)" column.
-	want := []string{"auth_login", "auth_register", "auth_password_reset", "auth_email", "token_confirm", "reauth", "export", "break_glass"}
+	want := []string{"auth_login", "auth_register", "auth_password_reset", "auth_email", "token_confirm", "reauth", "export", "break_glass",
+		"invitation_preview", "invitation_accept"}
 	slices.Sort(strict)
 	slices.Sort(want)
 	if !slices.Equal(strict, want) {
@@ -50,6 +51,14 @@ func TestRateLimit_RulesCoverEveryClass(t *testing.T) {
 	}
 	if r := rules[op.RateReauth]; r.Rate != 5 || r.Per != 15*time.Minute || r.Key != ratelimit.KeyActor {
 		t.Fatalf("reauth = %+v", r)
+	}
+	if r := rules[op.RateTokenConfirm]; r.Rate != 20 || r.Per != time.Hour || r.Key != ratelimit.KeyIP {
+		t.Fatalf("token_confirm = %+v", r)
+	}
+	for _, c := range []op.RateLimit{op.RateInvitationPreview, op.RateInvitationAccept} { // BE-259
+		if r := rules[c]; r.Rate != 20 || r.Per != time.Hour || r.Key != ratelimit.KeyActor {
+			t.Fatalf("%s = %+v", c, r)
+		}
 	}
 }
 

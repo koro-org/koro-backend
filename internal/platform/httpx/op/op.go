@@ -82,7 +82,9 @@ const (
 	RateBreakGlass        RateLimit = "break_glass"
 	RateUpload            RateLimit = "upload"
 	RateWebhook           RateLimit = "webhook"
-	RateMessageSend       RateLimit = "message_send" // BE-162: a message of a conversation
+	RateMessageSend       RateLimit = "message_send"       // BE-162: a message of a conversation
+	RateInvitationPreview RateLimit = "invitation_preview" // BE-259: previewOrgInvitation
+	RateInvitationAccept  RateLimit = "invitation_accept"  // BE-259: acceptOrgInvitation
 )
 
 // RateLimits lists every class of 04 §1.9 in table order.
@@ -91,7 +93,7 @@ func RateLimits() []RateLimit {
 		RateGlobalIP, RateAuthLogin, RateAuthRegister, RateAuthPasswordReset, RateAuthEmail,
 		RateTokenConfirm, RateReauth, RateReadDefault, RateWriteDefault, RateSearch,
 		RateAudienceCount, RateContactRequest, RateQRScan, RateTicketResend, RateExport,
-		RateBreakGlass, RateUpload, RateWebhook, RateMessageSend,
+		RateBreakGlass, RateUpload, RateWebhook, RateMessageSend, RateInvitationPreview, RateInvitationAccept,
 	}
 }
 

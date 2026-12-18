@@ -101,6 +101,12 @@ func Rules() map[op.RateLimit]Rule {
 		{op.RateUpload, 60, hour, KeyActor, false},
 		{op.RateWebhook, 600, minute, KeyProvider, false},
 		{op.RateMessageSend, 30, minute, KeyActor, false}, // BE-162: sendMyConversationMessage, sendOrgConversationMessage
+		// BE-259: both need a session, so they count per account, not in
+		// token_confirm's per-IP bucket, which a campus network shares with
+		// the anonymous token operations; two classes, so that looking at an
+		// invitation never uses up the right to accept it.
+		{op.RateInvitationPreview, 20, hour, KeyActor, true},
+		{op.RateInvitationAccept, 20, hour, KeyActor, true},
 	}
 	out := make(map[op.RateLimit]Rule, len(rs))
 	for _, r := range rs {

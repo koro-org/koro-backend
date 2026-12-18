@@ -32975,7 +32975,7 @@ paths:
       x-koro-surface: public
   /api/v1/invitations/accept:
     post:
-      description: The token comes from the invitation e-mail. The invitation must be addressed to the signed-in account's e-mail (otherwise 404); an expired one is 409 orgs.invitation_expired.
+      description: The token comes from the invitation e-mail. The invitation must be addressed to the signed-in account's e-mail (otherwise 404); an expired one is 409 orgs.invitation_expired. At most 20 an hour per account.
       operationId: acceptOrgInvitation
       requestBody:
         content:
@@ -33006,12 +33006,12 @@ paths:
         - orgs
       x-koro-action: orgs.invitation.accept
       x-koro-idempotency: optional
-      x-koro-rate-limit: token_confirm
+      x-koro-rate-limit: invitation_accept
       x-koro-surface: self
       x-koro-terms-gate: enforced
   /api/v1/invitations/preview:
     post:
-      description: "Read-only: the org and the role of the invitation, for the person who opened its link; the token from the invitation e-mail is in the body so that it never reaches a URL or an access log. As for acceptOrgInvitation, the invitation must be addressed to the signed-in account's e-mail. An unknown, used, revoked or expired token, another account's invitation and a closed org's are the same 404. Who sent the invitation is not shown."
+      description: "Read-only: the org and the role of the invitation, for the person who opened its link; the token from the invitation e-mail is in the body so that it never reaches a URL or an access log. As for acceptOrgInvitation, the invitation must be addressed to the signed-in account's e-mail. An unknown, used, revoked or expired token, another account's invitation and a closed org's are the same 404. Who sent the invitation is not shown. At most 20 an hour per account, counted apart from acceptOrgInvitation."
       operationId: previewOrgInvitation
       requestBody:
         content:
@@ -33042,7 +33042,7 @@ paths:
         - orgs
       x-koro-action: orgs.invitation.accept
       x-koro-idempotency: optional
-      x-koro-rate-limit: token_confirm
+      x-koro-rate-limit: invitation_preview
       x-koro-surface: self
       x-koro-terms-gate: exempt
   /api/v1/invoices/{invoice_id}:

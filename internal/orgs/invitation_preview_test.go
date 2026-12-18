@@ -15,6 +15,7 @@ import (
 	"koro/internal/orgs"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/problem/problemtest"
+	"koro/internal/platform/ratelimit"
 )
 
 // TestPreviewInvitation (BE-241, B7): the invited person sees the org, the
@@ -122,9 +123,8 @@ func TestPreviewInvitation_OneAnswer(t *testing.T) {
 // TestHTTP_InvitationPreview (BE-241): the contract. The token travels in the
 // body of a POST only; the answer holds the org, the role and the deadline,
 // never the invited address or the inviter; a refusal is the same 404 for an
-// unknown token and for another account's. The operation shares the
-// token_confirm limit of acceptOrgInvitation (20 an hour per IP). B14: the
-// admins' invitation says when it was sent.
+// unknown token and for another account's. B14: the admins' invitation says
+// when it was sent.
 func TestHTTP_InvitationPreview(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -192,16 +192,76 @@ func TestHTTP_InvitationPreview(t *testing.T) {
 		rec.Code != http.StatusNotFound {
 		t.Fatalf("GET with the token in the URL = %d", rec.Code)
 	}
-	for i := 0; ; i++ {
-		rec := preview("student", raw)
-		if rec.Code == http.StatusTooManyRequests {
-			break
-		}
-		if rec.Code != http.StatusOK || i == 20 {
-			t.Fatalf("preview %d = %d %s, want 429 within 20 an hour", i, rec.Code, rec.Body)
+}
+
+// TestHTTP_InvitationLimits (BE-259): 20 previews and 20 acceptances an hour
+// per account, in two buckets. Looking at an invitation never uses up the
+// right to accept it, accounts behind one address (a campus network) do not
+// use up each other's, and neither operation touches token_confirm's per-IP
+// bucket. The preview is no unlimited token oracle: the class holds for wrong
+// tokens too and fails closed without the limiter's store.
+func TestHTTP_InvitationLimits(t *testing.T) {
+	t.Parallel()
+	const perHour = 20
+	e := newEnv(t)
+	co, owner := e.company(t, "Kampüs Şirketi")
+	student, _ := authztest.Get("student")
+	other, _ := authztest.Get("club_admin")
+	e.users.add(student.User(), "ece@example.com", false)
+	e.users.add(other.User(), "can@example.com", false)
+	_, raw := e.invite(t, owner, co.Org.ID, "ece@example.com", authz.MemberRecruiter)
+	_, otherRaw := e.invite(t, owner, co.Org.ID, "can@example.com", authz.MemberRecruiter)
+	mem := ratelimit.NewMem(e.clk)
+	app := newHTTPLimited(t, e, mem)
+
+	post := func(persona, verb, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		return call(t, app, persona, http.MethodPost, "/api/v1/invitations/"+verb, `{"token": "`+token+`"}`, nil)
+	}
+	want := func(rec *httptest.ResponseRecorder, code int, why string) {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s = %d %s, want %d", why, rec.Code, rec.Body, code)
 		}
 	}
-	if rec := call(t, app, "student", http.MethodPost, "/api/v1/invitations/accept", `{"token": "`+raw+`"}`, nil); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("accept past the shared limit = %d, want 429", rec.Code)
+	unknown := strings.Repeat("A", 52)
+
+	// Every request comes from the same address.
+	for i := range perHour {
+		if i%2 == 0 {
+			want(post("student", "preview", raw), http.StatusOK, "preview")
+		} else {
+			want(post("student", "preview", unknown), http.StatusNotFound, "preview of an unknown token")
+		}
+	}
+	rec := post("student", "preview", raw)
+	want(rec, http.StatusTooManyRequests, "preview past the limit")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("429 without Retry-After")
+	}
+	want(post("club_admin", "preview", otherRaw), http.StatusOK, "another account's preview")
+	want(post("student", "accept", raw), http.StatusOK, "accept after the previews ran out")
+
+	for range perHour - 1 {
+		want(post("student", "accept", unknown), http.StatusNotFound, "accept of an unknown token")
+	}
+	want(post("student", "accept", unknown), http.StatusTooManyRequests, "accept past the limit")
+	want(post("club_admin", "accept", otherRaw), http.StatusOK, "another account's accept")
+
+	keys := map[string]int{}
+	for _, c := range mem.Calls() {
+		keys[c]++
+	}
+	s, o := "|user:"+student.User().String(), "|user:"+other.User().String()
+	if want := map[string]int{"invitation_preview" + s: perHour + 1, "invitation_accept" + s: perHour + 1,
+		"invitation_preview" + o: 1, "invitation_accept" + o: 1}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("limiter calls = %v, want %v", keys, want)
+	}
+
+	e.clk.Advance(time.Hour)
+	want(post("student", "preview", unknown), http.StatusNotFound, "preview an hour later")
+	mem.Fail(ratelimit.ErrUnavailable)
+	for _, verb := range []string{"preview", "accept"} {
+		want(post("student", verb, unknown), http.StatusServiceUnavailable, verb+" without the limiter's store")
 	}
 }

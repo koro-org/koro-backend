@@ -42,7 +42,7 @@ type IngestRunSourceDTO struct {
 	ID           uuid.UUID  `json:"id"`
 	Label        string     `json:"label"`
 	Host         string     `json:"host"`
-	Kind         string     `json:"kind" enum:"club_list,events"`
+	Kind         string     `json:"kind" enum:"club_list,events,social"`
 	UniversityID uuid.UUID  `json:"university_id"`
 	ClubID       *uuid.UUID `json:"club_id,omitempty"`
 }

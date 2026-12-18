@@ -130,7 +130,7 @@ func TestWire_StatsQueuesGatedByTheModules(t *testing.T) {
 	}
 }
 
-// TestWire_StatsHomeReadsTheModulesGatedReads (BE-234, k38): over the real
+// TestWire_StatsHomeReadsTheModulesGatedReads (BE-234, k40): over the real
 // modules (in-memory stores), a club_admin's home page holds every to-do
 // item of the club, its event suggestions through ingest's own gated read
 // resolved at call time (ingest is built after stats); without ingest the

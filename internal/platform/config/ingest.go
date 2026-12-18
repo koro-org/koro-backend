@@ -21,9 +21,11 @@ type Ingest struct {
 	// with structured output; the default) or "fake" (date patterns, no
 	// model; development: what it finds is never published). claude
 	// without INGEST_ANTHROPIC_API_KEY is no extractor at all (BE-216, fail
-	// closed; logged at start): the club lists are still read, the events
-	// pages are not fetched and the quick import answers 503. There is no
-	// fallback to fake.
+	// closed; logged at start): the club lists and the events pages are
+	// still fetched, but only a page that states its events field by field
+	// (iCalendar, JSON-LD, a known list or detail page; BE-217) yields any;
+	// another page's run ends extract_error/extractor_off and the quick
+	// import answers 503. There is no fallback to fake.
 	ExtractorProvider string `env:"INGEST_EXTRACTOR_PROVIDER" envDefault:"claude"`
 	// AnthropicAPIKey is the API key of the claude extractor (a Docker
 	// secret: INGEST_ANTHROPIC_API_KEY_FILE).

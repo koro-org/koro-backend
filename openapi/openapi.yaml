@@ -8733,6 +8733,7 @@ components:
           enum:
             - club_list
             - events
+            - social
           type: string
         label:
           type: string

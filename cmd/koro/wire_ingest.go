@@ -60,8 +60,9 @@ type ingestWiring struct {
 // extractors is the INGEST_EXTRACTOR_PROVIDER selection map (BE-113).
 // claude with a key is the language model; claude without a key is no
 // extractor at all (nil: fail closed, BE-216 / saha testi B-03: the events
-// pages are not read, nothing is published, the quick import answers 503),
-// never a silent fake. fake is the development extractor, whose findings
+// pages are fetched, but only those that state their events field by field
+// are read (BE-217), the other runs end extract_error/extractor_off and the
+// quick import answers 503), never a silent fake. fake is the development extractor, whose findings
 // the pipeline never publishes. Both cases are said at start.
 func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] {
 	return adapters[ingest.Extractor]{
@@ -71,8 +72,9 @@ func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] 
 		},
 		config.ExtractorClaude: func() (ingest.Extractor, error) {
 			if cfg.AnthropicAPIKey.IsZero() {
-				log.Warn("INGEST_EXTRACTOR_PROVIDER=claude without INGEST_ANTHROPIC_API_KEY: no events are extracted " +
-					"(events pages are not fetched, the quick import answers 503)")
+				log.Warn("INGEST_EXTRACTOR_PROVIDER=claude without INGEST_ANTHROPIC_API_KEY: no language model " +
+					"(events pages are fetched but only structured ones are read, the other runs end " +
+					"extract_error/extractor_off, the quick import answers 503)")
 				return nil, nil
 			}
 			return ingest.NewClaudeExtractor(ingest.ClaudeConfig{

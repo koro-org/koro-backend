@@ -277,7 +277,7 @@ func TestHome_UniversityTodosAndMetrics(t *testing.T) {
 	}
 }
 
-// TestHome_EachPartOnlyForTheRolesThatMayWorkIt (k38): every panel role of
+// TestHome_EachPartOnlyForTheRolesThatMayWorkIt (k40): every panel role of
 // the org reads its home page, and each part is in it only when the
 // owning module's list action admits the caller; a refused part is left
 // out (not null) and its system read is not made. career_staff (k-cs: no
@@ -333,7 +333,7 @@ func TestHome_EachPartOnlyForTheRolesThatMayWorkIt(t *testing.T) {
 	}
 }
 
-// TestHome_RefusesOutsidersAndOtherKinds (k38): a member without a panel
+// TestHome_RefusesOutsidersAndOtherKinds (k40): a member without a panel
 // role 403, an outsider 404, the other platform roles 403, an unknown org
 // 404; a sensitive club's home is its members' only (platform_admin 404);
 // an org that is neither a club, a company nor a university is 404 for

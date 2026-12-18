@@ -7,7 +7,7 @@
 # the other platform roles 403; everyone else 404. A sensitive club's panel is visible to its members only (Y2:
 # every platform role 404; club_admin_sensitive, a helper, reads it). The panel of another org kind is 404 for
 # whoever may read the panels there (platform_admin), 403 for its members. An unknown org is 404 for everyone
-# (the org is read first). getOrgHomeSummary (BE-234, k38) is any panel role's on its org whatever the kind, with the
+# (the org is read first). getOrgHomeSummary (BE-234, k40) is any panel role's on its org whatever the kind, with the
 # club panel's sensitivity rule; each of its parts is gated again by the owning module's list action and left out when
 # refused (stats unit tests, wire_stats_test), never an error. getPublicSummary (BE-232) is public: every persona
 # 200, an unknown university 404. No fixture: the panels read the orgs, directory and module rows the other modules seed.

@@ -23,12 +23,19 @@ type AuditLogger interface {
 	Log(ctx context.Context, e audit.Event) error
 }
 
-// ConsentRecorder records the consents given at registration in the
-// registration transaction (01 §6.3 "identity kayıt → consent.Recorder.Record").
+// ConsentRecorder is the consents of a registration: recorded in the
+// registration transaction (01 §6.3 "identity kayıt → consent.Recorder.Record")
+// and withdrawn in the one that hands the account to the owner of its
+// address (BE-269, owner_change.go; 01 §6.3 doc patch).
 type ConsentRecorder interface {
 	// Record appends one consent act in the transaction carried by ctx.
 	// sync-write: consent.Recorder.Record
 	Record(ctx context.Context, in consent.RecordInput) (uuid.UUID, error)
+	// WithdrawUnproven withdraws every consent of userID still granted, in
+	// the transaction carried by ctx, and returns how many. İYS learns
+	// nothing about an approval that never reached it.
+	// sync-write: consent.RegistrationConsents.WithdrawUnproven
+	WithdrawUnproven(ctx context.Context, userID uuid.UUID) (int, error)
 }
 
 // IYSHolds is consent's side of an account erased before anyone verified
@@ -55,7 +62,8 @@ type TermsLedger interface {
 	// RecordTerms appends one acceptance in the transaction carried by ctx;
 	// consent.ErrTermsNotCurrent when the notice is not the current terms
 	// of use of the audience. A version accepted before is not recorded
-	// twice.
+	// twice, except by the owner of an account that was taken over
+	// (in.AfterOwnerChange, BE-269).
 	// sync-write: consent.TermsLedger.RecordTerms
 	RecordTerms(ctx context.Context, in consent.TermsInput) (consent.TermsAcceptance, error)
 	// TermsStatus returns the terms of use in force for the audience and

@@ -21,7 +21,7 @@ scenarios:
   email_token_single_use:
     note: a verification token works once; the account can then sign in
     steps:
-      - { persona: anonymous, operation: createSession, body: bodies/identity/login_pending.json, expect: 403, code: identity.email_not_verified }
+      - { persona: anonymous, operation: createSession, body: bodies/identity/login_pending.json, expect: 401, code: identity.invalid_credentials }
       - { persona: anonymous, operation: confirmEmail, expect: 204 }
       - { persona: anonymous, operation: confirmEmail, expect: 422, code: identity.invalid_token }
       - { persona: anonymous, operation: createSession, body: bodies/identity/login_pending.json, expect: 200 }

@@ -141,6 +141,11 @@ func TestWire_IdentityTasksAndPrivacy(t *testing.T) {
 		subs[0].Name != identity.SendNewSignInAlertTaskName || subs[0].Queue != queue.Critical {
 		t.Fatalf("identity.new_sign_in_detected subscriptions %+v", subs)
 	}
+	// BE-269: the notice to the holder of an account the operator promoted.
+	if subs := c.infra.subs.For(domainevent.TopicIdentityAccountPromoted); len(subs) != 1 ||
+		subs[0].Name != identity.SendPromotionNoticeTaskName || subs[0].Queue != queue.Critical {
+		t.Fatalf("identity.account_promoted subscriptions %+v", subs)
+	}
 	if !slices.ContainsFunc(c.infra.subs.For(domainevent.TopicMembershipStarted), func(s outbox.Subscription) bool {
 		return s.Name == identity.CloseSMSResetTaskName
 	}) {
@@ -320,6 +325,28 @@ func TestActorResolver_StudentWithoutBirthDateIsMinor(t *testing.T) {
 	if err != nil || a.IsMinor || a.StudentStatus != authz.StudentNone {
 		t.Fatalf("never a student, no birth date = minor %v, status %s, %v", a.IsMinor, a.StudentStatus, err)
 	}
+	// Signed up as a student and taken over by the address's owner
+	// (BE-269): the birth date is unknown until the owner gives it.
+	born, err := civil.New(1999, time.January, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := e.user(t, &born)
+	owned.Status = identity.StatusPendingEmail
+	if err := e.store.UpdateUser(t.Context(), owned); err != nil {
+		t.Fatal(err)
+	}
+	if set, err := e.store.SetOwnerSince(t.Context(), owned.ID, e.clk.Now()); err != nil || !set {
+		t.Fatalf("SetOwnerSince = %v, %v", set, err)
+	}
+	owned.Status = identity.StatusActive
+	if err := e.store.UpdateUser(t.Context(), owned); err != nil {
+		t.Fatal(err)
+	}
+	a, err = e.resolve(t.Context(), httpx.TransportBearer, e.session(t, owned, identity.ClientMobile))
+	if err != nil || !a.IsMinor || a.StudentStatus != authz.StudentNone {
+		t.Fatalf("signed up as a student, no birth date = minor %v, status %s, %v", a.IsMinor, a.StudentStatus, err)
+	}
 }
 
 // TestSession_CookieTokenAsBearer_401 (03 §2.2-1): a web session's token
@@ -471,7 +498,7 @@ func TestWire_ChangePasswordPastRequestBudget_503(t *testing.T) {
 // requestPasswordReset and confirmPasswordResetSms (BE-195),
 // verifyPasswordResetSmsCode (BE-240),
 // resendEmailVerification, registerAccount and startEduVerification
-// (BE-200). Measured in a synctest bubble: the floor costs no wall-clock
+// (BE-200), and a refused createSession (BE-269). Measured in a synctest bubble: the floor costs no wall-clock
 // time (nor does the registration's hash).
 func TestWire_IdentityAnswerFloor(t *testing.T) {
 	t.Parallel()
@@ -533,6 +560,8 @@ func TestWire_IdentityAnswerFloor(t *testing.T) {
 			`{"email":"nobody@actor.koro.test","code":"000000"}`, http.StatusUnprocessableEntity},
 		{"SMS reset code, known address", "/api/v1/auth/password-resets/sms/verify", "",
 			`{"email":"` + known.Email + `","code":"000000"}`, http.StatusUnprocessableEntity},
+		{"sign-in, unknown address", "/api/v1/auth/sessions", "", `{"email":"nobody@actor.koro.test","password":"` + newPW + `"}`, http.StatusUnauthorized},
+		{"sign-in, known address", "/api/v1/auth/sessions", "", `{"email":"` + known.Email + `","password":"` + newPW + `"}`, http.StatusUnauthorized},
 		{"resend, unknown address", "/api/v1/auth/email-verifications/resend", "", `{"email":"nobody@actor.koro.test"}`, http.StatusAccepted},
 		{"resend, known address", "/api/v1/auth/email-verifications/resend", "", `{"email":"` + known.Email + `"}`, http.StatusAccepted},
 		{"register, new address", "/api/v1/auth/register", "", register("new@actor.koro.test"), http.StatusAccepted},

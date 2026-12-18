@@ -294,7 +294,7 @@ func (s *service) EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthPro
 	if u.MFAEnabled {
 		return TOTPEnrollment{}, ErrMFAAlreadyEnabled
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaEnroll, resourceUser, &a.UserID, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaEnroll, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return TOTPEnrollment{}, err
 	}
@@ -309,12 +309,12 @@ func (s *service) EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthPro
 	if err != nil {
 		return TOTPEnrollment{}, fmt.Errorf("identity: seal totp secret: %w", err)
 	}
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.mfa().PutTOTP(ctx, TOTP{UserID: u.ID, SecretEnc: sealed}); err != nil {
 			return err
 		}
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaEnroll, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: kind}).By(a))
+			map[string]any{audit.MetaReauth: p.kind}).By(a))
 	})
 	if err != nil {
 		return TOTPEnrollment{}, err
@@ -347,7 +347,7 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	if !found || t.ConfirmedAt != nil {
 		return nil, ErrMFANotEnrolled
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaConfirm, resourceUser, &a.UserID, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaConfirm, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	if err != nil {
 		return nil, err
 	}
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
 		now := s.now()
 		confirmed, err := s.mfa().ConfirmTOTP(ctx, u.ID, step, now)
 		if err != nil {
@@ -383,10 +383,6 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 		}
 		if !confirmed {
 			return ErrMFANotEnrolled // a concurrent confirmation won
-		}
-		cur, err := s.users().LockUser(ctx, u.ID)
-		if err != nil {
-			return err
 		}
 		cur.MFAEnabled, cur.FailedLogins, cur.LockedUntil = true, 0, nil
 		if err := s.users().UpdateUser(ctx, cur); err != nil {
@@ -400,7 +396,7 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 		}
 		s.notifyUser(ctx, u.ID, NoticeMFAEnabled)
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaConfirm, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: kind, "recovery_code_count": recoveryCodeCount}).By(a))
+			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount}).By(a))
 	})
 	if err != nil {
 		return nil, err
@@ -472,17 +468,17 @@ func (s *service) DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthPr
 	if required {
 		return ErrMFARequiredByRole
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaDisable, resourceUser, &a.UserID, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaDisable, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.dropMFA(ctx, u.ID); err != nil {
 			return err
 		}
 		s.notifyUser(ctx, u.ID, NoticeMFADisabled)
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaDisable, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: kind}).By(a))
+			map[string]any{audit.MetaReauth: p.kind}).By(a))
 	})
 	if err != nil {
 		return err
@@ -521,7 +517,7 @@ func (s *service) RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, pr
 	if !u.MFAEnabled {
 		return nil, ErrMFANotEnabled
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaRecoveryRegenerate, resourceUser, &a.UserID, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaRecoveryRegenerate, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -529,13 +525,13 @@ func (s *service) RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, pr
 	if err != nil {
 		return nil, err
 	}
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.mfa().ReplaceRecoveryCodes(ctx, u.ID, hashes, s.now()); err != nil {
 			return err
 		}
 		s.notifyUser(ctx, u.ID, NoticeRecoveryCodesRegenerated)
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaRecoveryRegenerate, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: kind, "recovery_code_count": recoveryCodeCount}).By(a))
+			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount}).By(a))
 	})
 	if err != nil {
 		return nil, err

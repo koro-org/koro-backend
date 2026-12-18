@@ -282,7 +282,7 @@ func (s *memStore) checkConsent(c Consent) error {
 		return errCheck
 	}
 	switch c.Channel {
-	case ChannelWeb, ChannelMobile, ChannelEmailLink, ChannelAdmin, ChannelImport, ChannelIYS:
+	case ChannelWeb, ChannelMobile, ChannelEmailLink, ChannelAdmin, ChannelImport, ChannelIYS, ChannelSystem:
 	default:
 		return errCheck
 	}

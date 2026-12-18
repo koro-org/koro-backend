@@ -56,7 +56,9 @@ func channelOf(c ClientKind) consent.Channel {
 	return consent.ChannelWeb
 }
 
-// termsState reads the terms position of u.
+// termsState reads the terms position of u. After an owner change
+// (BE-269) only the owner's own acceptances count: the registration's is
+// left out, whatever its version, until the owner accepts the current terms.
 func (s *service) termsState(ctx context.Context, u User) (TermsState, error) {
 	st, err := s.d.Terms.TermsStatus(ctx, u.ID, audienceOf(u.Persona), u.Locale)
 	if err != nil {
@@ -66,6 +68,9 @@ func (s *service) termsState(ctx context.Context, u User) (TermsState, error) {
 	if st.Current != nil {
 		id := st.Current.ID
 		out.CurrentID, out.CurrentVersion = &id, st.Current.Version
+	}
+	if st.Accepted != nil && u.OwnerSince != nil && !st.Accepted.AfterOwnerChange {
+		st.Accepted, out.Required = nil, st.Current != nil
 	}
 	if st.Accepted != nil {
 		id, at := st.Accepted.NoticeVersionID, st.Accepted.AcceptedAt
@@ -99,6 +104,7 @@ func (s *service) AcceptTerms(ctx context.Context, a authz.Actor, in TermsAccept
 		}
 		_, err = s.d.Terms.RecordTerms(ctx, consent.TermsInput{
 			UserID: u.ID, NoticeVersionID: in.NoticeVersionID, Audience: audienceOf(u.Persona), Channel: channelOf(in.Client),
+			AfterOwnerChange: u.OwnerSince != nil,
 		})
 		if errors.Is(err, consent.ErrTermsNotCurrent) {
 			return termsNotCurrent(field)

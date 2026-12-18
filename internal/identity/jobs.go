@@ -44,6 +44,7 @@ var ErrRetentionOff = errors.New("identity: retention policy off")
 func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(domainevent.TopicIdentityEmailTokenIssued, SendEmailTokenTaskName, m.svc.handleEmailTokenIssued, outbox.Queue(queue.Default))
 	r.Subscribe(domainevent.TopicIdentityNewSignInDetected, SendNewSignInAlertTaskName, m.svc.handleNewSignIn, outbox.Queue(queue.Critical))
+	r.Subscribe(domainevent.TopicIdentityAccountPromoted, SendPromotionNoticeTaskName, m.svc.handleAccountPromoted, outbox.Queue(queue.Critical))
 	r.Subscribe(domainevent.TopicMembershipStarted, CloseSMSResetTaskName, m.svc.handleMembershipStarted, outbox.Queue(queue.Default))
 	files.SubscribeRejected(r, eduOwner, RemoveRejectedDocumentTaskName, m.svc.removeRejectedDocument)
 }

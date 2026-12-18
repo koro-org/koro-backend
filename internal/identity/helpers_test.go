@@ -109,6 +109,10 @@ type fakeRecorder struct {
 	calls []consent.RecordInput
 	txs   []any
 	err   error
+
+	withdrawn   []uuid.UUID // the accounts whose consents were withdrawn (BE-269)
+	withdrawTxs []any
+	withdrawErr error
 }
 
 func (f *fakeRecorder) Record(ctx context.Context, in consent.RecordInput) (uuid.UUID, error) {
@@ -117,6 +121,21 @@ func (f *fakeRecorder) Record(ctx context.Context, in consent.RecordInput) (uuid
 	f.calls = append(f.calls, in)
 	f.txs = append(f.txs, ctx.Value(txKey{}))
 	return uuid.NewV7(), f.err
+}
+
+// WithdrawUnproven counts the grants recorded for userID.
+func (f *fakeRecorder) WithdrawUnproven(ctx context.Context, userID uuid.UUID) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.withdrawn = append(f.withdrawn, userID)
+	f.withdrawTxs = append(f.withdrawTxs, ctx.Value(txKey{}))
+	n := 0
+	for _, c := range f.calls {
+		if c.UserID == userID && c.Action == consent.Granted {
+			n++
+		}
+	}
+	return n, f.withdrawErr
 }
 
 // notices is the fake consent notice lookup: one current privacy notice
@@ -188,12 +207,12 @@ func (f *fakeTerms) RecordTerms(ctx context.Context, in consent.TermsInput) (con
 		return consent.TermsAcceptance{}, consent.ErrTermsNotCurrent
 	}
 	for _, a := range f.accepted {
-		if a.UserID == in.UserID && a.NoticeVersionID == in.NoticeVersionID {
+		if a.UserID == in.UserID && a.NoticeVersionID == in.NoticeVersionID && a.AfterOwnerChange == in.AfterOwnerChange {
 			return a, nil
 		}
 	}
 	a := consent.TermsAcceptance{ID: uuid.NewV7(), UserID: in.UserID, NoticeVersionID: in.NoticeVersionID,
-		TextSHA256: f.current.BodySHA256, Channel: in.Channel, AcceptedAt: time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)}
+		TextSHA256: f.current.BodySHA256, Channel: in.Channel, AfterOwnerChange: in.AfterOwnerChange, AcceptedAt: time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)}
 	f.accepted = append(f.accepted, a)
 	return a, nil
 }

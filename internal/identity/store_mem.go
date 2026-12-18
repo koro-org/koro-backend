@@ -109,7 +109,7 @@ func checkUser(u User) error {
 		return fmt.Errorf("%w: users_erased_chk", errMemCheck)
 	case u.Status != StatusErased && (u.Email == "" || u.EmailNormalized == "" || u.FirstName == "" || u.LastName == ""):
 		return fmt.Errorf("%w: users_live_chk", errMemCheck)
-	case u.Persona == PersonaStudent && u.Status != StatusErased && u.BirthDate == nil:
+	case u.Persona == PersonaStudent && u.Status != StatusErased && u.BirthDate == nil && u.OwnerSince == nil:
 		return fmt.Errorf("%w: users_student_birth_date_chk", errMemCheck)
 	case u.FailedLogins < 0 || u.FailedLogins > maxFailedLogins:
 		return fmt.Errorf("%w: users_failed_login_count_chk", errMemCheck)
@@ -199,6 +199,51 @@ func (m *MemStore) SetBirthDate(_ context.Context, id uuid.UUID, d civil.Date) (
 	return true, nil
 }
 
+// SetOwnerSince implements Store (BE-269).
+func (m *MemStore) SetOwnerSince(_ context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.users[id]
+	if !ok || cur.Status != StatusPendingEmail || cur.OwnerSince != nil {
+		return false, nil
+	}
+	cur.OwnerSince, cur.BirthDate = &at, nil
+	cur.UpdatedAt = m.touch(cur.UpdatedAt)
+	m.users[id] = cur
+	return true, nil
+}
+
+// SetPersona implements Store (BE-269).
+func (m *MemStore) SetPersona(_ context.Context, id uuid.UUID, p Persona) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.users[id]
+	switch {
+	case !ok || !cur.detailsUnconfirmed() || cur.Status == StatusErased:
+		return false, nil
+	case !validPersona(p):
+		return false, fmt.Errorf("%w: users_signup_persona_chk", errMemCheck)
+	}
+	cur.Persona = p
+	cur.UpdatedAt = m.touch(cur.UpdatedAt)
+	m.users[id] = cur
+	return true, nil
+}
+
+// ConfirmOwner implements Store (BE-269).
+func (m *MemStore) ConfirmOwner(_ context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.users[id]
+	if !ok || !cur.detailsUnconfirmed() || cur.Status == StatusErased {
+		return false, nil
+	}
+	cur.OwnerConfirmedAt = &at
+	cur.UpdatedAt = m.touch(cur.UpdatedAt)
+	m.users[id] = cur
+	return true, nil
+}
+
 // UpdateUser implements Store.
 func (m *MemStore) UpdateUser(_ context.Context, u User) error {
 	m.mu.Lock()
@@ -243,7 +288,7 @@ func (m *MemStore) EraseUser(_ context.Context, id uuid.UUID, at time.Time) (boo
 func (m *MemStore) tombstone(u User, at time.Time) {
 	m.users[u.ID] = User{
 		ID: u.ID, Status: StatusErased, Persona: u.Persona, Locale: u.Locale, MFAEnabled: false,
-		ErasedAt: &at, CreatedAt: u.CreatedAt, UpdatedAt: m.touch(u.UpdatedAt),
+		OwnerSince: u.OwnerSince, OwnerConfirmedAt: u.OwnerConfirmedAt, ErasedAt: &at, CreatedAt: u.CreatedAt, UpdatedAt: m.touch(u.UpdatedAt),
 	}
 }
 

@@ -115,6 +115,18 @@ type IYSHolds interface {
 	CancelHeldIYS(ctx context.Context, userIDs []uuid.UUID) (int, error)
 }
 
+// RegistrationConsents ends the consents of a registration that nobody
+// proved to be the address owner's (unproven.go, BE-269).
+type RegistrationConsents interface {
+	// WithdrawUnproven withdraws every consent of userID still granted, in
+	// the transaction carried by ctx, and returns how many: one ledger row
+	// each (channel system) with its consent.recorded event. İYS gets a
+	// refusal only for an approval that may have reached it: a held
+	// submission is cancelled and its withdrawal's submission is written
+	// cancelled. The grants stay (proof). It is idempotent.
+	WithdrawUnproven(ctx context.Context, userID uuid.UUID) (int, error)
+}
+
 // Notices returns the texts to show (01 §4.3).
 type Notices interface {
 	// Current returns the published version for key, falling back to
@@ -131,6 +143,7 @@ type Service interface {
 	Notices
 	TermsLedger
 	IYSHolds
+	RegistrationConsents
 
 	// AdminListNotices is adminListNotices (consent.notice.manage; BE-129):
 	// every version, drafts included, newest first.

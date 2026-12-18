@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -117,13 +118,14 @@ func (s *service) SendMFALoginSMS(ctx context.Context, a authz.Actor, challengeI
 	if !now.Before(c.ExpiresAt) {
 		return SMSCodeSent{}, ErrMFALoginFailed
 	}
-	sent, err := s.sendLoginCode(ctx, &c, now)
+	sent, err := s.sendLoginCode(ctx, challengeID, &c, now)
 	s.restoreChallenge(ctx, key, c)
 	return sent, err
 }
 
-// sendLoginCode sends the sign-in code of challenge c (counted in c).
-func (s *service) sendLoginCode(ctx context.Context, c *challenge, now time.Time) (SMSCodeSent, error) {
+// sendLoginCode sends the sign-in code of challenge c, named id (counted in
+// c).
+func (s *service) sendLoginCode(ctx context.Context, id uuid.UUID, c *challenge, now time.Time) (SMSCodeSent, error) {
 	u, err := s.users().User(ctx, c.UserID)
 	switch {
 	case isNotFound(err):
@@ -131,7 +133,7 @@ func (s *service) sendLoginCode(ctx context.Context, c *challenge, now time.Time
 	case err != nil:
 		return SMSCodeSent{}, err
 	}
-	if u.Status != StatusActive || u.locked(now) {
+	if !c.standsFor(id, u) || u.locked(now) {
 		return SMSCodeSent{}, ErrMFALoginFailed
 	}
 	f, err := s.secondFactors(ctx, u)
@@ -149,9 +151,15 @@ func (s *service) sendLoginCode(ctx context.Context, c *challenge, now time.Time
 	}
 	var code SMSCode
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := s.lockProven(ctx, u); err != nil {
+			return err
+		}
 		code, err = s.issueSMSCode(ctx, u.ID, SMSLogin, f.Phone, minTime(now.Add(smsCodeTTL(SMSLogin)), c.ExpiresAt))
 		return err
 	})
+	if errors.Is(err, errAccountChanged) {
+		return SMSCodeSent{}, ErrMFALoginFailed
+	}
 	if err != nil {
 		return SMSCodeSent{}, err
 	}

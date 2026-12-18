@@ -75,6 +75,9 @@ type Principal struct {
 	PlatformRoles []authz.PlatformRole // in effect only (06 H-33)
 	Memberships   []authz.Membership   // hooks.memberships (orgs); none until BE-019
 	BirthDate     *civil.Date          // the resolver computes IsMinor per request (MinorProtected)
+	// StudentSignup: signed up as a student, so an unknown birth date counts
+	// as a minor's (MinorProtected; BE-269).
+	StudentSignup bool
 }
 
 // UserSummary is a user as other modules see it: no e-mail (01 §4.6).

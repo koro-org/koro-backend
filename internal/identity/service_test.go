@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/identity"
@@ -147,18 +148,45 @@ func TestRegister_RecordsConsentInSameTx(t *testing.T) {
 	}
 }
 
-func TestCreateSession_PendingEmail_403(t *testing.T) {
+// TestCreateSession_PendingEmail_SameAnswer (BE-269): an unverified account
+// is refused like any other, its right password included; the audit trail
+// alone knows why. The right password does not count towards the lockout,
+// so the account signs in as soon as its address is verified.
+func TestCreateSession_PendingEmail_SameAnswer(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	if err := e.svc.Register(t.Context(), authz.Anonymous(), e.registration("p@example.com")); err != nil {
+	const address = "p@example.com"
+	e.mustRegister(t, e.registration(address))
+	var answers []string
+	for _, password := range []string{goodPassword, "wrong-password-123"} {
+		before := e.hasher.argon2()
+		err := e.signIn(t, address, password)
+		problemtest.WantErr(t, err, identity.ErrInvalidCredentials)
+		wantStatus(t, err, http.StatusUnauthorized)
+		if n := e.hasher.argon2() - before; n != 1 {
+			t.Fatalf("%d argon2id runs, want exactly 1", n)
+		}
+		answers = append(answers, err.Error())
+	}
+	if unknown := e.signIn(t, "nobody@example.com", goodPassword); answers[0] != answers[1] || unknown.Error() != answers[0] {
+		t.Fatalf("answers %q and %q for an unknown address, want one answer", answers, unknown)
+	}
+	for range 10 {
+		problemtest.WantErr(t, e.signIn(t, address, goodPassword), identity.ErrInvalidCredentials)
+	}
+	if u := e.accountOf(t, address); u.FailedLogins != 1 || u.LockedUntil != nil {
+		t.Fatalf("%d failed attempts, locked until %v; want the wrong password alone counted", u.FailedLogins, u.LockedUntil)
+	}
+	first := e.audit.of(string(authz.IdentitySessionCreate))[0]
+	if first.Outcome != audit.Denied || first.Reason != "email_not_verified" || *first.ResourceID != e.accountOf(t, address).ID {
+		t.Fatalf("record of the right password %+v", first)
+	}
+	if err := e.svc.ConfirmEmail(t.Context(), authz.Anonymous(), e.lastToken(t, "identity.verify_email")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.svc.CreateSession(t.Context(), authz.Anonymous(), identity.Login{Email: "p@example.com", Password: goodPassword})
-	problemtest.WantErr(t, err, identity.ErrEmailNotVerified)
-	wantStatus(t, err, http.StatusForbidden)
-	// A wrong password on the same account is the generic 401.
-	_, err = e.svc.CreateSession(t.Context(), authz.Anonymous(), identity.Login{Email: "p@example.com", Password: "wrong-password-123"})
-	problemtest.WantErr(t, err, identity.ErrInvalidCredentials)
+	if err := e.signIn(t, address, goodPassword); err != nil {
+		t.Fatalf("sign-in once verified: %v", err)
+	}
 }
 
 func TestCreateSession_WrongPassword_SameTimingPath(t *testing.T) {

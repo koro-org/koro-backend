@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/platform/problem"
+	"koro/internal/platform/sms/smsfake"
 )
 
 // BE-075: identity's own R operations follow 03 §6.2 like every other
@@ -58,22 +60,51 @@ func (a *auditRec) rows() []audittest.Row {
 	return out
 }
 
-// reauthEnv is an identity module whose hasher and TOTP read can be
-// overloaded.
+// lockRaceStore runs the armed function right before an account's row is
+// locked: the concurrent request that held the lock until then.
+type lockRaceStore struct {
+	identity.Store
+	mu   sync.Mutex
+	next func()
+}
+
+func (s *lockRaceStore) arm(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next = f
+}
+
+func (s *lockRaceStore) LockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
+	s.mu.Lock()
+	f := s.next
+	s.next = nil
+	s.mu.Unlock()
+	if f != nil {
+		f()
+	}
+	return s.Store.LockUser(ctx, id)
+}
+
+// reauthEnv is an identity module with the in-memory SMS adapter whose
+// hasher and TOTP read can be overloaded and whose accounts can change
+// between a proof's check and the operation's write.
 type reauthEnv struct {
 	*env
 	h    *lateHasher
 	totp *lateTOTPStore
+	lock *lockRaceStore
+	sms  *smsfake.Fake
 }
 
 func newReauthEnv(t *testing.T) *reauthEnv {
 	t.Helper()
-	h, lt := &lateHasher{inner: sharedHasher()}, &lateTOTPStore{}
-	e := newEnv(t, func(d *identity.Deps) {
+	h, lt, lr := &lateHasher{inner: sharedHasher()}, &lateTOTPStore{}, &lockRaceStore{}
+	e, f := smsEnv(t, func(d *identity.Deps) {
 		d.Hasher = h
-		lt.Store, d.Store = d.Store, lt
+		lt.Store = d.Store
+		lr.Store, d.Store = lt, lr
 	})
-	return &reauthEnv{env: e, h: h, totp: lt}
+	return &reauthEnv{env: e, h: h, totp: lt, lock: lr, sms: f}
 }
 
 // failures is the lockout counter of userID.
@@ -153,6 +184,8 @@ func (e *reauthEnv) totpProof(t *testing.T, op rOperation, secret string, withPa
 //
 //   - an overload is no verdict: the bare request deadline after the whole
 //     budget (httpx: 503), no audit record of any action, nothing counted;
+//   - the right proof of an account that changed before the operation
+//     locked it is refused like a wrong one, and not counted (changed);
 //   - a wrong and a missing proof are 403 identity.reauth_failed /
 //     reauth_required and exactly one record each: the denied
 //     reauth_failed record of the operation by its actor (no second record
@@ -172,6 +205,10 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 	}
 	if f := e.failures(t, op.user); f != 0 {
 		t.Fatalf("%s: the overload counted as a wrong proof: failed_logins=%d", op.denied.Action, f)
+	}
+
+	for name, change := range accountChanges {
+		op.changed(t, e, name, change)
 	}
 
 	for _, refused := range []struct {
@@ -216,9 +253,73 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 	}
 }
 
+// accountChanges are what another request can do to an account while an
+// operation of its holder is under way (BE-269).
+var accountChanges = map[string]func(u *identity.User){
+	"another password": func(u *identity.User) { u.PasswordHash = "$argon2id$another" },
+	"no password":      func(u *identity.User) { u.PasswordHash = "" },
+	"suspended": func(u *identity.User) {
+		at := u.CreatedAt
+		u.Status, u.SuspendedAt = identity.StatusSuspended, &at
+	},
+}
+
+// changed calls op with the right proof while change, named name, commits
+// between the proof's check and the operation's write: 403
+// identity.reauth_failed, the operation's denied record and no other, no
+// failure counted, nobody told, no link issued. The account is then put
+// back.
+func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, change func(u *identity.User)) {
+	t.Helper()
+	e.clk.Advance(24 * time.Hour) // a new TOTP step (a code is accepted once) and full rate limits
+	before, err := e.store.User(t.Context(), op.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := before
+	change(&after)
+	ran := false
+	e.lock.arm(func() {
+		ran = true
+		if err := e.store.UpdateUser(t.Context(), after); err != nil {
+			t.Error(err)
+		}
+	})
+	n, tasks, events := len(e.audit.rows()), len(e.q.Tasks()), len(e.out.Events())
+	err = op.call(t.Context(), op.good())
+	if !ran {
+		t.Fatalf("%s: the account's row was not locked (%v)", op.denied.Action, err)
+	}
+	if !errors.Is(err, identity.ErrReauthFailed) {
+		t.Fatalf("%s, %s meanwhile: err %v, want %v", op.denied.Action, name, err, identity.ErrReauthFailed)
+	}
+	audittest.WantDenied(t, e.audit.rows()[n:], op.denied)
+	if f := e.failures(t, op.user); f != 0 {
+		t.Fatalf("%s, %s meanwhile: failed_logins=%d; the proof was not wrong", op.denied.Action, name, f)
+	}
+	if len(e.q.Tasks()) != tasks || len(e.out.Events()) != events {
+		t.Fatalf("%s, %s meanwhile: a notice or a link went out", op.denied.Action, name)
+	}
+	if err := e.store.UpdateUser(t.Context(), before); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // deniedRow is the denied record of act by actor on a resource.
 func deniedRow(act authz.Action, actor uuid.UUID, resType string, resID *uuid.UUID, meta map[string]any) audittest.Row {
 	return audittest.Row{Action: string(act), ActorUserID: &actor, ResourceType: resType, ResourceID: resID, Metadata: meta}
+}
+
+// phoneOperation is the R operation act, run by call, of a password account
+// with a verified number.
+func (e *reauthEnv) phoneOperation(t *testing.T, act authz.Action, call func(ctx context.Context, a authz.Actor, p identity.ReauthProof) error) rOperation {
+	t.Helper()
+	u := e.activeUser(t, "phone@example.com")
+	_, a := e.login(t, "phone@example.com", identity.ClientMobile)
+	e.verifiedPhone(t, e.sms, a, testPhone)
+	return e.password(rOperation{user: u.ID,
+		call:   func(ctx context.Context, p identity.ReauthProof) error { return call(ctx, a, p) },
+		denied: deniedRow(act, u.ID, "user", &u.ID, nil)})
 }
 
 func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
@@ -293,6 +394,51 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 					return err
 				},
 				denied: deniedRow(authz.IdentityMfaRecoveryRegenerate, u.ID, "user", &u.ID, nil)}, secret, false)
+		}},
+		{"sendPhoneChangeCode", func(t *testing.T, e *reauthEnv) rOperation {
+			u := e.smsMFAUser(t, e.sms, "code@example.com", testPhone)
+			a := authz.Actor{Kind: authz.KindUser, UserID: u.ID, StudentStatus: authz.StudentNone}
+			return e.password(rOperation{user: u.ID,
+				call: func(ctx context.Context, p identity.ReauthProof) error {
+					_, err := e.svc.SendPhoneChangeCode(ctx, a, p)
+					return err
+				},
+				denied: deniedRow(authz.IdentityPhoneChange, u.ID, "user", &u.ID, map[string]any{"step": "phone_change_code"})})
+		}},
+		{"startPhoneVerification", func(t *testing.T, e *reauthEnv) rOperation {
+			u := e.activeUser(t, "number@example.com")
+			_, a := e.login(t, "number@example.com", identity.ClientMobile)
+			return e.password(rOperation{user: u.ID,
+				call: func(ctx context.Context, p identity.ReauthProof) error {
+					_, err := e.svc.StartPhoneVerification(ctx, a, testPhone, p, "")
+					return err
+				},
+				denied: deniedRow(authz.IdentityPhoneChange, u.ID, "user", &u.ID, nil)})
+		}},
+		{"removeMyPhone", func(t *testing.T, e *reauthEnv) rOperation {
+			return e.phoneOperation(t, authz.IdentityPhoneChange, func(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
+				return e.svc.RemovePhone(ctx, a, p, "")
+			})
+		}},
+		{"enableSmsMfa", func(t *testing.T, e *reauthEnv) rOperation {
+			return e.phoneOperation(t, authz.IdentitySmsMfaEnable, e.svc.EnableSMSMFA)
+		}},
+		{"disableSmsMfa MFA account", func(t *testing.T, e *reauthEnv) rOperation {
+			u := e.smsMFAUser(t, e.sms, "smsoff@example.com", testPhone)
+			a := authz.Actor{Kind: authz.KindUser, UserID: u.ID, StudentStatus: authz.StudentNone}
+			secret, _ := e.enableMFA(t, a)
+			return e.totpProof(t, rOperation{user: u.ID,
+				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.DisableSMSMFA(ctx, a, p, "") },
+				denied: deniedRow(authz.IdentitySmsMfaDisable, u.ID, "user", &u.ID, nil)}, secret, false)
+		}},
+		{"enableSmsPasswordReset", func(t *testing.T, e *reauthEnv) rOperation {
+			return e.phoneOperation(t, authz.IdentitySmsResetEnable, e.svc.EnableSMSReset)
+		}},
+		{"disableSmsPasswordReset", func(t *testing.T, e *reauthEnv) rOperation {
+			u, a := e.smsResetUser(t, e.sms, "resetoff@example.com", testPhone)
+			return e.password(rOperation{user: u.ID,
+				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.DisableSMSReset(ctx, a, p) },
+				denied: deniedRow(authz.IdentitySmsResetDisable, u.ID, "user", &u.ID, nil)})
 		}},
 		{"adminResetUserMfa", func(t *testing.T, e *reauthEnv) rOperation {
 			s := &staffEnv{env: e.env}

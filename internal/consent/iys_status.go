@@ -510,7 +510,7 @@ func (s *service) withdrawFromIYS(ctx context.Context, g Consent, st IYSState, r
 			meta["iys_source"] = st.Source
 		}
 		out, err = s.recordWith(ctx, RecordInput{UserID: g.UserID, Purpose: g.PurposeCode, Action: Withdrawn, Channel: ChannelIYS},
-			authz.SystemActor(StatusSyncJobName), meta)
+			authz.SystemActor(StatusSyncJobName), recordOptions{meta: meta})
 		return err
 	})
 	if err != nil || out.ID == uuid.Nil() {

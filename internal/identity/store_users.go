@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"time"
 	"uuid"
 
 	"koro/internal/platform/civil"
@@ -35,6 +36,19 @@ type userStore interface {
 	// never writes it). An account that has one, a tombstone and a missing
 	// row are false.
 	SetBirthDate(ctx context.Context, id uuid.UUID, d civil.Date) (bool, error)
+	// SetOwnerSince marks the unverified account id as taken over at at by
+	// the owner of its address and clears its birth date, the registration's
+	// (BE-269; UpdateUser writes neither), and reports whether it did: once
+	// per account, and only while it is pending_email.
+	SetOwnerSince(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
+	// SetPersona writes the signup persona of an account whose owner took
+	// it over and has not confirmed its details yet, and reports whether it
+	// did. Any other account keeps its persona (false), a tombstone too.
+	SetPersona(ctx context.Context, id uuid.UUID, p Persona) (bool, error)
+	// ConfirmOwner records at at that the owner who took the account over
+	// confirmed its names and persona, and reports whether it did: once,
+	// after SetOwnerSince; false for any other account and a tombstone.
+	ConfirmOwner(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
 	// SearchUsers returns up to q.Limit accounts newest first (id DESC)
 	// after q.After: by exact normalized e-mail, by a fragment of the name
 	// (koro_norm, users_name_trgm_idx; tombstones excluded) or all of them,

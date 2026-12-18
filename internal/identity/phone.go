@@ -167,25 +167,25 @@ func (s *service) SendPhoneChangeCode(ctx context.Context, a authz.Actor, proof 
 		return SMSCodeSent{}, ErrPhoneNotVerified
 	}
 	step := map[string]any{"step": stepPhoneChangeCode}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, step))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, step))
 	if err != nil {
 		return SMSCodeSent{}, err
 	}
-	if !p.asksChangeCode(kind) {
+	if !p.asksChangeCode(pr.kind) {
 		return SMSCodeSent{}, ErrPhoneCodeNotRequired
 	}
 	if err := s.limitSMS(ctx, a.UserID, SMSPhoneChange, p.Number); err != nil {
 		return SMSCodeSent{}, err
 	}
 	var sent SMSCodeSent
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		c, err := s.issueSMSCode(ctx, a.UserID, SMSPhoneChange, p.Number, time.Time{})
 		if err != nil {
 			return err
 		}
 		sent = SMSCodeSent{ExpiresAt: c.ExpiresAt, PhoneHint: MaskPhone(p.Number)}
 		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneChange, audit.Success, resourceUser, a.UserID, map[string]any{
-			"step": stepPhoneChangeCode, audit.MetaReauth: kind, "phone_hint": sent.PhoneHint, "sms_code_id": c.ID.String(),
+			"step": stepPhoneChangeCode, audit.MetaReauth: pr.kind, "phone_hint": sent.PhoneHint, "sms_code_id": c.ID.String(),
 		}).By(a))
 	})
 	if err != nil {
@@ -209,7 +209,7 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 	if err != nil {
 		return SMSCodeSent{}, invalid(ErrInvalidPhone, "body.phone", "must be a Turkish mobile number (+90 5XX XXX XX XX)")
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, nil))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return SMSCodeSent{}, err
 	}
@@ -217,7 +217,7 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 	if err != nil {
 		return SMSCodeSent{}, err
 	}
-	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPhoneChange, cur, kind, phoneCode)
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPhoneChange, cur, pr.kind, phoneCode)
 	if err != nil {
 		return SMSCodeSent{}, err
 	}
@@ -225,7 +225,7 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 		return SMSCodeSent{}, err
 	}
 	var sent SMSCodeSent
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 		}
 		sent = SMSCodeSent{ExpiresAt: c.ExpiresAt, PhoneHint: MaskPhone(number)}
 		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneChange, audit.Success, resourceUser, a.UserID, withChangeCode(
-			map[string]any{audit.MetaReauth: kind, "phone_hint": sent.PhoneHint, "sms_code_id": c.ID.String()}, changeCode)).By(a))
+			map[string]any{audit.MetaReauth: pr.kind, "phone_hint": sent.PhoneHint, "sms_code_id": c.ID.String()}, changeCode)).By(a))
 	})
 	if err != nil {
 		return SMSCodeSent{}, err
@@ -265,6 +265,10 @@ func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, r
 	}
 	var view PhoneView
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		// The account first, like every change of the number (whileProven).
+		if _, err := s.users().LockUser(ctx, a.UserID); err != nil {
+			return err
+		}
 		if owner, taken, err := s.phones().PhoneOwner(ctx, c.Number); err != nil {
 			return err
 		} else if taken && owner != a.UserID {
@@ -326,15 +330,15 @@ func (s *service) RemovePhone(ctx context.Context, a authz.Actor, proof ReauthPr
 	if !found {
 		return ErrPhoneNotVerified
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, nil))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPhoneChange, p, kind, phoneCode)
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPhoneChange, p, pr.kind, phoneCode)
 	if err != nil {
 		return err
 	}
-	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	return s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
 			return err
 		}
@@ -346,7 +350,7 @@ func (s *service) RemovePhone(ctx context.Context, a authz.Actor, proof ReauthPr
 		}
 		s.notifyPhone(ctx, a.UserID, NoticePhoneRemoved, MaskPhone(p.Number))
 		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneChange, audit.Success, resourceUser, a.UserID, withChangeCode(map[string]any{
-			audit.MetaReauth: kind, "phone_hint": MaskPhone(p.Number), "removed": true, "sms_mfa_was_on": p.SMSMFAEnabledAt != nil,
+			audit.MetaReauth: pr.kind, "phone_hint": MaskPhone(p.Number), "removed": true, "sms_mfa_was_on": p.SMSMFAEnabledAt != nil,
 			"sms_reset_was_on": p.SMSResetEnabledAt != nil,
 		}, changeCode)).By(a))
 	})
@@ -381,11 +385,11 @@ func (s *service) EnableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthP
 	if p.SMSMFAEnabledAt != nil {
 		return nil
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsMfaEnable, resourceUser, &a.UserID, nil))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsMfaEnable, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	return s.setSMSMFA(ctx, a, true, kind, p, uuid.Nil())
+	return s.setSMSMFA(ctx, a, true, pr, p, uuid.Nil())
 }
 
 // DisableSMSMFA implements Service (disableSmsMfa, R): the SMS second step
@@ -402,22 +406,22 @@ func (s *service) DisableSMSMFA(ctx context.Context, a authz.Actor, proof Reauth
 	if !found || p.SMSMFAEnabledAt == nil {
 		return nil
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsMfaDisable, resourceUser, &a.UserID, nil))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsMfaDisable, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentitySmsMfaDisable, p, kind, phoneCode)
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentitySmsMfaDisable, p, pr.kind, phoneCode)
 	if err != nil {
 		return err
 	}
-	return s.setSMSMFA(ctx, a, false, kind, p, changeCode)
+	return s.setSMSMFA(ctx, a, false, pr, p, changeCode)
 }
 
 // setSMSMFA turns the SMS second step of the caller (number p) on or off,
 // notifies and audits it. Turning it on closes the password reset by SMS and
 // an open verification of a new number, which was started without the code
 // of the current number. changeCode is consumed, the nil UUID: none.
-func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, kind string, p Phone, changeCode uuid.UUID) error {
+func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr proven, p Phone, changeCode uuid.UUID) error {
 	act, notice := authz.IdentitySmsMfaDisable, NoticeSMSMFADisabled
 	now := s.now()
 	var at *time.Time
@@ -425,7 +429,7 @@ func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, kind st
 		act, notice, at = authz.IdentitySmsMfaEnable, NoticeSMSMFAEnabled, &now
 	}
 	hint := MaskPhone(p.Number)
-	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err := s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
 			return err
 		}
@@ -446,7 +450,7 @@ func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, kind st
 		}
 		s.notifyPhone(ctx, a.UserID, notice, hint)
 		return s.d.Audit.Log(ctx, event(act, audit.Success, resourceUser, a.UserID, withChangeCode(
-			map[string]any{audit.MetaReauth: kind, "phone_hint": hint}, changeCode)).By(a))
+			map[string]any{audit.MetaReauth: pr.kind, "phone_hint": hint}, changeCode)).By(a))
 	})
 	if err != nil {
 		return err

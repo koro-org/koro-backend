@@ -10,12 +10,9 @@ import (
 // addresses are never echoed.
 var (
 	// ErrInvalidCredentials: login failed. Unknown e-mail, wrong password,
-	// locked, suspended or erased account all give this one answer, after
-	// the same amount of work (05 §14.1, ASVS 6.3.8).
+	// unverified, locked, suspended or erased account all give this one
+	// answer, after the same work and time (05 §14.1, ASVS 6.3.8; BE-269).
 	ErrInvalidCredentials = problem.New(problem.Unauthenticated, "identity.invalid_credentials", "Invalid e-mail or password")
-	// ErrEmailNotVerified: a pending_email account with the right password
-	// (03 §2.2-3: such an account cannot open a session).
-	ErrEmailNotVerified = problem.New(problem.Forbidden, "identity.email_not_verified", "E-mail address not verified")
 	// ErrReauthRequired: an R operation without its proof (03 §6.2).
 	ErrReauthRequired = problem.New(problem.Forbidden, "identity.reauth_required", "Re-authentication required")
 	// ErrReauthFailed: a wrong proof. 403, not 401, so the client keeps
@@ -55,6 +52,11 @@ var (
 	// support (a data subject request), so nobody leaves the minor
 	// protections by editing it (BE-202).
 	ErrBirthDateLocked = problem.New(problem.Conflict, "identity.birth_date_locked", "Birth date cannot be changed")
+	// ErrPersonaLocked: updateMe with another signup_persona for an account
+	// whose details are its owner's. Only the owner who took an account over
+	// corrects it, until they confirm the details (getMe
+	// signup_details_unconfirmed; BE-269).
+	ErrPersonaLocked = problem.New(problem.Conflict, "identity.signup_persona_locked", "Signup persona cannot be changed")
 	// ErrInvalidBirthDate: a birth date in the future or before 1900.
 	ErrInvalidBirthDate = problem.New(problem.Invalid, "identity.invalid_birth_date", "Invalid birth date")
 	// ErrInvalidName: a first or last name that is empty, too long or

@@ -42,7 +42,7 @@ func (s *memStore) InsertTermsAcceptance(_ context.Context, t TermsAcceptance) (
 		return false, err
 	}
 	if slices.ContainsFunc(s.terms, func(o TermsAcceptance) bool {
-		return o.UserID == t.UserID && o.NoticeVersionID == t.NoticeVersionID
+		return o.UserID == t.UserID && o.NoticeVersionID == t.NoticeVersionID && o.AfterOwnerChange == t.AfterOwnerChange
 	}) {
 		return false, nil // terms_acceptances_user_notice_uq: ON CONFLICT DO NOTHING
 	}

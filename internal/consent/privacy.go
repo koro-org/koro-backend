@@ -76,6 +76,9 @@ func (p privacyProvider) Export(ctx context.Context, userID uuid.UUID) (privacy.
 		if t.RequestID != "" {
 			item["request_id"] = t.RequestID
 		}
+		if t.AfterOwnerChange { // the same version accepted before it may be somebody else's act (BE-269)
+			item["after_owner_change"] = true
+		}
 		out.Items = append(out.Items, item)
 	}
 	return out, nil

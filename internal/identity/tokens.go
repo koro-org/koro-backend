@@ -29,6 +29,10 @@ const (
 	// requested or done). Mechanism A without a topic: the payload holds
 	// the user ID and the notice kind only.
 	SendSecurityNoticeTaskName = "identity.send_security_notice"
+	// SendPromotionNoticeTaskName consumes identity.account_promoted: the
+	// security notice of an account the operator's bootstrap made an admin
+	// (BE-269).
+	SendPromotionNoticeTaskName = "identity.send_promotion_notice"
 )
 
 // Notice kinds of identity.security_notice.
@@ -44,6 +48,12 @@ const (
 	NoticeRecoveryCodeUsed         = "recovery_code_used"
 	NoticeRecoveryCodesRegenerated = "recovery_codes_regenerated"
 	NoticeMFAReset                 = "mfa_reset" // by a platform admin (k2)
+
+	// NoticeAccountPromoted: the operator's bootstrap made the account a
+	// platform admin and removed its password, two-step verification and
+	// phone number (BE-269). E-mail only: every session of the app is
+	// closed with it.
+	NoticeAccountPromoted = "account_promoted"
 )
 
 // Templates (internal/notify/templates/identity/, BE-001 R8).
@@ -60,11 +70,12 @@ var tokenTemplates = map[TokenPurpose]struct {
 }
 
 const (
-	// signupPasswordTemplate is the e-mail of a password reset token of an
-	// account that sets its password by link (BE-268): it finishes a
-	// sign-up whose address was registered more than once.
+	// signupPasswordTemplate is the e-mail of a password reset token that
+	// finishes a sign-up whose address was registered more than once
+	// (finishesSignUp; BE-268, BE-269).
 	signupPasswordTemplate = "identity.signup_password"
 	securityNoticeTemplate = "identity.security_notice"
+	promotionTemplate      = "identity.promotion_notice" // BE-269
 	mfaNoticeTemplate      = "identity.mfa_notice"
 	phoneNoticeTemplate    = "identity.phone_notice" // BE-172
 )
@@ -78,6 +89,7 @@ var noticeTemplates = map[string]string{
 	NoticePhoneVerified: phoneNoticeTemplate, NoticePhoneRemoved: phoneNoticeTemplate, NoticeSMSMFAEnabled: phoneNoticeTemplate,
 	NoticeSMSMFADisabled: phoneNoticeTemplate, NoticeSMSResetLimit: phoneNoticeTemplate,
 	NoticeSMSResetEnabled: phoneNoticeTemplate, NoticeSMSResetDisabled: phoneNoticeTemplate,
+	NoticeAccountPromoted: promotionTemplate,
 }
 
 // alertKinds are the security notice kinds that also go to the app (in-app
@@ -152,7 +164,11 @@ func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, 
 		// caller answers as before.
 		return EmailToken{}, nil
 	}
-	t.ExpiresAt = now.Add(linkTTL(purpose, cur))
+	signup, err := s.signupLink(ctx, purpose, cur)
+	if err != nil {
+		return EmailToken{}, err
+	}
+	t.ExpiresAt = now.Add(linkTTL(purpose, signup))
 	if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, purpose, now); err != nil {
 		return EmailToken{}, err
 	}
@@ -228,8 +244,12 @@ func (s *service) handleEmailTokenIssued(ctx context.Context, e domainevent.Enve
 	if !token.Verify(raw, t.TokenHash) {
 		return queue.Permanent(errors.New("identity: derived token does not match the stored hash (token keys changed)"))
 	}
+	signup, err := s.signupLink(ctx, t.Purpose, u)
+	if err != nil {
+		return err
+	}
 	template := tpl.template
-	if t.Purpose == PurposePasswordReset && u.setsPasswordByLink() {
+	if t.Purpose == PurposePasswordReset && signup {
 		template = signupPasswordTemplate // BE-268
 	}
 	to := u.Email
@@ -253,7 +273,6 @@ func (s *service) handleEmailTokenIssued(ctx context.Context, e domainevent.Enve
 	}
 	// BE-265: a sign-up link spends the sign-up e-mail budget; when it is
 	// spent, the e-mail waits in the queue (until its token expires).
-	signup := signupLink(t.Purpose, u)
 	if signup {
 		if send, err := s.takeSignupBudget(ctx, SignupEmailVerify, t.ID); !send {
 			return err // a deferral, a retry, or nil: dropped
@@ -279,6 +298,23 @@ func (s *service) handleSecurityNotice(ctx context.Context, payload []byte) erro
 	if err := json.Unmarshal(payload, &n); err != nil || n.UserID == uuid.Nil() || n.Ref == uuid.Nil() {
 		return queue.Permanent(fmt.Errorf("identity: security notice payload: %w", errors.Join(err, errors.New("missing ids"))))
 	}
+	return s.sendSecurityNotice(ctx, n)
+}
+
+// handleAccountPromoted is the identity.send_promotion_notice handler
+// (identity.account_promoted): the operator's bootstrap runs without a
+// queue, so its notice leaves through the outbox. Idempotent: notify
+// deduplicates on the role assignment.
+func (s *service) handleAccountPromoted(ctx context.Context, e domainevent.Envelope) error {
+	p, err := domainevent.Decode[domainevent.IdentityAccountPromoted](e)
+	if err != nil {
+		return queue.Permanent(err)
+	}
+	return s.sendSecurityNotice(ctx, securityNotice{UserID: p.UserID, Kind: NoticeAccountPromoted, Ref: p.AssignmentID})
+}
+
+// sendSecurityNotice sends the messages of n to its account.
+func (s *service) sendSecurityNotice(ctx context.Context, n securityNotice) error {
 	tpl, ok := noticeTemplates[n.Kind]
 	if !ok {
 		return queue.Permanent(fmt.Errorf("identity: unknown security notice %q", n.Kind))

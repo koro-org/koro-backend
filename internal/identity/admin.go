@@ -498,12 +498,12 @@ func (s *service) ResetUserMFA(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityUserResetMfa, resourceUser, &id, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityUserResetMfa, resourceUser, &id, nil))
 	if err != nil {
 		return nil, err
 	}
 	var pending *AccountActionRequest
-	err = s.d.Tx.WithSerializableTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithSerializableTx, func(ctx context.Context, _ User) error {
 		pending = nil
 		u, err := s.users().LockUser(ctx, id)
 		if err != nil {
@@ -548,7 +548,7 @@ func (s *service) ResetUserMFA(ctx context.Context, a authz.Actor, id uuid.UUID,
 		}
 		return s.d.Audit.Log(ctx, audit.Event{Action: string(authz.IdentityUserResetMfa), Outcome: audit.Success,
 			ResourceType: resourceUser, ResourceID: &u.ID, Reason: reason,
-			Metadata: fourEyesMeta(map[string]any{audit.MetaReauth: kind, "mfa_was_enabled": had, "sms_mfa_reset": smsWasOn, "sessions_revoked": n,
+			Metadata: fourEyesMeta(map[string]any{audit.MetaReauth: p.kind, "mfa_was_enabled": had, "sms_mfa_reset": smsWasOn, "sessions_revoked": n,
 				audit.MetaSubjectUserID: u.ID.String()}, req)}.By(a))
 	})
 	if err != nil {

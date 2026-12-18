@@ -450,6 +450,23 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		if ok, err := w.s.InsertTermsAcceptance(ctx, dup); err != nil || ok {
 			t.Fatalf("second acceptance of a version = %v, %v; want a no-op", ok, err)
 		}
+		// After an owner change (BE-269, 000217) the same version is accepted
+		// once more, in a row of its own.
+		taken := w.user(t)
+		before, after, repeated := row(taken, terms, 1), row(taken, terms, 2), row(taken, terms, 3)
+		after.AfterOwnerChange, repeated.AfterOwnerChange = true, true
+		for _, c := range []struct {
+			a    consent.TermsAcceptance
+			want bool
+		}{{before, true}, {after, true}, {repeated, false}} {
+			if ok, err := w.s.InsertTermsAcceptance(ctx, c.a); err != nil || ok != c.want {
+				t.Fatalf("acceptance around an owner change (%v) = %v, %v; want %v", c.a.AfterOwnerChange, ok, err, c.want)
+			}
+		}
+		if rows, err := w.s.TermsAcceptancesOf(ctx, taken); err != nil || len(rows) != 2 || rows[0].ID != before.ID || rows[0].AfterOwnerChange ||
+			rows[1].ID != after.ID || !rows[1].AfterOwnerChange {
+			t.Fatalf("acceptances around an owner change = %+v, %v", rows, err)
+		}
 		got, err := w.s.TermsAcceptancesOf(ctx, u)
 		if err != nil || len(got) != 2 || got[0].ID != first.ID || got[1].ID != second.ID {
 			t.Fatalf("TermsAcceptancesOf = %+v, %v; want oldest first", got, err)
@@ -517,6 +534,7 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 			row(users[0], email, consent.Granted, consent.ChannelWeb, 1),
 			row(users[1], email, consent.Granted, consent.ChannelWeb, 1),
 			row(users[1], email, consent.Withdrawn, consent.ChannelIYS, 2),
+			row(users[1], email, consent.Withdrawn, consent.ChannelSystem, 3), // 000217
 			row(users[2], email, consent.Granted, consent.ChannelWeb, 1),
 			row(users[2], email, consent.Withdrawn, consent.ChannelEmailLink, 2),
 			row(users[2], email, consent.Granted, consent.ChannelMobile, 3),

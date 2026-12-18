@@ -11,8 +11,9 @@ import (
 // main interface (05 §2.2: one embedded interface per aggregate).
 type TermsStore interface {
 	// InsertTermsAcceptance appends t; inserted=false (and no error) when
-	// the user already accepted that notice version
-	// (terms_acceptances_user_notice_uq): the earlier row stands. The store
+	// the user already accepted that notice version, before or after the
+	// owner change alike t (terms_acceptances_user_notice_uq, 000217): the
+	// earlier row stands. The store
 	// stamps created_at. A notice that is not a terms of use, or whose body
 	// digest is not t.TextSHA256, is a conflict (terms_acceptances_notice_fkey).
 	InsertTermsAcceptance(ctx context.Context, t TermsAcceptance) (inserted bool, err error)

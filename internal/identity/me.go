@@ -10,27 +10,34 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/civil"
+	"koro/internal/platform/problem"
 	"koro/internal/platform/textx"
 )
 
 // Me is getMe (04 §V.1, identity part): the account, the actor's roles and
 // the menu hints. Student profile sections belong to students (BE-022).
 type Me struct {
-	UserID          uuid.UUID
-	Email           string
-	FirstName       string
-	LastName        string
-	Locale          string
-	Persona         Persona
-	MFAEnabled      bool
-	EmailVerifiedAt *time.Time
-	BirthDate       *civil.Date
+	UserID    uuid.UUID
+	Email     string
+	FirstName string
+	LastName  string
+	Locale    string
+	Persona   Persona
+	// DetailsUnconfirmed: the owner of the address took the account over
+	// from a registration that may not be theirs (owner_change.go, BE-269):
+	// the names and the persona may be somebody else's, and the persona may
+	// be corrected, until the owner confirms them (MePatch.ConfirmDetails).
+	DetailsUnconfirmed bool
+	MFAEnabled         bool
+	EmailVerifiedAt    *time.Time
+	BirthDate          *civil.Date
 	// IsMinor: the minor protections apply (MinorProtected: under 18, or a
 	// student whose birth date is unknown).
 	IsMinor bool
-	// BirthDateRequired: a student (verified or lapsed) without a birth
-	// date. The client asks for it (updateMe) before anything else; until
-	// then the account is protected as a minor (Q-52, BE-202).
+	// BirthDateRequired: a student (verified, lapsed or signed up as one,
+	// BE-269) without a birth date. The client asks for it (updateMe) before
+	// anything else; until then the account is protected as a minor (Q-52,
+	// BE-202).
 	BirthDateRequired bool
 	StudentStatus     authz.StudentStatus
 	UniversityID      *uuid.UUID
@@ -59,6 +66,15 @@ type MePatch struct {
 	// the same date again changes nothing, another is 409
 	// identity.birth_date_locked.
 	BirthDate *civil.Date
+	// Persona corrects the signup persona of an account its owner took over
+	// (Me.DetailsUnconfirmed, BE-269); another one on any other account is
+	// 409 identity.signup_persona_locked. The terms of use of the new
+	// audience apply at once.
+	Persona *Persona
+	// ConfirmDetails: the owner confirms the names and the persona, as they
+	// are after this patch. It ends Me.DetailsUnconfirmed and with it the
+	// correction of the persona; on any other account it changes nothing.
+	ConfirmDetails bool
 }
 
 // Me implements Service (getMe).
@@ -77,7 +93,7 @@ func (s *service) Me(ctx context.Context, a authz.Actor) (Me, error) {
 // (updateMe may just have set the birth date) and the actor's student
 // status; the menu hints follow them.
 func (s *service) me(ctx context.Context, u User, a authz.Actor) (Me, error) {
-	student := WasStudent(a.StudentStatus)
+	student := u.countsAsStudent(WasStudent(a.StudentStatus))
 	a.IsMinor = MinorProtected(u.BirthDate, student, s.now())
 	terms, err := s.termsState(ctx, u)
 	if err != nil {
@@ -89,7 +105,7 @@ func (s *service) me(ctx context.Context, u User, a authz.Actor) (Me, error) {
 	}
 	return Me{
 		UserID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale,
-		Persona: u.Persona, MFAEnabled: u.MFAEnabled, EmailVerifiedAt: u.EmailVerifiedAt, BirthDate: u.clone().BirthDate,
+		Persona: u.Persona, DetailsUnconfirmed: u.detailsUnconfirmed(), MFAEnabled: u.MFAEnabled, EmailVerifiedAt: u.EmailVerifiedAt, BirthDate: u.clone().BirthDate,
 		IsMinor: a.IsMinor, BirthDateRequired: student && u.BirthDate == nil, StudentStatus: a.StudentStatus, UniversityID: a.UniversityID,
 		UniversityName: s.universityName(ctx, a.UniversityID),
 		Memberships:    slices.Clone(a.Memberships), PlatformRoles: slices.Clone(a.PlatformRoles),
@@ -113,13 +129,14 @@ func (s *service) universityName(ctx context.Context, id *uuid.UUID) string {
 	return names[*id]
 }
 
-// UpdateMe implements Service (updateMe): names, locale and, once, the
-// birth date.
+// UpdateMe implements Service (updateMe): names, locale, once the birth
+// date and, after an owner change, the signup persona until the owner
+// confirms the details.
 func (s *service) UpdateMe(ctx context.Context, a authz.Actor, p MePatch) (Me, error) {
 	if err := authz.Can(ctx, a, authz.IdentityAccountUpdateOwn, ownUser(a)); err != nil {
 		return Me{}, err
 	}
-	if p.FirstName == nil && p.LastName == nil && p.Locale == nil && p.BirthDate == nil {
+	if p.FirstName == nil && p.LastName == nil && p.Locale == nil && p.BirthDate == nil && p.Persona == nil && !p.ConfirmDetails {
 		return Me{}, ErrEmptyPatch
 	}
 	var first, last string
@@ -144,8 +161,13 @@ func (s *service) UpdateMe(ctx context.Context, a authz.Actor, p MePatch) (Me, e
 			return Me{}, err
 		}
 	}
+	if p.Persona != nil {
+		if _, ok := personaAudience[*p.Persona]; !ok {
+			return Me{}, invalid(problem.ErrValidation, "body.signup_persona", "must be student, company, university or club")
+		}
+	}
 	var out User
-	var localeChanged bool
+	var termsChanged bool // the terms in force for the account may be others
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		u, err := s.users().LockUser(ctx, a.UserID)
 		if err != nil {
@@ -159,13 +181,13 @@ func (s *service) UpdateMe(ctx context.Context, a authz.Actor, p MePatch) (Me, e
 			u.LastName, fields = last, append(fields, "last_name")
 		}
 		if p.Locale != nil && *p.Locale != u.Locale {
-			u.Locale, fields, localeChanged = *p.Locale, append(fields, "locale"), true
+			u.Locale, fields, termsChanged = *p.Locale, append(fields, "locale"), true
 		}
 		birth, err := newBirthDate(u, p.BirthDate)
 		if err != nil {
 			return err
 		}
-		if len(fields) > 0 { // UpdateUser never writes the birth date
+		if len(fields) > 0 { // UpdateUser writes neither the birth date nor the persona
 			if err := s.users().UpdateUser(ctx, u); err != nil {
 				return err
 			}
@@ -179,6 +201,23 @@ func (s *service) UpdateMe(ctx context.Context, a authz.Actor, p MePatch) (Me, e
 			}
 			u.BirthDate, fields = p.BirthDate, append(fields, "birth_date")
 		}
+		if p.Persona != nil && *p.Persona != u.Persona {
+			switch set, err := s.users().SetPersona(ctx, u.ID, *p.Persona); {
+			case err != nil:
+				return err
+			case !set: // the registration is the owner's, or its details are confirmed
+				return ErrPersonaLocked
+			}
+			u.Persona, fields, termsChanged = *p.Persona, append(fields, "signup_persona"), true
+		}
+		if p.ConfirmDetails && u.detailsUnconfirmed() {
+			now := s.now()
+			if set, err := s.users().ConfirmOwner(ctx, u.ID, now); err != nil {
+				return err
+			} else if set {
+				u.OwnerConfirmedAt, fields = &now, append(fields, "signup_details_confirmed")
+			}
+		}
 		out = u
 		if len(fields) == 0 {
 			return nil
@@ -189,7 +228,7 @@ func (s *service) UpdateMe(ctx context.Context, a authz.Actor, p MePatch) (Me, e
 	if err != nil {
 		return Me{}, err
 	}
-	if localeChanged { // the terms in force may be another language's version (BE-124)
+	if termsChanged { // another language's or audience's version may be in force (BE-124)
 		s.gate.forget(a.UserID)
 	}
 	return s.me(ctx, out, a)
@@ -212,7 +251,7 @@ func newBirthDate(u User, d *civil.Date) (bool, error) {
 
 func (s *service) summary(u User, student bool) UserSummary {
 	return UserSummary{ID: u.ID, Status: u.Status, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale,
-		IsMinor: MinorProtected(u.BirthDate, student, s.now())}
+		IsMinor: MinorProtected(u.BirthDate, u.countsAsStudent(student), s.now())}
 }
 
 // summaries completes us with the age facts: an account without a birth

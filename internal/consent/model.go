@@ -221,6 +221,9 @@ type Channel string
 // recipient gave İYS directly (or through another brand channel İYS
 // records), written by consent.iys_status_sync (BE-103, T-312; 000143). An
 // İYS approval never becomes a Koro grant: the grant needs the shown text.
+// ChannelSystem is withdrawal-only as well: Koro itself ended a consent of
+// a registration nobody proved to be the address owner's
+// (WithdrawUnproven, BE-269; 000217), the only writer of the channel.
 const (
 	ChannelWeb       Channel = "web"
 	ChannelMobile    Channel = "mobile"
@@ -228,6 +231,7 @@ const (
 	ChannelAdmin     Channel = "admin"
 	ChannelImport    Channel = "import"
 	ChannelIYS       Channel = "iys"
+	ChannelSystem    Channel = "system"
 )
 
 // Consent is one consents row (02 §4.3, append-only).
@@ -257,8 +261,9 @@ func (c Consent) clone() Consent {
 //
 //	held ──► pending        the recipient verified the address (released; BE-267)
 //	  ╲
-//	   ► cancelled          the account was erased first, a later act superseded it, or
-//	                        the approval is too late for İYS (terminal; BE-271)
+//	   ► cancelled          the account was erased first, a later act superseded it, the
+//	                        approval is too late for İYS (BE-271), or the consent was not
+//	                        shown to be the address owner's (BE-269; terminal)
 //	pending ──► sent        İYS accepted the record (terminal)
 //	   │   ╲
 //	   │    ► skipped       no real İYS client configured (terminal; dev)

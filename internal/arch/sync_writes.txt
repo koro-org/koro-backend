@@ -27,6 +27,11 @@ identity  -> consent.TermsLedger.RecordTerms
 # BE-268 (rationale for 01 §6.3 in the BE-268 ticket's doc patch): a registration that supersedes an unverified
 # account does the same in its own transaction, for the account it turns into a tombstone.
 identity  -> consent.IYSHolds.CancelHeldIYS
+# BE-269 (T-469; rationale for 01 §6.3 in the BE-269 ticket's doc patch): a mailed link that opens an unverified
+# account without the password of its registration hands it to the owner of the address; the consents that
+# registration recorded are withdrawn in the transaction that opens the account, so the owner never holds an account
+# with a consent somebody else gave, nor is a consent withdrawn for an account that did not open.
+identity  -> consent.RegistrationConsents.WithdrawUnproven
 
 # Targeted post publication (feed) and dispatch quota (outreach).
 feed      -> entitlements.Entitlements.Consume

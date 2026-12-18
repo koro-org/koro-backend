@@ -86,7 +86,7 @@ func TestRegister_PendingAddress_NewRegistrationReplacesTheOld(t *testing.T) {
 	}
 	firstLink := e.lastToken(t, "identity.verify_email")
 	// An unverified account cannot sign in: it never had a session.
-	problemtest.WantErr(t, e.signIn(t, address, otherPassword), identity.ErrEmailNotVerified)
+	problemtest.WantErr(t, e.signIn(t, address, otherPassword), identity.ErrInvalidCredentials)
 
 	if err := e.svc.Register(ctx, anon, e.registration(address)); err != nil {
 		t.Fatal(err)

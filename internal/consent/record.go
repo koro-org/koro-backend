@@ -122,15 +122,26 @@ func (s *service) RecordMine(ctx context.Context, a authz.Actor, in MyConsent) (
 // contact_info_share withdrawal) and, for a requires_iys purpose, the İYS
 // submission.
 func (s *service) record(ctx context.Context, in RecordInput, by authz.Actor) (Consent, error) {
-	return s.recordWith(ctx, in, by, nil)
+	return s.recordWith(ctx, in, by, recordOptions{})
 }
 
-// recordWith is record with extra audit metadata (IDs and codes only). A
+// recordOptions are what the platform's own records (İYS, WithdrawUnproven)
+// add to a record.
+type recordOptions struct {
+	// meta is extra audit metadata (IDs and codes only).
+	meta map[string]any
+	// iysNone, when set, is why İYS is owed no record of the act of a
+	// requires_iys purpose: its submission is written cancelled with it as
+	// last_error, so nothing is sent and the row says why.
+	iysNone string
+}
+
+// recordWith is record with the options of a record of the platform. A
 // withdrawal through ChannelIYS came from İYS (consent.iys_status_sync,
 // BE-103): İYS already holds the refusal, so no İYS submission and no
 // consent.recorded event are written for it (only requires_iys purposes
 // come from İYS, and no consumer but consent.submit_iys acts on them).
-func (s *service) recordWith(ctx context.Context, in RecordInput, by authz.Actor, meta map[string]any) (Consent, error) {
+func (s *service) recordWith(ctx context.Context, in RecordInput, by authz.Actor, o recordOptions) (Consent, error) {
 	if in.UserID == uuid.Nil() {
 		return Consent{}, errors.New("consent: record without a user")
 	}
@@ -149,21 +160,23 @@ func (s *service) recordWith(ctx context.Context, in RecordInput, by authz.Actor
 		c := Consent{
 			ID: uuid.NewV7(), UserID: in.UserID, PurposeCode: p.Code, Action: in.Action,
 			NoticeVersionID: in.NoticeVersionID, TextSHA256: in.TextSHA256, ScopeType: p.ScopeType, ScopeID: in.ScopeID,
-			Channel: in.Channel, IP: canonicalIP(httpx.ClientIPFrom(ctx)), UserAgent: cut(httpx.UserAgentFrom(ctx), maxUserAgent),
-			OccurredAt: s.now(),
+			Channel: in.Channel, OccurredAt: s.now(),
+		}
+		if c.Channel != ChannelSystem { // not an act of whoever made the request (BE-269)
+			c.IP, c.UserAgent = canonicalIP(httpx.ClientIPFrom(ctx)), cut(httpx.UserAgentFrom(ctx), maxUserAgent)
 		}
 		if err := s.consents().InsertConsent(ctx, c); err != nil {
 			return err
 		}
 		ev := recordEvent(c, by)
-		for k, v := range meta {
+		for k, v := range o.meta {
 			ev.Metadata[k] = v
 		}
 		if err := s.d.Audit.Log(ctx, ev); err != nil {
 			return err
 		}
 		if c.Channel != ChannelIYS {
-			if err := s.emitRecorded(ctx, p, c); err != nil {
+			if err := s.emitRecorded(ctx, p, c, o.iysNone); err != nil {
 				return err
 			}
 		}
@@ -195,7 +208,7 @@ func (s *service) check(ctx context.Context, p PurposeDef, in RecordInput) error
 		return invalid(ErrNotConsentBased, "body.purpose_code", "rests on "+string(p.LegalBasis))
 	}
 	switch in.Channel {
-	case ChannelWeb, ChannelMobile, ChannelEmailLink, ChannelAdmin, ChannelImport, ChannelIYS:
+	case ChannelWeb, ChannelMobile, ChannelEmailLink, ChannelAdmin, ChannelImport, ChannelIYS, ChannelSystem:
 	default:
 		return fmt.Errorf("consent: unknown channel %q", in.Channel)
 	}
@@ -217,7 +230,7 @@ func (s *service) check(ctx context.Context, p PurposeDef, in RecordInput) error
 			return invalid(ErrPurposeInactive, "body.purpose_code", "is not active")
 		case in.Minor && p.minorRestricted():
 			return ErrMinorRestricted
-		case in.Channel == ChannelEmailLink, in.Channel == ChannelIYS:
+		case in.Channel == ChannelEmailLink, in.Channel == ChannelIYS, in.Channel == ChannelSystem:
 			return ErrChannelNotAllowed // withdrawal-only channels
 		case s.iysGateClosed(p):
 			return ErrIYSUnavailable
@@ -302,21 +315,25 @@ func recordEvent(c Consent, by authz.Actor) audit.Event {
 // A requires_iys purpose also gets its İYS submission, in the same
 // transaction: pending when the subject's address is verified, held
 // otherwise (BE-267: a registration records its consents before anyone
-// proved the address; user.email_verified releases them).
-func (s *service) emitRecorded(ctx context.Context, p PurposeDef, c Consent) error {
+// proved the address; user.email_verified releases them), cancelled when
+// iysNone says why İYS is owed nothing (recordOptions).
+func (s *service) emitRecorded(ctx context.Context, p PurposeDef, c Consent, iysNone string) error {
 	if p.RequiresIYS {
 		if p.IYSChannel == nil {
 			return fmt.Errorf("consent: purpose %s requires İYS without a channel", p.Code)
 		}
-		st, err := s.recipientState(ctx, c.UserID)
-		if err != nil {
-			return err
+		sub := Submission{ID: uuid.NewV7(), ConsentID: c.ID, Channel: *p.IYSChannel, Status: SubmissionPending}
+		if iysNone != "" {
+			sub.Status, sub.LastError = SubmissionCancelled, &iysNone
+		} else {
+			st, err := s.recipientState(ctx, c.UserID)
+			if err != nil {
+				return err
+			}
+			if st != RecipientVerified {
+				sub.Status = SubmissionHeld
+			}
 		}
-		status := SubmissionPending
-		if st != RecipientVerified {
-			status = SubmissionHeld
-		}
-		sub := Submission{ID: uuid.NewV7(), ConsentID: c.ID, Channel: *p.IYSChannel, Status: status}
 		if err := s.submissions().InsertSubmission(ctx, sub); err != nil {
 			return err
 		}

@@ -333,14 +333,14 @@ func (s *service) recordSignupConsents(ctx context.Context, u User, grants []Con
 // address. An active owner learns about it by e-mail (04 §2.1), a
 // suspended one gets nothing, and neither gets a second account.
 //
-// An unverified account gives way to the registration (BE-268):
-// supersedePending ends it and replace=true asks the caller to open the
-// account of next, the new registration's ID, in its place and to mail its
-// link. That happens once per address: an account that waits for the link
-// that sets its password stays as it is and gets a fresh link. Neither
-// touches a link that was sent before unless the new one goes out: past
-// the source's share of the sign-up e-mails (BE-265) the waiting link
-// stays alive and the account only loses the password of its form.
+// An unverified account gives way to the registration (BE-268), every time
+// (BE-269: the details of an earlier registration never stand in the way of
+// a later one's): supersedePending ends it and replace=true asks the caller
+// to open the account of next, the new registration's ID, in its place and
+// to mail its link. No link that was sent before is touched unless the new
+// one goes out: past the source's share of the sign-up e-mails (BE-265) the
+// waiting account and its link stay, and the account only loses the
+// password of its form.
 func (s *service) registerTaken(ctx context.Context, u User, next uuid.UUID) (replace bool, err error) {
 	if u.Status == StatusPendingEmail {
 		// Locked and read again: a confirmation or another registration
@@ -356,16 +356,11 @@ func (s *service) registerTaken(ctx context.Context, u User, next uuid.UUID) (re
 	}
 	switch u.Status {
 	case StatusPendingEmail:
-		mail := s.signupSourceAllows(ctx, SignupEmailVerify)
 		switch {
-		case !u.setsPasswordByLink() && mail:
+		case s.signupSourceAllows(ctx, SignupEmailVerify):
 			return true, s.supersedePending(ctx, u, next)
 		case !u.setsPasswordByLink():
 			return false, s.voidPassword(ctx, u)
-		case mail:
-			if _, err := s.issueToken(ctx, u, PurposePasswordReset, ""); err != nil {
-				return false, err
-			}
 		}
 	case StatusActive:
 		if s.signupSourceAllows(ctx, SignupEmailAttempt) { // BE-265: the source's share of the budget
@@ -428,27 +423,56 @@ func (s *service) voidPendingPassword(ctx context.Context, normalized string) {
 // unverified account never signed in (sessions.go): it has no session,
 // second factor, phone or student verification to carry over.
 func (s *service) supersedePending(ctx context.Context, old User, next uuid.UUID) error {
-	if _, err := s.subjects().DeleteUserEmailTokens(ctx, old.ID); err != nil {
-		return err
-	}
-	if _, err := s.subjects().EraseUser(ctx, old.ID, s.now()); err != nil {
+	if err := endPending(ctx, s.subjects(), old.ID, s.now()); err != nil {
 		return err
 	}
 	if err := s.cancelHeldIYS(ctx, old.ID); err != nil {
 		return err
 	}
-	return s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Success, resourceUser, old.ID,
-		map[string]any{"result": "superseded", "superseded_by": next.String()}))
+	return s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Success, resourceUser, old.ID, supersededMeta(next)))
+}
+
+// endPending turns the unverified account id, locked by its caller, into
+// the tombstone of an erasure and deletes the links it was sent
+// (supersedePending; the operator's bootstrap).
+func endPending(ctx context.Context, st subjectStore, id uuid.UUID, at time.Time) error {
+	if _, err := st.DeleteUserEmailTokens(ctx, id); err != nil {
+		return err
+	}
+	_, err := st.EraseUser(ctx, id, at)
+	return err
+}
+
+// supersededMeta is the audit metadata of an unverified account that gave
+// way to the account next.
+func supersededMeta(next uuid.UUID) map[string]any {
+	return map[string]any{"result": "superseded", "superseded_by": next.String()}
 }
 
 // setsPasswordByLink reports whether u is an unverified account without a
 // password (BE-268): its address was registered more than once, so it waits
 // for the link that sets its password (a password reset link, which also
-// proves the address; signupPasswordTemplate). A verification link it was
-// sent before still proves the address, and leaves the password to a
-// password reset.
+// proves the address; signupPasswordTemplate).
 func (u User) setsPasswordByLink() bool {
 	return u.Status == StatusPendingEmail && u.PasswordHash == ""
+}
+
+// finishesSignUp reports whether a mailed link that sets the password of u
+// finishes a sign-up: u waits for its first one (setsPasswordByLink), or a
+// verification link sent before the form's password was voided opened it
+// without one (BE-269, owner_change.go). An account that holds a platform
+// role has left the sign-up: its password reset is an ordinary one, never
+// held back by the sign-up e-mail budget (the operator's bootstrap removes
+// the password of the account it promotes).
+func (s *service) finishesSignUp(ctx context.Context, u User) (bool, error) {
+	if u.setsPasswordByLink() {
+		return true, nil
+	}
+	if u.PasswordHash != "" || u.Status != StatusActive || u.OwnerSince == nil {
+		return false, nil
+	}
+	roles, err := s.roles().PlatformRoles(ctx, u.ID)
+	return len(roles) == 0, err
 }
 
 // checkConsents validates the registration consents against the consent

@@ -109,12 +109,12 @@ func (s *service) GrantPlatformRole(ctx context.Context, a authz.Actor, in RoleG
 	if err != nil {
 		return RoleAssignment{}, err
 	}
-	kind, err := s.reauth(ctx, a, in.Proof, reauthDenied(authz.IdentityPlatformRoleGrant, resourceRole, nil, map[string]any{"step": "request"}))
+	p, err := s.reauth(ctx, a, in.Proof, reauthDenied(authz.IdentityPlatformRoleGrant, resourceRole, nil, map[string]any{"step": "request"}))
 	if err != nil {
 		return RoleAssignment{}, err
 	}
 	var out RoleAssignment
-	err = s.d.Tx.WithSerializableTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithSerializableTx, func(ctx context.Context, _ User) error {
 		u, err := s.users().User(ctx, in.UserID)
 		switch {
 		case isNotFound(err):
@@ -156,7 +156,7 @@ func (s *service) GrantPlatformRole(ctx context.Context, a authz.Actor, in RoleG
 		out = ra
 		s.alertAdmins(ctx, ra.ID, alert)
 		return s.auditRole(ctx, a, authz.IdentityPlatformRoleGrant, ra, reason, map[string]any{
-			audit.MetaReauth: kind, "result": string(ra.Status), "sessions_revoked": n})
+			audit.MetaReauth: p.kind, "result": string(ra.Status), "sessions_revoked": n})
 	})
 	if err != nil {
 		return RoleAssignment{}, err
@@ -172,12 +172,12 @@ func (s *service) ApprovePlatformRole(ctx context.Context, a authz.Actor, id uui
 	if err := authz.Can(ctx, a, authz.IdentityPlatformRoleGrant, roleGate(id)); err != nil {
 		return RoleAssignment{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPlatformRoleGrant, resourceRole, &id, map[string]any{"step": "approve"}))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPlatformRoleGrant, resourceRole, &id, map[string]any{"step": "approve"}))
 	if err != nil {
 		return RoleAssignment{}, err
 	}
 	var out RoleAssignment
-	err = s.d.Tx.WithSerializableTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithSerializableTx, func(ctx context.Context, _ User) error {
 		ra, err := s.roles().LockRoleAssignment(ctx, id)
 		if err != nil {
 			return err
@@ -218,7 +218,7 @@ func (s *service) ApprovePlatformRole(ctx context.Context, a authz.Actor, id uui
 		}
 		out = ra
 		s.alertAdmins(ctx, ra.ID, AlertRoleGranted)
-		meta := map[string]any{audit.MetaReauth: kind, "result": "approved", "sessions_revoked": n}
+		meta := map[string]any{audit.MetaReauth: p.kind, "result": "approved", "sessions_revoked": n}
 		if ra.RequestedBy != nil {
 			meta["requested_by"] = ra.RequestedBy.String()
 		}
@@ -241,12 +241,12 @@ func (s *service) RevokePlatformRole(ctx context.Context, a authz.Actor, id uuid
 	if err != nil {
 		return RoleAssignment{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPlatformRoleRevoke, resourceRole, &id, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPlatformRoleRevoke, resourceRole, &id, nil))
 	if err != nil {
 		return RoleAssignment{}, err
 	}
 	var out RoleAssignment
-	err = s.d.Tx.WithSerializableTx(ctx, func(ctx context.Context) error {
+	err = s.whileProven(ctx, p, s.d.Tx.WithSerializableTx, func(ctx context.Context, _ User) error {
 		ra, err := s.roles().LockRoleAssignment(ctx, id)
 		if err != nil {
 			return err
@@ -292,7 +292,7 @@ func (s *service) RevokePlatformRole(ctx context.Context, a authz.Actor, id uuid
 		}
 		out = ra
 		s.alertAdmins(ctx, ra.ID, alert)
-		meta := map[string]any{audit.MetaReauth: kind, "result": string(ra.Status), "sessions_revoked": n}
+		meta := map[string]any{audit.MetaReauth: p.kind, "result": string(ra.Status), "sessions_revoked": n}
 		if earlier != nil {
 			meta["revoke_requested_by"] = earlier.String()
 		}

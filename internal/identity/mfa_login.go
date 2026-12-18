@@ -3,8 +3,10 @@ package identity
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -22,6 +24,15 @@ import (
 // and answers its ID. completeMfaLogin takes the challenge (GETDEL) and
 // opens the session with mfa_verified_at only after a TOTP or recovery
 // code. A half-authenticated session never exists.
+//
+// A challenge stands for the password that passed the first step, so it
+// ends with that password (BE-269): it carries a mark of it (credentialMark),
+// which completeMfaLogin and sendMfaLoginSms compare with the account's
+// password now, and the session opens only if the account is active and the
+// password unchanged under the lock of its row (openSession). A change, a
+// reset, the operator's bootstrap that removes it and an erasure all hold
+// that lock, and all of them close the account's sessions: none opens
+// after them on an earlier password.
 const (
 	// ChallengeTTL is the lifetime of a login challenge.
 	ChallengeTTL = 5 * time.Minute
@@ -55,14 +66,32 @@ func (in MFALogin) factor() string {
 }
 
 // challenge is what the store keeps for a challenge (no secret: the user,
-// the client of the password step and the attempt count).
+// the client of the password step, the mark of its password and the attempt
+// count).
 type challenge struct {
-	UserID      uuid.UUID  `json:"user_id"`
-	Client      ClientKind `json:"client"`
-	DeviceLabel string     `json:"device_label,omitempty"`
-	ExpiresAt   time.Time  `json:"expires_at"`
-	Attempts    int        `json:"attempts"`
-	SMSSent     int        `json:"sms_sent,omitempty"` // codes sent by SMS for this challenge (BE-172)
+	UserID         uuid.UUID  `json:"user_id"`
+	Client         ClientKind `json:"client"`
+	DeviceLabel    string     `json:"device_label,omitempty"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	Attempts       int        `json:"attempts"`
+	SMSSent        int        `json:"sms_sent,omitempty"` // codes sent by SMS for this challenge (BE-172)
+	CredentialMark string     `json:"credential_mark"`    // credentialMark of the password step
+}
+
+// credentialMark binds challenge id to the stored password hash of its
+// account: the SHA-256 of both. The store holds neither the hash nor the
+// ID, so a mark tells nothing about the password and links no two
+// challenges.
+func credentialMark(id uuid.UUID, passwordHash string) string {
+	sum := sha256.Sum256(append(id[:], passwordHash...))
+	return hex.EncodeToString(sum[:])
+}
+
+// standsFor reports whether the challenge id still stands for u: an active
+// account with the password of the challenge's first step.
+func (c challenge) standsFor(id uuid.UUID, u User) bool {
+	return u.Status == StatusActive && u.PasswordHash != "" &&
+		subtle.ConstantTimeCompare([]byte(c.CredentialMark), []byte(credentialMark(id, u.PasswordHash))) == 1
 }
 
 // challengeKey is the store key of a challenge ID: its SHA-256, so the
@@ -87,23 +116,28 @@ func (s *service) beginMFA(ctx context.Context, u User, f loginFactors, client C
 	if err := s.challengesReady(); err != nil {
 		return LoginResult{}, err
 	}
+	password := u.PasswordHash
 	if newHash != "" {
 		err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-			cur, err := s.users().LockUser(ctx, u.ID)
-			if err != nil || cur.PasswordHash != u.PasswordHash {
+			cur, err := s.lockProven(ctx, u)
+			if err != nil {
 				return err
 			}
 			cur.PasswordHash = newHash
 			return s.users().UpdateUser(ctx, cur)
 		})
+		if errors.Is(err, errAccountChanged) {
+			return LoginResult{}, s.refuseSignIn(ctx, u, "")
+		}
 		if err != nil {
 			return LoginResult{}, err
 		}
+		password = newHash
 	}
 	// A random (v4) ID: the challenge is a short-lived bearer secret, so it
 	// must not be a time-ordered UUIDv7 (05 §9.1).
 	id := uuid.NewV4()
-	c := challenge{UserID: u.ID, Client: client, DeviceLabel: label, ExpiresAt: s.now().Add(ChallengeTTL)}
+	c := challenge{UserID: u.ID, Client: client, DeviceLabel: label, ExpiresAt: s.now().Add(ChallengeTTL), CredentialMark: credentialMark(id, password)}
 	b, err := json.Marshal(c)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("identity: challenge: %w", err)
@@ -119,8 +153,8 @@ func (s *service) beginMFA(ctx context.Context, u User, f loginFactors, client C
 }
 
 // CompleteMFALogin implements Service (completeMfaLogin). An unknown,
-// expired or used challenge and a wrong code give the same 401
-// identity.mfa_login_failed. A wrong code counts towards the account
+// expired or used challenge, one whose password changed since (standsFor)
+// and a wrong code give the same 401 identity.mfa_login_failed. A wrong code counts towards the account
 // lockout (checked before every verification and never reset by the
 // password step, so guessing locks the account with exponential back-off)
 // and the per-user reauth class; the challenge survives up to
@@ -159,7 +193,7 @@ func (s *service) CompleteMFALogin(ctx context.Context, a authz.Actor, in MFALog
 	case err != nil:
 		return LoginResult{}, err
 	}
-	if u.Status != StatusActive || u.locked(now) {
+	if !c.standsFor(in.ChallengeID, u) || u.locked(now) {
 		return LoginResult{}, ErrMFALoginFailed
 	}
 	f, err := s.secondFactors(ctx, u)
@@ -187,6 +221,9 @@ func (s *service) CompleteMFALogin(ctx context.Context, a authz.Actor, in MFALog
 			map[string]any{"mfa": kind}), u, key, c)
 	}
 	res, err := s.openSession(ctx, u, c.Client, c.DeviceLabel, "", kind)
+	if errors.Is(err, errAccountChanged) {
+		return LoginResult{}, ErrMFALoginFailed
+	}
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -229,12 +266,12 @@ func (s *service) mfaLoginFailed(ctx context.Context, denied audit.Event, u User
 	return ErrMFALoginFailed // the denied login is audited by recordFailure
 }
 
-// SeedChallenge stores a login challenge with a chosen ID, as the password
-// step would. Only fixtures use it (the authz matrix seeds a challenge it
+// SeedChallenge stores a login challenge of u with a chosen ID, as the
+// password step would. Only fixtures use it (the authz matrix seeds a challenge it
 // can name in request bodies); production challenges come from
 // createSession with random IDs.
-func SeedChallenge(ctx context.Context, store ChallengeStore, id, userID uuid.UUID, client ClientKind, expiresAt, now time.Time) error {
-	b, err := json.Marshal(challenge{UserID: userID, Client: client, ExpiresAt: expiresAt})
+func SeedChallenge(ctx context.Context, store ChallengeStore, id uuid.UUID, u User, client ClientKind, expiresAt, now time.Time) error {
+	b, err := json.Marshal(challenge{UserID: u.ID, Client: client, ExpiresAt: expiresAt, CredentialMark: credentialMark(id, u.PasswordHash)})
 	if err != nil {
 		return err
 	}

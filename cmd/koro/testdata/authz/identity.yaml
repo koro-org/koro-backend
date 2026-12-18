@@ -76,8 +76,8 @@ operations:
         expect: { "@all": 401 }
       - name: pending_email
         body: bodies/identity/login_pending.json
-        note: right password, unverified address → identity.email_not_verified (03 §2.2-3)
-        expect: { "@all": 403 }
+        note: right password, unverified address → identity.invalid_credentials, like any other refusal (03 §2.2-3; BE-269)
+        expect: { "@all": 401 }
       - name: sms_mfa_account
         body: bodies/identity/login_sms_mfa.json
         note: BE-172 - the SMS second step gives a challenge too (mfa_methods [sms]), no session

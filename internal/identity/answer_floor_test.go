@@ -249,7 +249,7 @@ func TestAnswerFloor_RegisterResendAndEduStart(t *testing.T) {
 		register("active account", "active@example.com", answerTrace{tasks: 1, audits: 1}) // the security notice
 		// BE-268: the superseded account's record, the new account's and the notice shown.
 		register("unverified account", "pending@example.com", answerTrace{events: 1, audits: 3})
-		register("unverified account without a password", "pending@example.com", answerTrace{events: 1, audits: 1})
+		register("unverified account without a password", "pending@example.com", answerTrace{events: 1, audits: 3}) // BE-269: replaced again
 		register("suspended account", "suspended@example.com", answerTrace{audits: 1})
 
 		// BE-268: past the address's limit, refused after the floor whatever
@@ -297,6 +297,95 @@ func TestAnswerFloor_RegisterResendAndEduStart(t *testing.T) {
 		}
 		if n := e.hasher.hash.Load() - hashes; n != 0 {
 			t.Fatalf("refusals before the lookup hashed %d times", n)
+		}
+	})
+}
+
+// slowVerifier spends d (bubble time) on every comparison before the real
+// one: the argon2id time of a sign-in, which comes before its floor.
+type slowVerifier struct {
+	identity.PasswordHasher
+	d time.Duration
+}
+
+func (h slowVerifier) Verify(ctx context.Context, pw, enc string) (ok, rehash bool, err error) {
+	time.Sleep(h.d)
+	return h.PasswordHasher.Verify(ctx, pw, enc)
+}
+
+func (h slowVerifier) VerifyDummy(ctx context.Context, pw string) error {
+	time.Sleep(h.d)
+	return h.PasswordHasher.VerifyDummy(ctx, pw)
+}
+
+// TestAnswerFloor_RefusedSignIn (BE-269): createSession refuses with the same
+// answer after the same time whatever the state of the account: the one
+// argon2id comparison, then AnswerFloor, which covers what each state
+// writes. A sign-in that succeeds does not wait.
+func TestAnswerFloor_RefusedSignIn(t *testing.T) {
+	t.Parallel()
+	sharedHasher() // outside the bubble: the shared hasher's semaphore must not belong to it
+	const verifyTime = 200 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, func(d *identity.Deps) {
+			d.Pace = nil // the production timer
+			d.Hasher = slowVerifier{PasswordHasher: d.Hasher, d: verifyTime}
+		})
+		ctx := t.Context()
+		for _, a := range []string{"active@example.com", "suspended@example.com", "locked@example.com", "nopassword@example.com"} {
+			e.activeUser(t, a)
+		}
+		for _, a := range []string{"pending@example.com", "replaced@example.com", "replaced@example.com"} {
+			e.mustRegister(t, e.registration(a))
+		}
+		now := e.clk.Now()
+		until := now.Add(time.Hour)
+		for a, change := range map[string]func(*identity.User){
+			"suspended@example.com":  func(u *identity.User) { u.Status, u.SuspendedAt = identity.StatusSuspended, &now },
+			"locked@example.com":     func(u *identity.User) { u.FailedLogins, u.LockedUntil = 5, &until },
+			"nopassword@example.com": func(u *identity.User) { u.PasswordHash = "" },
+		} {
+			u := e.accountOf(t, a)
+			change(&u)
+			if err := e.store.UpdateUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const wrong = "not-the-password-1"
+		record := answerTrace{audits: 1}
+		answers := map[string]bool{}
+		for _, c := range []struct {
+			name, address, password string
+			want                    answerTrace
+		}{
+			{"unknown address", "nobody@example.com", goodPassword, answerTrace{}},
+			{"wrong password", "active@example.com", wrong, record},
+			{"unverified, wrong password", "pending@example.com", wrong, record},
+			{"unverified, right password", "pending@example.com", goodPassword, record},
+			{"unverified without a password", "replaced@example.com", goodPassword, answerTrace{}},
+			{"verified without a password", "nopassword@example.com", goodPassword, answerTrace{}},
+			{"suspended, right password", "suspended@example.com", goodPassword, answerTrace{}},
+			{"locked, right password", "locked@example.com", goodPassword, record},
+		} {
+			got, took, err := heldAnswer(t, e, nil, verifyTime, func(ctx context.Context) error {
+				_, err := e.svc.CreateSession(ctx, authz.Anonymous(), identity.Login{Email: c.address, Password: c.password})
+				return err
+			})
+			problemtest.WantErr(t, err, identity.ErrInvalidCredentials)
+			answers[err.Error()] = true
+			if took != verifyTime+identity.AnswerFloor || got != c.want {
+				t.Errorf("%s: after %v, left %+v; want %v and %+v", c.name, took, got, verifyTime+identity.AnswerFloor, c.want)
+			}
+		}
+		if len(answers) != 1 {
+			t.Errorf("refusals differ: %v", answers)
+		}
+		start := time.Now()
+		if err := e.signIn(t, "active@example.com", goodPassword); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != verifyTime {
+			t.Errorf("a sign-in took %v, want the comparison alone (%v)", took, verifyTime)
 		}
 	})
 }

@@ -43,6 +43,9 @@ const (
 	signupEduDomainUnknown = "domain_unknown"
 	signupEduAddressTaken  = "address_taken"
 	signupEduIneligible    = "ineligible"
+	// signupEduOwnerChange: the account was taken over (owner_change.go), so
+	// the student's birth date has to be given again first (ageKnown).
+	signupEduOwnerChange = "owner_change"
 )
 
 // signupEduTarget is the target_email of the first account_email token of
@@ -110,6 +113,9 @@ func signupAddress(t EmailToken, u User) (eduAddress, bool) {
 func (s *service) completeSignupEdu(ctx context.Context, cur User, tokenID uuid.UUID, e signupEdu) (string, *EduRecord, error) {
 	if e.addr == nil {
 		return e.skip, nil, nil
+	}
+	if cur.OwnerSince != nil {
+		return signupEduOwnerChange, nil, nil
 	}
 	if cur.Persona != PersonaStudent || cur.EmailNormalized != e.addr.normalized {
 		return signupEduIneligible, nil, nil

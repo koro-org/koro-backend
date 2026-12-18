@@ -170,8 +170,8 @@ func TestRegister_ChangedSinceTheLookup(t *testing.T) {
 		e.mustRegister(t, e.registration(address))
 		rs.arm(func() { e.mustRegister(t, e.registration(address)) })
 		e.mustRegister(t, e.otherRegistration(address))
-		if u := e.wantVoided(t, "superseded meanwhile", address); u.FirstName != "Ada" {
-			t.Fatalf("account of %s, want the second registration's (replaced once)", u.FirstName)
+		if u := e.wantVoided(t, "superseded meanwhile", address); u.FirstName != "Deniz" {
+			t.Fatalf("account of %s, want the registration's that came last", u.FirstName)
 		}
 		if err := e.svc.ConfirmPasswordReset(t.Context(), authz.Anonymous(), e.lastToken(t, "identity.signup_password"), goodPassword); err != nil {
 			t.Fatal(err)
@@ -260,15 +260,12 @@ func TestRegister_FailedOrRefusedVoidsThePassword(t *testing.T) {
 		}
 		problemtest.WantErr(t, e.signIn(t, address, otherPassword), identity.ErrInvalidCredentials)
 		// The link sent before still proves the address; the password
-		// comes from a reset.
+		// comes from the e-mail that follows (BE-269).
 		if err := e.svc.ConfirmEmail(ctx, anon, link); err != nil {
 			t.Fatal(err)
 		}
 		problemtest.WantErr(t, e.signIn(t, address, otherPassword), identity.ErrInvalidCredentials)
-		if err := e.svc.RequestPasswordReset(ctx, anon, address); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.svc.ConfirmPasswordReset(ctx, anon, e.lastToken(t, "identity.password_reset"), goodPassword); err != nil {
+		if err := e.svc.ConfirmPasswordReset(ctx, anon, e.lastToken(t, "identity.signup_password"), goodPassword); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.signIn(t, address, goodPassword); err != nil {
@@ -319,26 +316,27 @@ func TestRegister_FailedOrRefusedVoidsThePassword(t *testing.T) {
 	})
 }
 
-// TestRegister_PendingAddress_ReplacedOnce: an account that waits for the
-// link that sets its password is not replaced again: a further
-// registration of the address sends a fresh link for it.
-func TestRegister_PendingAddress_ReplacedOnce(t *testing.T) {
+// TestRegister_PendingAddress_ReplacedEveryTime (BE-269): an account that
+// waits for the link that sets its password gives way to a further
+// registration too, so the details typed before never outlive the newest
+// registration's: a new account, a new link, no password from a form.
+func TestRegister_PendingAddress_ReplacedEveryTime(t *testing.T) {
 	t.Parallel()
 	const address = "owner@example.com"
 	e := newEnv(t)
 	for range 2 {
-		e.mustRegister(t, e.registration(address))
+		e.mustRegister(t, e.otherRegistration(address))
 	}
 	u, link := e.accountOf(t, address), e.lastToken(t, "identity.signup_password")
-	terms := len(e.terms.calls)
-	e.mustRegister(t, e.otherRegistration(address))
-	if cur := e.wantVoided(t, "a third registration", address); cur.ID != u.ID || cur.FirstName != "Ada" || len(e.terms.calls) != terms {
-		t.Fatalf("account %s of %s, want the second registration's unchanged", cur.ID, cur.FirstName)
+	e.mustRegister(t, e.registration(address))
+	cur := e.wantVoided(t, "a third registration", address)
+	if cur.ID == u.ID || cur.FirstName != "Ada" || *cur.BirthDate != *e.registration(address).BirthDate {
+		t.Fatalf("account %s of %s, want a new one with the third registration's details", cur.ID, cur.FirstName)
+	}
+	if old, err := e.store.User(t.Context(), u.ID); err != nil || old.Status != identity.StatusErased {
+		t.Fatalf("the second registration's account is %s, %v; want a tombstone", old.Status, err)
 	}
 	fresh := e.lastToken(t, "identity.signup_password")
-	if fresh == link {
-		t.Fatal("no fresh link")
-	}
 	problemtest.WantErr(t, e.svc.ConfirmPasswordReset(t.Context(), authz.Anonymous(), link, goodPassword), identity.ErrInvalidToken)
 	if err := e.svc.ConfirmPasswordReset(t.Context(), authz.Anonymous(), fresh, goodPassword); err != nil {
 		t.Fatal(err)

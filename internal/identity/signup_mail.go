@@ -77,7 +77,8 @@ var errSignupBudgetSpent = errors.New("identity: sign-up e-mail budget spent")
 const (
 	// SignupEmailVerify is the link of an unverified account (signupLink):
 	// a registration, another registration of its address, a resend, a
-	// password reset request of an account without a password.
+	// password reset request of an account without a password, a
+	// verification that opened one (BE-269).
 	SignupEmailVerify = "verify"
 	// SignupEmailAttempt is the notice to an active account that someone
 	// registered with its address.
@@ -99,17 +100,20 @@ const (
 
 // signupLink reports whether the e-mail of a token of purpose p for u is a
 // sign-up's, held to the platform budget: the verification link, or the
-// link that sets the password of an unverified account without one
-// (BE-268), whoever asked for it. A password reset of an account that has a
-// password is none.
+// link that sets the first password of an account (finishesSignUp; BE-268,
+// BE-269), whoever asked for it. A password reset of any other account is
+// none.
 //
-// A registration and a resend spend the source's share before they issue
-// the link. A password reset request does not: it has a limit of its own
+// A registration, a resend and the confirmation that opens an account
+// without a password spend the source's share before they issue the link. A password reset request does not: it has a limit of its own
 // per network address (auth_password_reset, 5 an hour), so it adds that
 // many e-mails to a source's share at most, and the owner of an address
 // behind a network that spent its share still gets a link.
-func signupLink(p TokenPurpose, u User) bool {
-	return p == PurposeAccountEmail || p == PurposePasswordReset && u.setsPasswordByLink()
+func (s *service) signupLink(ctx context.Context, p TokenPurpose, u User) (bool, error) {
+	if p != PurposePasswordReset {
+		return p == PurposeAccountEmail, nil
+	}
+	return s.finishesSignUp(ctx, u)
 }
 
 // signupRules are the limiter rules of the sign-up e-mail budget.

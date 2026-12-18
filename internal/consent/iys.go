@@ -209,7 +209,7 @@ func iysSource(ch Channel) string {
 		return "HS_MOBIL"
 	case ChannelEmailLink:
 		return "HS_EPOSTA"
-	default: // web, admin (erasure on the user's request), import
+	default: // web, admin (erasure on the user's request), import, system
 		return "HS_WEB"
 	}
 }

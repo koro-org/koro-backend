@@ -57,6 +57,8 @@ type User struct {
 	SuspendedAt      *time.Time
 	SuspensionReason string
 	UnsuspendedAt    *time.Time // the last lifted suspension (BE-265: an unverified account's cleanup window starts again)
+	OwnerSince       *time.Time // the address's owner took the account over from its registration (owner_change.go, BE-269); nil: the registration is the owner's
+	OwnerConfirmedAt *time.Time // that owner confirmed the names and the persona (updateMe); nil: not yet, or no owner change
 	ErasedAt         *time.Time
 	FailedLogins     int        // consecutive failed logins and re-authentications
 	LockedUntil      *time.Time // account lockout (05 §14.1)
@@ -68,10 +70,11 @@ type User struct {
 // 02 §5.1; Q-52, BE-202): whether the protections of users under 18 apply
 // to someone born on birth at now. They apply to a minor, and to a student
 // whose age is unknown (fail closed: a student is anyone verified as one
-// at some point, the Actor's StudentStatus verified or lapsed). An account
-// that never was a student and has no birth date (company, university,
-// club personas) is not protected as a minor: the minor rules are student
-// rules. Computed on every read, never stored. Every IsMinor identity
+// at some point, the Actor's StudentStatus verified or lapsed, or signed up
+// as one: such an account has no birth date only after an owner change,
+// BE-269). An account that never was a student and has no birth date
+// (company, university, club personas) is not protected as a minor: the
+// minor rules are student rules. Computed on every read, never stored. Every IsMinor identity
 // hands out (the Actor through the resolver, Me, UserSummary) comes from
 // here.
 func MinorProtected(birth *civil.Date, student bool, now time.Time) bool {
@@ -87,6 +90,15 @@ func WasStudent(s authz.StudentStatus) bool {
 	return s == authz.StudentVerified || s == authz.StudentLapsed
 }
 
+// countsAsStudent is the student side of MinorProtected for u: verified (now
+// or before) as one, or signed up as one.
+func (u User) countsAsStudent(verified bool) bool { return verified || u.Persona == PersonaStudent }
+
+// detailsUnconfirmed reports whether the names and the persona of u may be
+// somebody else's: its owner took it over and has not confirmed them yet
+// (owner_change.go, BE-269).
+func (u User) detailsUnconfirmed() bool { return u.OwnerSince != nil && u.OwnerConfirmedAt == nil }
+
 // locked reports whether the account is locked at now.
 func (u User) locked(now time.Time) bool { return u.LockedUntil != nil && now.Before(*u.LockedUntil) }
 
@@ -94,7 +106,7 @@ func (u User) clone() User {
 	c := u
 	c.EmailVerifiedAt, c.LastLoginAt = cloneTime(u.EmailVerifiedAt), cloneTime(u.LastLoginAt)
 	c.SuspendedAt, c.ErasedAt, c.LockedUntil = cloneTime(u.SuspendedAt), cloneTime(u.ErasedAt), cloneTime(u.LockedUntil)
-	c.UnsuspendedAt = cloneTime(u.UnsuspendedAt)
+	c.UnsuspendedAt, c.OwnerSince, c.OwnerConfirmedAt = cloneTime(u.UnsuspendedAt), cloneTime(u.OwnerSince), cloneTime(u.OwnerConfirmedAt)
 	if u.BirthDate != nil {
 		d := *u.BirthDate
 		c.BirthDate = &d

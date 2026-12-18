@@ -491,16 +491,19 @@ func TestSyncWritesAreAllowed(t *testing.T) {
 	// transaction that takes its event off the public list), + identity →
 	// consent.IYSHolds.CancelHeldIYS (BE-267: the unverified account
 	// cleanup cancels the İYS submissions that waited for the address in
-	// the tombstone's transaction, T-465).
-	if len(allow) != 45 {
-		t.Fatalf("sync_writes.txt has %d lines, want 45", len(allow))
+	// the tombstone's transaction, T-465), + identity →
+	// consent.RegistrationConsents.WithdrawUnproven (BE-269: an account
+	// handed to the owner of its address loses the consents of its
+	// registration in the transaction that opens it, T-469).
+	if len(allow) != 46 {
+		t.Fatalf("sync_writes.txt has %d lines, want 46", len(allow))
 	}
 	for _, must := range []string{"kvkk files.Files.Delete", "feed entitlements.Entitlements.Release",
 		"outreach entitlements.Entitlements.Release", "feed outreach.Targeting.DiscardDispatch",
 		"feed outreach.Targeting.ScheduleDispatch", "outreach entitlements.Entitlements.Consume",
 		"identity files.Files.Delete", "directory files.Files.Delete", "students files.Files.Delete", "feed files.Files.Delete",
 		"events files.Files.Delete", "orgs files.Files.Delete", "ingest files.Files.Delete", "events kvkk.DestructionRecorder.Record", "talent kvkk.DestructionRecorder.Record",
-		"identity consent.IYSHolds.CancelHeldIYS",
+		"identity consent.IYSHolds.CancelHeldIYS", "identity consent.RegistrationConsents.WithdrawUnproven",
 		"* audit.Logger.Log", "* files.Files.Attach", "payments orders.Orders.ApplyPayment", "payments ledger.Poster.Post",
 		"payments orders.Orders.ConfirmDirectPayment", "identity consent.TermsLedger.RecordTerms", "payments orders.Orders.ApplyRefund", "payments ledger.LedgerLines.LockPayees",
 		"directory orgs.OrgAdmin.GrantRole", "directory orgs.OrgAdmin.Create", "orders catalog.Offerings.Release",

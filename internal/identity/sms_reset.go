@@ -99,11 +99,11 @@ func (s *service) EnableSMSReset(ctx context.Context, a authz.Actor, proof Reaut
 	if p.SMSResetEnabledAt != nil {
 		return nil
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsResetEnable, resourceUser, &a.UserID, nil))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsResetEnable, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	return s.setSMSReset(ctx, a, true, kind, MaskPhone(p.Number))
+	return s.setSMSReset(ctx, a, true, pr, MaskPhone(p.Number))
 }
 
 // DisableSMSReset implements Service (disableSmsPasswordReset, R): the reset
@@ -120,22 +120,22 @@ func (s *service) DisableSMSReset(ctx context.Context, a authz.Actor, proof Reau
 	if !found || p.SMSResetEnabledAt == nil {
 		return nil
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsResetDisable, resourceUser, &a.UserID, nil))
+	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsResetDisable, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	return s.setSMSReset(ctx, a, false, kind, MaskPhone(p.Number))
+	return s.setSMSReset(ctx, a, false, pr, MaskPhone(p.Number))
 }
 
 // setSMSReset turns the choice of the caller on or off, notifies and audits it.
-func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, kind, hint string) error {
+func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, pr proven, hint string) error {
 	act, notice := authz.IdentitySmsResetDisable, NoticeSMSResetDisabled
 	now := s.now()
 	var at *time.Time
 	if on {
 		act, notice, at = authz.IdentitySmsResetEnable, NoticeSMSResetEnabled, &now
 	}
-	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err := s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		changed, err := s.phones().SetSMSReset(ctx, a.UserID, at)
 		if err != nil {
 			return err
@@ -150,7 +150,7 @@ func (s *service) setSMSReset(ctx context.Context, a authz.Actor, on bool, kind,
 		}
 		s.notifyPhone(ctx, a.UserID, notice, hint)
 		return s.d.Audit.Log(ctx, event(act, audit.Success, resourceUser, a.UserID,
-			map[string]any{audit.MetaReauth: kind, "phone_hint": hint}).By(a))
+			map[string]any{audit.MetaReauth: pr.kind, "phone_hint": hint}).By(a))
 	})
 	if err != nil {
 		return err

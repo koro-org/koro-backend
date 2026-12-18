@@ -148,6 +148,44 @@ func (s gormStore) SetBirthDate(ctx context.Context, id uuid.UUID, d civil.Date)
 	return res.RowsAffected == 1, nil
 }
 
+// SetOwnerSince implements Store (BE-269): one statement, so that a student
+// account never lacks a birth date without owner_since
+// (users_student_birth_date_chk).
+//
+// cross-org: accounts belong to no org.
+func (s gormStore) SetOwnerSince(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE users SET owner_since = ?, birth_date = NULL
+		WHERE id = ? AND status = 'pending_email' AND owner_since IS NULL`, at, id)
+	if res.Error != nil {
+		return false, fmt.Errorf("identity: set owner since: %w", constraints.Translate(res.Error))
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// SetPersona implements Store (BE-269).
+//
+// cross-org: accounts belong to no org.
+func (s gormStore) SetPersona(ctx context.Context, id uuid.UUID, p Persona) (bool, error) {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE users SET signup_persona = ?
+		WHERE id = ? AND owner_since IS NOT NULL AND owner_confirmed_at IS NULL AND status <> 'erased'`, string(p), id)
+	if res.Error != nil {
+		return false, fmt.Errorf("identity: set persona: %w", constraints.Translate(res.Error))
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// ConfirmOwner implements Store (BE-269).
+//
+// cross-org: accounts belong to no org.
+func (s gormStore) ConfirmOwner(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE users SET owner_confirmed_at = ?
+		WHERE id = ? AND owner_since IS NOT NULL AND owner_confirmed_at IS NULL AND status <> 'erased'`, at, id)
+	if res.Error != nil {
+		return false, fmt.Errorf("identity: confirm owner: %w", constraints.Translate(res.Error))
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // tombstoneSet is the SET list of the tombstone of 02 §5.1
 // (users_erased_chk): every personal column NULL, erased_at = @at.
 const tombstoneSet = `status = 'erased', email = NULL, email_normalized = NULL,

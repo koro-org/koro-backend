@@ -66,6 +66,7 @@ const (
 	cancelSuperseded = "cancelled: a later act of the consent superseded it before the address was verified (BE-267)"
 	cancelTooLate    = "cancelled: the address was verified after the three business days İYS has to register the consent; " +
 		"it must be granted again (BE-271)"
+	cancelUnproven = "cancelled: the consent came from a registration nobody proved to be the address owner's (BE-269)"
 )
 
 // recipientStates returns identity's view of the users' addresses; without

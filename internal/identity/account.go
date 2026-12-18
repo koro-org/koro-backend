@@ -41,57 +41,91 @@ const (
 // (audit.ReauthFailed, BE-074), so a refused proof is one row, never two.
 // Failures still count towards the lockout here.
 func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (string, error) {
-	return s.verify(ctx, userID, proof, false)
+	p, err := s.verify(ctx, userID, proof, false)
+	return p.kind, err
 }
 
 // verify checks a re-authentication proof of userID: the TOTP code on an
 // MFA account, the password otherwise; withPassword (identity.password.change,
 // 03 §6.2) asks for the password always and the TOTP code on top on an MFA
 // account. It audits nothing: identity's own R operations hand a failure
-// to audit.ReauthFailed (reauth, ChangePassword), the other modules do the
-// same with Verify's (BE-075).
-func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProof, withPassword bool) (string, error) {
+// to audit.ReauthFailed (reauth), the other modules do the same with
+// Verify's (BE-075).
+func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProof, withPassword bool) (proven, error) {
 	u, err := s.users().User(ctx, userID)
 	switch {
 	case isNotFound(err):
-		return "", ErrReauthFailed
+		return proven{}, ErrReauthFailed
 	case err != nil:
-		return "", err
+		return proven{}, err
 	}
 	if u.Status != StatusActive {
-		return "", ErrReauthFailed
+		return proven{}, ErrReauthFailed
 	}
-	if withPassword {
+	if withPassword || !u.MFAEnabled {
 		if proof.Password == "" {
-			return "", ErrReauthRequired
+			return proven{}, ErrReauthRequired
 		}
 		if err := s.checkPassword(ctx, u, proof.Password); err != nil || !u.MFAEnabled {
-			return proofPassword, err
+			return proven{account: u, kind: proofPassword}, err
 		}
-		return proofTOTP, s.checkTOTP(ctx, u, proof.TOTPCode)
 	}
-	if u.MFAEnabled {
-		return proofTOTP, s.checkTOTP(ctx, u, proof.TOTPCode)
-	}
-	if proof.Password == "" {
-		return "", ErrReauthRequired
-	}
-	return proofPassword, s.checkPassword(ctx, u, proof.Password)
+	return proven{account: u, kind: proofTOTP}, s.checkTOTP(ctx, u, proof.TOTPCode)
+}
+
+// proven is an accepted re-authentication proof: the account as it was read
+// for the check, the proof's kind (metadata.reauth) and the operation's
+// denied record (reauthDenied). It stands for that account only: the
+// operation writes through whileProven.
+type proven struct {
+	account User
+	kind    string
+	denied  audit.Event
 }
 
 // reauth checks the proof of one of identity's own R operations after
-// authz.Can, before any business data (03 §6.2), and returns its kind for
-// the audit record. A refused proof (403 reauth_required / reauth_failed,
+// authz.Can, before any business data (03 §6.2); the operation then writes
+// through whileProven. A refused proof (403 reauth_required / reauth_failed,
 // 429) is the operation's denied reauth_failed record by a: denied is the
 // resource of its success record, nothing more (reauthDenied). An error
 // without a verdict (an overloaded hasher, a store down) writes nothing
 // and goes back unchanged (audit.ReauthFailed; BE-070, BE-072, BE-075).
-func (s *service) reauth(ctx context.Context, a authz.Actor, proof ReauthProof, denied audit.Event) (string, error) {
-	kind, err := s.verify(ctx, a.UserID, proof, false)
+func (s *service) reauth(ctx context.Context, a authz.Actor, proof ReauthProof, denied audit.Event) (proven, error) {
+	return s.reauthWith(ctx, a, proof, false, denied)
+}
+
+// reauthWith is reauth with verify's withPassword.
+func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthProof, withPassword bool, denied audit.Event) (proven, error) {
+	p, err := s.verify(ctx, a.UserID, proof, withPassword)
 	if err != nil {
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
+		return proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
 	}
-	return kind, nil
+	p.denied = denied.By(a)
+	return p, nil
+}
+
+// whileProven runs write, the business transaction of the R operation that
+// p was accepted for, in tx (WithTx or WithSerializableTx). The proof is
+// checked before the transaction (argon2id), so the account is read again
+// under the lock of its row first (lockProven, BE-269): when its password
+// changed since or it is no longer active, nothing is written and the
+// answer is a refused proof's, 403 identity.reauth_failed with the
+// operation's denied record. It is no wrong proof: the lockout does not
+// count it. write gets the locked account; the account comes first in the
+// lock order of every R operation (closeResetProofs).
+func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Context, func(context.Context) error) error,
+	write func(ctx context.Context, cur User) error) error {
+	err := tx(ctx, func(ctx context.Context) error {
+		cur, err := s.lockProven(ctx, p.account)
+		if err != nil {
+			return err
+		}
+		return write(ctx, cur)
+	})
+	if errors.Is(err, errAccountChanged) {
+		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, p.denied, ErrReauthFailed)
+	}
+	return err
 }
 
 // reauthDenied is the denied record of a refused proof of act on a
@@ -176,8 +210,9 @@ func (s *service) reauthFailed(ctx context.Context, u User) error {
 // ChangePassword implements Service (changeMyPassword, R): every other
 // session closes (password_change) and the owner gets a security notice.
 // The proof is current_password, plus the TOTP code on an MFA account
-// (03 §6.2); a refused one is the denied record of the action, like every
-// R operation (audit.ReauthFailed, BE-075).
+// (03 §6.2); a refused one, or one of a password that is no longer the
+// account's when the new one is written (whileProven), is the denied record
+// of the action, like every R operation (audit.ReauthFailed, BE-075).
 func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) error {
 	if err := authz.Can(ctx, a, authz.IdentityPasswordChange, ownUser(a)); err != nil {
 		return err
@@ -185,16 +220,12 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 	if s.d.Hasher == nil {
 		return ErrUnavailable
 	}
-	kind, err := s.verify(ctx, a.UserID, ReauthProof{Password: in.CurrentPassword, TOTPCode: in.TOTPCode}, true)
-	if err != nil {
-		denied := reauthDenied(authz.IdentityPasswordChange, resourceUser, &a.UserID, nil).By(a)
-		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
-	}
-	u, err := s.users().User(ctx, a.UserID)
+	p, err := s.reauthWith(ctx, a, ReauthProof{Password: in.CurrentPassword, TOTPCode: in.TOTPCode}, true,
+		reauthDenied(authz.IdentityPasswordChange, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
-	if err := s.checkNewPassword(in.NewPassword, userPasswordContext(u), "body.new_password"); err != nil {
+	if err := s.checkNewPassword(in.NewPassword, userPasswordContext(p.account), "body.new_password"); err != nil {
 		return err
 	}
 	if subtle.ConstantTimeCompare([]byte(norm.NFKC.String(in.NewPassword)), []byte(norm.NFKC.String(in.CurrentPassword))) == 1 {
@@ -205,22 +236,18 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 		return err // before the transaction: nothing is written
 	}
 	keep := a.SessionID
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		cur, err := s.users().LockUser(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
 		n, err := s.setPassword(ctx, cur, hash, &keep, s.now())
 		if err != nil {
 			return err
 		}
-		return s.d.Audit.Log(ctx, event(authz.IdentityPasswordChange, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: kind, "sessions_revoked": n}).By(a))
+		return s.d.Audit.Log(ctx, event(authz.IdentityPasswordChange, audit.Success, resourceUser, cur.ID,
+			map[string]any{audit.MetaReauth: p.kind, "sessions_revoked": n}).By(a))
 	})
 	if err != nil {
 		return err
 	}
-	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "password changed", slog.String("user_id", u.ID.String()))
+	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "password changed", slog.String("user_id", a.UserID.String()))
 	return nil
 }
 
@@ -228,9 +255,9 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 // (LockUser), in the transaction carried by ctx, and returns how many
 // sessions closed. Every way to set a password ends here (changeMyPassword,
 // the e-mail link, the reset by SMS in one step or two; BE-241): the failed
-// sign-ins and the lock end, every open proof of a password reset closes
-// (closeResetProofs: a link or a code someone asked for before the change
-// must not undo it), every session but keep (nil: every one) closes with
+// sign-ins and the lock end, every open proof of a password reset and the
+// open change of the address close (closeResetProofs: a link or a code
+// someone asked for before the change must not undo it), every session but keep (nil: every one) closes with
 // password_change and the holder is told.
 func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *uuid.UUID, now time.Time) (int, error) {
 	cur.PasswordHash, cur.FailedLogins, cur.LockedUntil = hash, 0, nil
@@ -249,10 +276,12 @@ func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *
 }
 
 // closeResetProofs closes everything that could still set a new password of
-// userID without the old one, in the transaction carried by ctx: the open
-// e-mail reset link, the open SMS reset code and the open reset grant
-// (BE-240, BE-241). It runs when the password changes (setPassword) and when
-// the account's address does (ConfirmEmailChange).
+// userID without the old one, or move the account to the address that could,
+// in the transaction carried by ctx: the open e-mail reset link, the open
+// link of an address change (T-475; BE-269), the open SMS reset code and the
+// open reset grant (BE-240, BE-241). It runs when the password changes
+// (setPassword) and when the account's address does (ConfirmEmailChange).
+// Links of the other purposes stay open: they prove an address, no more.
 //
 // Lock order of the reset proofs: the account's row first (LockUser), then
 // its e-mail tokens, then its SMS codes. Every transaction that opens,
@@ -263,8 +292,10 @@ func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *
 // deadlocking, and a proof opened while the password changes is either
 // closed by the change or newer than it.
 func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
-	if err := s.emailTokens().CloseOpenTokens(ctx, userID, PurposePasswordReset, at); err != nil {
-		return err
+	for _, purpose := range []TokenPurpose{PurposePasswordReset, PurposeEmailChange} {
+		if err := s.emailTokens().CloseOpenTokens(ctx, userID, purpose, at); err != nil {
+			return err
+		}
 	}
 	return s.closeSMSResetProofs(ctx, userID, at)
 }
@@ -301,7 +332,8 @@ func (s *service) RequestPasswordReset(ctx context.Context, a authz.Actor, email
 
 // ConfirmPasswordReset implements Service (confirmPasswordReset): the
 // token is single use; every session closes (password_change); a reset
-// also proves the address, so an unverified account becomes active.
+// also proves the address, so an unverified account becomes active, handed
+// to the owner of the address (takeOver, BE-269).
 func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, newPassword string) error {
 	if err := authz.Can(ctx, a, authz.IdentityPasswordReset, publicUser); err != nil {
 		return err
@@ -326,17 +358,19 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 			return err
 		}
 		now := s.now()
+		meta := map[string]any{"token_id": t.ID.String()}
 		if cur.Status == StatusPendingEmail {
+			if meta[metaOwnerChange], err = s.takeOver(ctx, &cur, now); err != nil {
+				return err
+			}
 			if err := s.verifyAddress(ctx, &cur, now); err != nil {
 				return err
 			}
 		}
-		n, err := s.setPassword(ctx, cur, hash, nil, now)
-		if err != nil {
+		if meta["sessions_revoked"], err = s.setPassword(ctx, cur, hash, nil, now); err != nil {
 			return err
 		}
-		return s.d.Audit.Log(ctx, byUser(event(authz.IdentityPasswordReset, audit.Success, resourceUser, cur.ID,
-			map[string]any{"token_id": t.ID.String(), "sessions_revoked": n}), cur.ID))
+		return s.d.Audit.Log(ctx, byUser(event(authz.IdentityPasswordReset, audit.Success, resourceUser, cur.ID, meta), cur.ID))
 	})
 	if err != nil {
 		return err
@@ -346,11 +380,14 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 }
 
 // ConfirmEmail implements Service (confirmEmail): the account_email token
-// activates a pending_email account (a verified one just consumes it); one
-// whose password was voided meanwhile (voidPassword, BE-268) is active
-// without a password until a password reset sets it. The
-// first token of a student's registration also verifies the
-// student in the same transaction (BE-097, edu_signup.go).
+// activates a pending_email account (a verified one just consumes it). The
+// first token of a student's registration also verifies the student in the
+// same transaction (BE-097, edu_signup.go). An account whose password was
+// voided meanwhile (voidPassword, BE-268) is handed to the owner of the
+// address (takeOver, BE-269) and the link that sets its password is mailed
+// in the same transaction, within the source's share of the sign-up
+// e-mails; past it, or until then, a password reset request or a resend
+// sends one.
 func (s *service) ConfirmEmail(ctx context.Context, a authz.Actor, raw string) error {
 	if err := authz.Can(ctx, a, authz.IdentityEmailVerify, publicUser); err != nil {
 		return err
@@ -382,8 +419,7 @@ func (s *service) ConfirmEmail(ctx context.Context, a authz.Actor, raw string) e
 // verifyAddress activates the pending_email account u at now: its address
 // is proven (email_verified_at) and user.email_verified is written in the
 // caller's transaction (BE-267: consent then sends the İYS submissions that
-// waited for a verified address). The caller saves u. The operator's
-// bootstrap (CLI, no outbox) is left to consent.iys_reconcile.
+// waited for a verified address). The caller saves u.
 func (s *service) verifyAddress(ctx context.Context, u *User, now time.Time) error {
 	u.Status, u.EmailVerifiedAt = StatusActive, &now
 	return outbox.Emit(ctx, s.d.Outbox, domainevent.UserEmailVerified{UserID: u.ID}, resourceUser, u.ID)
@@ -400,11 +436,23 @@ func (s *service) confirmEmailTx(ctx context.Context, t EmailToken, edu signupEd
 		}
 		meta := map[string]any{"token_id": t.ID.String()}
 		if u.Status == StatusPendingEmail {
-			if err := s.verifyAddress(ctx, &u, s.now()); err != nil {
+			now := s.now()
+			byLinkAlone := u.setsPasswordByLink()
+			if byLinkAlone {
+				if meta[metaOwnerChange], err = s.takeOver(ctx, &u, now); err != nil {
+					return err
+				}
+			}
+			if err := s.verifyAddress(ctx, &u, now); err != nil {
 				return err
 			}
 			if err := s.users().UpdateUser(ctx, u); err != nil {
 				return err
+			}
+			if byLinkAlone && s.signupSourceAllows(ctx, SignupEmailVerify) {
+				if _, err := s.issueToken(ctx, u, PurposePasswordReset, ""); err != nil {
+					return err
+				}
 			}
 			result, v, err := s.completeSignupEdu(ctx, u, t.ID, edu)
 			if err != nil {
@@ -424,10 +472,11 @@ func (s *service) confirmEmailTx(ctx context.Context, t EmailToken, edu signupEd
 }
 
 // ResendVerification implements Service (resendEmailVerification): 202
-// for any well-formed address; only an unverified account gets a new
-// token (the previous one closes): the link that sets the password for an
-// account that has none (setsPasswordByLink, BE-268), the verification
-// link otherwise. Past the source's share of the sign-up e-mails (BE-265)
+// for any well-formed address. An unverified account gets a new token (the
+// previous one closes): the link that sets the password when it has none
+// (BE-268), the verification link otherwise; so does an account that a
+// verification link opened without a password (finishesSignUp, BE-269).
+// Past the source's share of the sign-up e-mails (BE-265)
 // there is none, and the link sent before stays alive. From the lookup on,
 // the answer waits for AnswerFloor (pace.go; BE-200).
 func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email string) error {
@@ -445,14 +494,18 @@ func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email s
 	defer wait(ctx)
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		u, found, err := s.users().UserByEmail(ctx, normalized)
-		if err != nil || !found || u.Status != StatusPendingEmail {
+		if err != nil || !found {
+			return err
+		}
+		first, err := s.finishesSignUp(ctx, u)
+		if err != nil || !first && u.Status != StatusPendingEmail {
 			return err
 		}
 		if !s.signupSourceAllows(ctx, SignupEmailVerify) {
 			return nil
 		}
 		purpose := PurposeAccountEmail
-		if u.setsPasswordByLink() {
+		if first {
 			purpose = PurposePasswordReset
 		}
 		_, err = s.issueToken(ctx, u, purpose, "")
@@ -471,22 +524,18 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 	if err != nil {
 		return err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityEmailChangeRequest, resourceUser, &a.UserID, nil))
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityEmailChangeRequest, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err
 	}
 	if err := s.limitAddress(ctx, ruleAuthEmail, scopeEmailChange, normalized); err != nil { // BE-264: its own address buckets
 		return err
 	}
-	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		u, err := s.users().User(ctx, a.UserID)
-		if err != nil {
-			return err
-		}
+	return s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, u User) error {
 		if u.EmailNormalized == normalized {
 			return invalid(ErrInvalidEmail, "body.new_email", "is the current address")
 		}
-		meta := map[string]any{audit.MetaReauth: kind}
+		meta := map[string]any{audit.MetaReauth: p.kind}
 		other, taken, err := s.users().UserByEmail(ctx, normalized)
 		if err != nil {
 			return err
@@ -535,9 +584,6 @@ func (s *service) ConfirmEmailChange(ctx context.Context, a authz.Actor, raw str
 		now := s.now()
 		u.Email, u.EmailNormalized, u.EmailVerifiedAt = t.TargetEmail, normalized, &now
 		if err := s.users().UpdateUser(ctx, u); err != nil {
-			return err
-		}
-		if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, PurposeEmailChange, now); err != nil {
 			return err
 		}
 		// A reset link sent to the address the account just left must not

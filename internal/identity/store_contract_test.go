@@ -130,6 +130,68 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		if got, _ := s.User(ctx, nb.ID); got.BirthDate == nil || *got.BirthDate != first || got.UpdatedAt.Before(got.CreatedAt) {
 			t.Fatalf("birth date = %v, want %v", got.BirthDate, first)
 		}
+		// An owner change (BE-269): once, of an unverified account only; the
+		// birth date goes with it, also a student's, and the persona may be
+		// corrected from then on.
+		taken := contractUser(uuid.NewV7().String() + "@contract.test")
+		taken.Status = identity.StatusPendingEmail
+		if err := s.InsertUser(ctx, taken); err != nil {
+			t.Fatal(err)
+		}
+		if set, err := s.SetPersona(ctx, taken.ID, identity.PersonaCompany); err != nil || set {
+			t.Fatalf("SetPersona before an owner change = %v, %v", set, err)
+		}
+		since := contractBase.Add(time.Minute)
+		for i, want := range []bool{true, false} {
+			if set, err := s.SetOwnerSince(ctx, taken.ID, since.Add(time.Duration(i)*time.Hour)); err != nil || set != want {
+				t.Fatalf("SetOwnerSince %d = %v, %v; want %v", i+1, set, err, want)
+			}
+		}
+		for name, id := range map[string]uuid.UUID{"a verified account": u.ID, "a missing row": uuid.NewV7()} {
+			if set, err := s.SetOwnerSince(ctx, id, since); err != nil || set {
+				t.Fatalf("SetOwnerSince of %s = %v, %v", name, set, err)
+			}
+		}
+		owned, err := s.User(ctx, taken.ID)
+		if err != nil || owned.OwnerSince == nil || !owned.OwnerSince.Equal(since) || owned.BirthDate != nil || owned.Persona != identity.PersonaStudent {
+			t.Fatalf("after the owner change = %+v, %v", owned, err)
+		}
+		owned.Status, owned.OwnerSince = identity.StatusActive, nil // UpdateUser does not write it
+		if err := s.UpdateUser(ctx, owned); err != nil {
+			t.Fatal(err)
+		}
+		if set, err := s.SetPersona(ctx, taken.ID, identity.PersonaCompany); err != nil || !set {
+			t.Fatalf("SetPersona after an owner change = %v, %v", set, err)
+		}
+		if set, err := s.SetBirthDate(ctx, taken.ID, first); err != nil || !set {
+			t.Fatalf("SetBirthDate after an owner change = %v, %v", set, err)
+		}
+		if got, _ := s.User(ctx, taken.ID); got.Persona != identity.PersonaCompany || got.OwnerSince == nil || got.BirthDate == nil ||
+			got.Status != identity.StatusActive {
+			t.Fatalf("the owner's account = %+v", got)
+		}
+		// The owner confirms the details, once: the persona is fixed then.
+		if set, err := s.ConfirmOwner(ctx, nb.ID, since); err != nil || set {
+			t.Fatalf("ConfirmOwner without an owner change = %v, %v", set, err)
+		}
+		for i, want := range []bool{true, false} {
+			if set, err := s.ConfirmOwner(ctx, taken.ID, since.Add(time.Duration(i+1)*time.Minute)); err != nil || set != want {
+				t.Fatalf("ConfirmOwner %d = %v, %v; want %v", i+1, set, err, want)
+			}
+		}
+		if set, err := s.SetPersona(ctx, taken.ID, identity.PersonaClub); err != nil || set {
+			t.Fatalf("SetPersona after the confirmation = %v, %v", set, err)
+		}
+		if got, _ := s.User(ctx, taken.ID); got.OwnerConfirmedAt == nil || !got.OwnerConfirmedAt.Equal(since.Add(time.Minute)) ||
+			got.Persona != identity.PersonaCompany {
+			t.Fatalf("the confirmed account = %+v", got)
+		}
+		if ok, err := s.EraseUser(ctx, taken.ID, contractBase.Add(2*time.Hour)); err != nil || !ok {
+			t.Fatal(err)
+		}
+		if set, err := s.SetPersona(ctx, taken.ID, identity.PersonaClub); err != nil || set {
+			t.Fatalf("SetPersona of a tombstone = %v, %v", set, err)
+		}
 		// Erasure: a tombstone, idempotent, the address is free again.
 		if ok, err := s.EraseUser(ctx, u.ID, contractBase.Add(2*time.Hour)); err != nil || !ok {
 			t.Fatalf("EraseUser = %v, %v", ok, err)

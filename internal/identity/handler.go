@@ -21,7 +21,8 @@ import (
 // resetProofsClose is what every operation that sets a password or changes
 // the account's address also does (closeResetProofs, BE-241), for their
 // descriptions.
-const resetProofsClose = "Every open password reset of the account (e-mail link, SMS code, reset_token) stops working."
+const resetProofsClose = "Every open password reset of the account (e-mail link, SMS code, reset_token) and its " +
+	"unconfirmed e-mail change stop working."
 
 // Register adds the identity operations (04 §2.1; BE-014, BE-016, BE-018) to
 // api. svc may be nil (`koro openapi`): handlers only touch it when called.
@@ -44,7 +45,7 @@ func Register(api huma.API, svc Service) {
 		Description: "Always 202 for a valid request, whether the address is new or already registered (no account " +
 			"enumeration); a verification e-mail follows. An address whose account is still unverified gets a new account in " +
 			"its place: its e-mail carries a link that sets the password (confirmPasswordReset, 24 hours; the password sent here " +
-			"is not used, and signing in answers 401 until the link is used; BE-268). birth_date is required for students (age gate). The privacy " +
+			"is not used; BE-268). Signing in answers 401 until the link of the e-mail is used (BE-269). birth_date is required for students (age gate). The privacy " +
 			"notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of " +
 			"use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one " +
 			"per purpose. No sign-up limit per network address, only the general ones of every anonymous request (BE-263); " +
@@ -57,9 +58,10 @@ func Register(api huma.API, svc Service) {
 		OperationID: "createSession", Method: http.MethodPost, Path: "/auth/sessions",
 		Summary: "Sign in",
 		Description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; " +
-			"mobile clients get the bearer token once in the body. Wrong credentials, unknown or locked accounts all " +
-			"answer 401 identity.invalid_credentials; an unverified account 403 identity.email_not_verified. An account " +
-			"with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead " +
+			"mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes " +
+			"at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is " +
+			"not verified yet, its right password included (BE-269). A client offers resendEmailVerification and " +
+			"requestPasswordReset next to the 401; both answer 202 whatever the address. An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead " +
 			"of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first).",
 	}, op.Meta{Action: string(authz.IdentitySessionCreate), Surface: op.SurfacePublic, RateLimit: op.RateAuthLogin,
 		Idempotency: op.IdempotencyOptional}, h.login)
@@ -83,7 +85,9 @@ func Register(api huma.API, svc Service) {
 		OperationID: "confirmEmail", Method: http.MethodPost, Path: "/auth/email-verifications/confirm", DefaultStatus: http.StatusNoContent,
 		Summary: "Verify an e-mail address",
 		Description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits " +
-			"of every anonymous request apply (BE-263): the token's 256 random bits are the guard against guessing.",
+			"of every anonymous request apply (BE-263): the token's 256 random bits are the guard against guessing. When the " +
+			"address was registered again meanwhile, the password of the form is gone: the answer is the same 204 and an e-mail " +
+			"with the link that sets the password follows (confirmPasswordReset; BE-269).",
 	}, op.Meta{Action: string(authz.IdentityEmailVerify), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.confirmEmail)
 
@@ -92,8 +96,7 @@ func Register(api huma.API, svc Service) {
 		Summary: "Send the verification e-mail again",
 		Description: "Always 202 (no account enumeration). No limit of its own per network address, only the general ones of " +
 			"every anonymous request (BE-263); at most 3 per hour per e-mail address, known or not (429 with Retry-After). " +
-			"An account that registerAccount opened in place of an unverified one gets the link that sets its password " +
-			"instead (BE-268). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).",
+			"An account that has no password yet (registerAccount, confirmEmail) gets the link that sets it instead (BE-268). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).",
 	}, op.Meta{Action: string(authz.IdentityEmailResendVerification), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.resend)
 
@@ -114,7 +117,9 @@ func Register(api huma.API, svc Service) {
 		OperationID: "confirmPasswordReset", Method: http.MethodPost, Path: "/auth/password-resets/confirm", DefaultStatus: http.StatusNoContent,
 		Summary: "Set a new password with a reset token",
 		Description: "Every session of the account is closed. " + resetProofsClose + " It also finishes a sign-up whose address " +
-			"was registered more than once (registerAccount). Single use; an unknown, used or expired token is 422 " +
+			"was registered more than once (registerAccount). An account this opens may have been registered by somebody else: " +
+			"its optional consents are withdrawn, and getMe asks for the terms of use and a student's birth date again and " +
+			"answers signup_details_unconfirmed (BE-269). Single use; an unknown, used or expired token is 422 " +
 			"identity.invalid_token. Only the general limits of every anonymous request apply (BE-268): the token's 256 " +
 			"random bits are the guard against guessing.",
 	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic,
@@ -130,7 +135,9 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "requestEmailChange", Method: http.MethodPost, Path: "/me/email-change", DefaultStatus: http.StatusAccepted,
-		Summary: "Change my e-mail address", Description: "A confirmation link goes to the new address, a notice to the current one.",
+		Summary: "Change my e-mail address",
+		Description: "A confirmation link goes to the new address, a notice to the current one. A new password ends an " +
+			"unconfirmed change: ask for it again.",
 	}, op.Meta{Action: string(authz.IdentityEmailChangeRequest), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.emailChange)
 
@@ -148,10 +155,13 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "updateMe", Method: http.MethodPatch, Path: "/me",
-		Summary: "Update my name, language or birth date",
+		Summary: "Update my name, language, birth date or signup persona",
 		Description: "birth_date is set once: accepted while the account has none (a student without one sees " +
 			"birth_date_required in getMe and is protected as a minor until then); the stored date again changes " +
-			"nothing, another one is 409 identity.birth_date_locked (a correction goes through support).",
+			"nothing, another one is 409 identity.birth_date_locked (a correction goes through support). signup_persona is " +
+			"accepted while getMe answers signup_details_unconfirmed; another one on any other account is 409 " +
+			"identity.signup_persona_locked. The terms of use of the new persona then apply (terms.acceptance_required). " +
+			"confirm_signup_details ends signup_details_unconfirmed.",
 	}, op.Meta{Action: string(authz.IdentityAccountUpdateOwn), Surface: op.SurfaceSelf}, h.updateMe)
 
 	op.Register(api, "identity", huma.Operation{
@@ -503,6 +513,9 @@ type updateMeInput struct {
 		LastName  *nameText `json:"last_name,omitempty"`
 		Locale    *string   `json:"locale,omitempty" enum:"tr-TR,en-US"`
 		BirthDate string    `json:"birth_date,omitempty" format:"date" doc:"YYYY-MM-DD; set once: only while the account has none (getMe birth_date_required), another date than the stored one is 409 identity.birth_date_locked"`
+
+		SignupPersona  *string `json:"signup_persona,omitempty" enum:"student,company,university,club" doc:"Only while getMe answers signup_details_unconfirmed; another one than the stored one is 409 identity.signup_persona_locked otherwise"`
+		ConfirmDetails bool    `json:"confirm_signup_details,omitempty" doc:"true: the caller confirms the names and the signup_persona as they are after this update; it ends getMe signup_details_unconfirmed and fixes signup_persona (no effect on any other account)"`
 	}
 }
 
@@ -516,7 +529,7 @@ func (h handler) updateMe(ctx context.Context, in *updateMeInput) (*meOutput, er
 		return nil, err
 	}
 	m, err := h.svc.UpdateMe(ctx, a, MePatch{FirstName: (*string)(in.Body.FirstName), LastName: (*string)(in.Body.LastName),
-		Locale: in.Body.Locale, BirthDate: birth})
+		Locale: in.Body.Locale, BirthDate: birth, Persona: (*Persona)(in.Body.SignupPersona), ConfirmDetails: in.Body.ConfirmDetails})
 	if err != nil {
 		return nil, err
 	}

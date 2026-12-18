@@ -32,6 +32,8 @@ type userRow struct {
 	SuspendedAt      *time.Time  `gorm:"column:suspended_at"`
 	SuspensionReason *string     `gorm:"column:suspension_reason"`
 	UnsuspendedAt    *time.Time  `gorm:"column:unsuspended_at"`
+	OwnerSince       *time.Time  `gorm:"column:owner_since"`
+	OwnerConfirmedAt *time.Time  `gorm:"column:owner_confirmed_at"`
 	ErasedAt         *time.Time  `gorm:"column:erased_at"`
 	FailedLoginCount int16       `gorm:"column:failed_login_count"`
 	LockedUntil      *time.Time  `gorm:"column:locked_until"`
@@ -56,8 +58,8 @@ func (r userRow) user() User {
 		LastName: str(r.LastName), BirthDate: r.BirthDate, Persona: Persona(r.SignupPersona), Locale: r.Locale,
 		MFAEnabled: r.MFAEnabled, LastLoginAt: db.UTCPtr(r.LastLoginAt), SuspendedAt: db.UTCPtr(r.SuspendedAt),
 		SuspensionReason: str(r.SuspensionReason), UnsuspendedAt: db.UTCPtr(r.UnsuspendedAt), ErasedAt: db.UTCPtr(r.ErasedAt),
-		FailedLogins: int(r.FailedLoginCount),
-		LockedUntil:  db.UTCPtr(r.LockedUntil), CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
+		OwnerSince: db.UTCPtr(r.OwnerSince), OwnerConfirmedAt: db.UTCPtr(r.OwnerConfirmedAt), FailedLogins: int(r.FailedLoginCount),
+		LockedUntil: db.UTCPtr(r.LockedUntil), CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
 	}
 }
 
@@ -68,7 +70,7 @@ func rowOf(u User) userRow {
 		LastName: db.Nullable(u.LastName), BirthDate: u.BirthDate, SignupPersona: string(u.Persona), Locale: u.Locale,
 		MFAEnabled: u.MFAEnabled, LastLoginAt: u.LastLoginAt, SuspendedAt: u.SuspendedAt,
 		SuspensionReason: db.Nullable(u.SuspensionReason), UnsuspendedAt: u.UnsuspendedAt, ErasedAt: u.ErasedAt, FailedLoginCount: int16(min(u.FailedLogins, maxFailedLogins)), //nolint:gosec // bounded by maxFailedLogins
-		LockedUntil: u.LockedUntil, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		OwnerSince: u.OwnerSince, OwnerConfirmedAt: u.OwnerConfirmedAt, LockedUntil: u.LockedUntil, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }
 

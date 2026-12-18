@@ -285,6 +285,14 @@ func TestConfirmEmail_EduSignup_ReissuedTokenVerifiesAccountOnly(t *testing.T) {
 			}
 			// The normal path stays open.
 			_, a := e.login(t, address, identity.ClientMobile)
+			if u.BirthDate == nil { // BE-269: the owner gives their own after the second registration
+				if reissue == "resend" {
+					t.Fatal("the only registration lost its birth date")
+				}
+				if _, err := e.svc.UpdateMe(ctx, a, identity.MePatch{BirthDate: e.registration(address).BirthDate}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			e.verifyByEmail(t, a, address)
 			if rows := e.eduRows(t, u.ID); len(rows) != 1 || rows[0].Status != identity.EduVerified {
 				t.Fatalf("normal path afterwards: %+v", rows)

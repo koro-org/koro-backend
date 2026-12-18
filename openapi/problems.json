@@ -696,12 +696,6 @@
     "type": "urn:koro:problem:identity.edu_verification_pending"
   },
   {
-    "code": "identity.email_not_verified",
-    "status": 403,
-    "title": "E-mail address not verified",
-    "type": "urn:koro:problem:identity.email_not_verified"
-  },
-  {
     "code": "identity.email_taken",
     "status": 409,
     "title": "E-mail address is already in use",
@@ -892,6 +886,12 @@
     "status": 403,
     "title": "Re-authentication required",
     "type": "urn:koro:problem:identity.reauth_required"
+  },
+  {
+    "code": "identity.signup_persona_locked",
+    "status": 409,
+    "title": "Signup persona cannot be changed",
+    "type": "urn:koro:problem:identity.signup_persona_locked"
   },
   {
     "code": "identity.sms_mfa_not_allowed",

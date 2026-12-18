@@ -289,7 +289,8 @@ func TestBootstrapAdmin_Postgres(t *testing.T) {
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	store := identity.NewGormStore(d.ORM)
 	au := audit.New(audit.Deps{Store: audit.NewGormStore(d.ORM), Tx: d.Tx, Clock: clk, Log: obs.Discard()}).Service
-	b, err := identity.NewBootstrapper(identity.BootstrapDeps{Store: store, Tx: d.Tx, Audit: au, Clock: clk, Log: obs.Discard()})
+	ob := outbox.New(outbox.Deps{Store: outbox.NewGormStore(d.ORM), Tx: d.Tx, Subs: outbox.NewRegistry(), Clock: clk, Log: obs.Discard()})
+	b, err := identity.NewBootstrapper(identity.BootstrapDeps{Store: store, Tx: d.Tx, Audit: au, Outbox: ob, Clock: clk, Log: obs.Discard()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,6 +73,16 @@ func (b *Bootstrapper) roles() roleStore { return b.d.Store }
 // sessions is the sessions view of the bootstrap's store.
 func (b *Bootstrapper) sessions() sessionStore { return b.d.Store }
 
+// mfa is the second factor view of the bootstrap's store (a promoted
+// account loses its TOTP and recovery codes, BE-269).
+func (b *Bootstrapper) mfa() mfaStore { return b.d.Store }
+
+// subjects is the data subject view of the bootstrap's store: the
+// tombstone of an unverified account and the links of an existing one
+// (BE-269).
+func (b *Bootstrapper) subjects() subjectStore { return b.d.Store }
+
 // phones is the phone rows of the bootstrap (a platform role closes the
-// password reset by SMS, BE-186).
+// password reset by SMS, BE-186; a promoted account loses its number,
+// BE-269).
 func (b *Bootstrapper) phones() phoneStore { return b.d.Store }

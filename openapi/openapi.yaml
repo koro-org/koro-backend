@@ -4730,6 +4730,7 @@ components:
             - withdrawn
           type: string
         channel:
+          description: "Where the act happened. iys: a refusal given in İYS. system: Koro withdrew a consent of a registration nobody proved to be the address owner's (BE-269)"
           enum:
             - web
             - mobile
@@ -4737,6 +4738,7 @@ components:
             - admin
             - import
             - iys
+            - system
           type: string
         consent_id:
           format: uuid
@@ -10396,6 +10398,9 @@ components:
           items:
             type: string
           type: array
+        signup_details_unconfirmed:
+          description: "true: a mailed link opened this account, so the names and signup_persona may have been typed by somebody else. Once the terms of use are accepted (terms.acceptance_required), show them for correction and confirmation (updateMe confirm_signup_details ends it)"
+          type: boolean
         signup_persona:
           enum:
             - student
@@ -10422,6 +10427,7 @@ components:
         - last_name
         - locale
         - signup_persona
+        - signup_details_unconfirmed
         - mfa_enabled
         - is_minor
         - birth_date_required
@@ -19421,6 +19427,9 @@ components:
           description: "YYYY-MM-DD; set once: only while the account has none (getMe birth_date_required), another date than the stored one is 409 identity.birth_date_locked"
           format: date
           type: string
+        confirm_signup_details:
+          description: "true: the caller confirms the names and the signup_persona as they are after this update; it ends getMe signup_details_unconfirmed and fixes signup_persona (no effect on any other account)"
+          type: boolean
         first_name:
           maxLength: 100
           minLength: 1
@@ -19433,6 +19442,14 @@ components:
           enum:
             - tr-TR
             - en-US
+          type: string
+        signup_persona:
+          description: Only while getMe answers signup_details_unconfirmed; another one than the stored one is 409 identity.signup_persona_locked otherwise
+          enum:
+            - student
+            - company
+            - university
+            - club
           type: string
       type: object
     UpdateOfferingInputBody:
@@ -30213,7 +30230,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/email-change/confirm:
     post:
-      description: The new address replaces the current one. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working.
+      description: The new address replaces the current one. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working.
       operationId: confirmEmailChange
       requestBody:
         content:
@@ -30241,7 +30258,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/email-verifications/confirm:
     post:
-      description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits of every anonymous request apply (BE-263): the token's 256 random bits are the guard against guessing."
+      description: "Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits of every anonymous request apply (BE-263): the token's 256 random bits are the guard against guessing. When the address was registered again meanwhile, the password of the form is gone: the answer is the same 204 and an e-mail with the link that sets the password follows (confirmPasswordReset; BE-269)."
       operationId: confirmEmail
       requestBody:
         content:
@@ -30269,7 +30286,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/email-verifications/resend:
     post:
-      description: Always 202 (no account enumeration). No limit of its own per network address, only the general ones of every anonymous request (BE-263); at most 3 per hour per e-mail address, known or not (429 with Retry-After). An account that registerAccount opened in place of an unverified one gets the link that sets its password instead (BE-268). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).
+      description: Always 202 (no account enumeration). No limit of its own per network address, only the general ones of every anonymous request (BE-263); at most 3 per hour per e-mail address, known or not (429 with Retry-After). An account that has no password yet (registerAccount, confirmEmail) gets the link that sets it instead (BE-268). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).
       operationId: resendEmailVerification
       requestBody:
         content:
@@ -30333,7 +30350,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/password-resets/confirm:
     post:
-      description: "Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working. It also finishes a sign-up whose address was registered more than once (registerAccount). Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits of every anonymous request apply (BE-268): the token's 256 random bits are the guard against guessing."
+      description: "Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working. It also finishes a sign-up whose address was registered more than once (registerAccount). An account this opens may have been registered by somebody else: its optional consents are withdrawn, and getMe asks for the terms of use and a student's birth date again and answers signup_details_unconfirmed (BE-269). Single use; an unknown, used or expired token is 422 identity.invalid_token. Only the general limits of every anonymous request apply (BE-268): the token's 256 random bits are the guard against guessing."
       operationId: confirmPasswordReset
       requestBody:
         content:
@@ -30361,7 +30378,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/password-resets/sms/complete:
     post:
-      description: "The second step of the password reset by SMS (BE-240): reset_token of verifyPasswordResetSmsCode and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it expires. Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working."
+      description: "The second step of the password reset by SMS (BE-240): reset_token of verifyPasswordResetSmsCode and the new password. An unknown, used or expired token, and one whose account may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) or whose password changed meanwhile, are 422 identity.invalid_token. A password the policy refuses (422) leaves the token usable until it expires. Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working."
       operationId: completePasswordResetSms
       requestBody:
         content:
@@ -30390,7 +30407,7 @@ paths:
   /api/v1/auth/password-resets/sms/confirm:
     post:
       deprecated: true
-      description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working. Past the address check, every answer takes at least 0.5 s (BE-195)."
+      description: "Deprecated (BE-240): the reset by SMS goes in two steps, verifyPasswordResetSmsCode (address and code → reset_token) then completePasswordResetSms (reset_token and new password); this single step stays for the clients that use it, with the same code, tries and limits. The code of requestPasswordReset with channel sms. A wrong, used or expired code, an unknown address, an account that may no longer reset by SMS (the holder's choice turned off, the number changed, a role arrived) and one above the daily ceiling of tries all answer 422 identity.invalid_sms_code. Every session of the account is closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working. Past the address check, every answer takes at least 0.5 s (BE-195)."
       operationId: confirmPasswordResetSms
       requestBody:
         content:
@@ -30450,7 +30467,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/register:
     post:
-      description: "Always 202 for a valid request, whether the address is new or already registered (no account enumeration); a verification e-mail follows. An address whose account is still unverified gets a new account in its place: its e-mail carries a link that sets the password (confirmPasswordReset, 24 hours; the password sent here is not used, and signing in answers 401 until the link is used; BE-268). birth_date is required for students (age gate). The privacy notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one per purpose. No sign-up limit per network address, only the general ones of every anonymous request (BE-263); past the request checks, at most 5 registrations per hour per e-mail address, new or taken alike (429 with Retry-After). Past the request checks, every answer takes at least 0.5 s, the 429 included (BE-200, BE-268)."
+      description: "Always 202 for a valid request, whether the address is new or already registered (no account enumeration); a verification e-mail follows. An address whose account is still unverified gets a new account in its place: its e-mail carries a link that sets the password (confirmPasswordReset, 24 hours; the password sent here is not used; BE-268). Signing in answers 401 until the link of the e-mail is used (BE-269). birth_date is required for students (age gate). The privacy notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one per purpose. No sign-up limit per network address, only the general ones of every anonymous request (BE-263); past the request checks, at most 5 registrations per hour per e-mail address, new or taken alike (429 with Retry-After). Past the request checks, every answer takes at least 0.5 s, the 429 included (BE-200, BE-268)."
       operationId: registerAccount
       parameters:
         - description: Client kind (consent channel); default web
@@ -30492,7 +30509,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/sessions:
     post:
-      description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; mobile clients get the bearer token once in the body. Wrong credentials, unknown or locked accounts all answer 401 identity.invalid_credentials; an unverified account 403 identity.email_not_verified. An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first)."
+      description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is not verified yet, its right password included (BE-269). A client offers resendEmailVerification and requestPasswordReset next to the 401; both answer 202 whatever the address. An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first)."
       operationId: createSession
       parameters:
         - description: "web (default): cookie; mobile: bearer token in the body"
@@ -33393,7 +33410,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: self
     patch:
-      description: "birth_date is set once: accepted while the account has none (a student without one sees birth_date_required in getMe and is protected as a minor until then); the stored date again changes nothing, another one is 409 identity.birth_date_locked (a correction goes through support)."
+      description: "birth_date is set once: accepted while the account has none (a student without one sees birth_date_required in getMe and is protected as a minor until then); the stored date again changes nothing, another one is 409 identity.birth_date_locked (a correction goes through support). signup_persona is accepted while getMe answers signup_details_unconfirmed; another one on any other account is 409 identity.signup_persona_locked. The terms of use of the new persona then apply (terms.acceptance_required). confirm_signup_details ends signup_details_unconfirmed."
       operationId: updateMe
       requestBody:
         content:
@@ -33419,7 +33436,7 @@ paths:
       security:
         - sessionCookie: []
         - bearerAuth: []
-      summary: Update my name, language or birth date
+      summary: Update my name, language, birth date or signup persona
       tags:
         - identity
       x-koro-action: identity.account.update_own
@@ -35072,7 +35089,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/me/email-change:
     post:
-      description: A confirmation link goes to the new address, a notice to the current one.
+      description: "A confirmation link goes to the new address, a notice to the current one. A new password ends an unconfirmed change: ask for it again."
       operationId: requestEmailChange
       requestBody:
         content:
@@ -35965,7 +35982,7 @@ paths:
       x-koro-surface: self
   /api/v1/me/password:
     post:
-      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed. Every open password reset of the account (e-mail link, SMS code, reset_token) stops working."
+      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working."
       operationId: changeMyPassword
       requestBody:
         content:

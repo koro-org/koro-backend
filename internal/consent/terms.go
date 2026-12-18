@@ -38,7 +38,8 @@ type TermsLedger interface {
 	// it) with its audit row. The notice must pass CheckTerms for
 	// in.Audience: ErrTermsNotCurrent otherwise. Accepting a version the
 	// user already accepted writes nothing and returns the earlier
-	// acceptance.
+	// acceptance; an acceptance after an owner change
+	// (in.AfterOwnerChange, BE-269) is not a repeat of one before it.
 	RecordTerms(ctx context.Context, in TermsInput) (TermsAcceptance, error)
 	// TermsStatus returns the terms of use in force for a reader of
 	// audience and locale (fallbacks: audience all, locale tr-TR) and
@@ -55,6 +56,12 @@ type TermsInput struct {
 	// Channel is web or mobile (X-Koro-Client): an acceptance is an act on
 	// a page that shows the terms.
 	Channel Channel
+	// AfterOwnerChange: the account's owner took it over from a
+	// registration nobody proved to be theirs (identity, users.owner_since;
+	// BE-269). Their acceptance is a row of its own even when the
+	// registration accepted the same version; that row stays (proof of what
+	// happened), and the newest one is the account's.
+	AfterOwnerChange bool
 }
 
 // TermsAcceptance is one terms_acceptances row (000148, append-only).
@@ -68,8 +75,10 @@ type TermsAcceptance struct {
 	TextSHA256      []byte
 	Channel         Channel
 	RequestID       string
-	AcceptedAt      time.Time
-	CreatedAt       time.Time
+	// AfterOwnerChange: see TermsInput (after_owner_change, 000217).
+	AfterOwnerChange bool
+	AcceptedAt       time.Time
+	CreatedAt        time.Time
 }
 
 func (t TermsAcceptance) clone() TermsAcceptance {
@@ -121,7 +130,8 @@ func (s *service) RecordTerms(ctx context.Context, in TermsInput) (TermsAcceptan
 		}
 		t := TermsAcceptance{
 			ID: uuid.NewV7(), UserID: in.UserID, NoticeVersionID: n.ID, TextSHA256: n.BodySHA256,
-			Channel: in.Channel, RequestID: cut(obs.RequestID(ctx), maxRequestID), AcceptedAt: s.now(),
+			Channel: in.Channel, RequestID: cut(obs.RequestID(ctx), maxRequestID),
+			AfterOwnerChange: in.AfterOwnerChange, AcceptedAt: s.now(),
 		}
 		if inserted, err = s.terms().InsertTermsAcceptance(ctx, t); err != nil {
 			return err
@@ -132,7 +142,7 @@ func (s *service) RecordTerms(ctx context.Context, in TermsInput) (TermsAcceptan
 				return err
 			}
 			for _, p := range prev {
-				if p.NoticeVersionID == n.ID {
+				if p.NoticeVersionID == n.ID && p.AfterOwnerChange == t.AfterOwnerChange {
 					out = p
 					return nil
 				}
@@ -146,7 +156,11 @@ func (s *service) RecordTerms(ctx context.Context, in TermsInput) (TermsAcceptan
 				"notice_version_id": n.ID.String(), "version": n.Version, "audience": string(n.Audience),
 				"locale": n.Locale, "channel": string(t.Channel),
 			},
-		}.By(authz.Actor{Kind: authz.KindUser, UserID: in.UserID}) // the subject's own act
+		}
+		if t.AfterOwnerChange {
+			ev.Metadata["after_owner_change"] = true
+		}
+		ev = ev.By(authz.Actor{Kind: authz.KindUser, UserID: in.UserID}) // the subject's own act
 		if err := s.d.Audit.Log(ctx, ev); err != nil {
 			return err
 		}

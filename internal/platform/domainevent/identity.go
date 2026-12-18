@@ -11,6 +11,7 @@ import (
 const (
 	TopicIdentityEmailTokenIssued  = "identity.email_token_issued"
 	TopicIdentityNewSignInDetected = "identity.new_sign_in_detected"
+	TopicIdentityAccountPromoted   = "identity.account_promoted"
 	TopicUserEduVerified           = "user.edu_verified"
 	TopicUserEmailVerified         = "user.email_verified"
 	TopicUserEduVerificationLapsed = "user.edu_verification_lapsed"
@@ -20,6 +21,7 @@ const (
 var _ = register(
 	spec("identity", Outbox, IdentityEmailTokenIssued{}),
 	spec("identity", Outbox, IdentityNewSignInDetected{}),
+	spec("identity", Outbox, IdentityAccountPromoted{}),
 	spec("identity", Outbox, UserEduVerified{}),
 	spec("identity", Outbox, UserEmailVerified{}),
 	spec("identity", Outbox, UserEduVerificationLapsed{}),
@@ -49,6 +51,18 @@ type IdentityNewSignInDetected struct {
 
 // Topic implements Payload.
 func (IdentityNewSignInDetected) Topic() string { return TopicIdentityNewSignInDetected }
+
+// IdentityAccountPromoted: the operator's bootstrap made an existing
+// account a platform admin and removed what could have signed somebody else
+// in (BE-269). The worker tells its holder by e-mail
+// (identity.send_promotion_notice).
+type IdentityAccountPromoted struct {
+	UserID       uuid.UUID `json:"user_id"`
+	AssignmentID uuid.UUID `json:"assignment_id"`
+}
+
+// Topic implements Payload.
+func (IdentityAccountPromoted) Topic() string { return TopicIdentityAccountPromoted }
 
 // UserEduVerified: a student verification was confirmed (or renewed).
 type UserEduVerified struct {

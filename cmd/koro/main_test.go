@@ -34,6 +34,12 @@ func TestRun_Dispatch(t *testing.T) {
 		{"bootstrap-admin bad admin", []string{"seed", "bootstrap-admin", "-admin", "ada@koro.test"}, 2, "First Last"},
 		{"bootstrap-admin without config", []string{"seed", "bootstrap-admin", "-admin", "Ada Yılmaz <ada@koro.test>",
 			"-admin", "Can Demir <can@koro.test>"}, 1, `required environment variable "APP_ENV" is not set`},
+		{"bootstrap-admin approves one of its admins", []string{"seed", "bootstrap-admin", "-admin", "Ada Yılmaz <ada@koro.test>",
+			"-admin", "Can Demir <can@koro.test>", "-promote-existing", "CAN@koro.test", "-reason", "founding team"}, 1, `required environment variable "APP_ENV" is not set`},
+		{"bootstrap-admin approves another address", []string{"seed", "bootstrap-admin", "-admin", "Ada Yılmaz <ada@koro.test>",
+			"-admin", "Can Demir <can@koro.test>", "-promote-existing", "eve@koro.test", "-reason", "founding team"}, 2, "-promote-existing names an address"},
+		{"bootstrap-admin approves without a reason", []string{"seed", "bootstrap-admin", "-admin", "Ada Yılmaz <ada@koro.test>",
+			"-admin", "Can Demir <can@koro.test>", "-promote-existing", "can@koro.test"}, 2, "go together"},
 		{"api without config", []string{"api"}, 1, `required environment variable "APP_ENV" is not set`},
 		{"healthcheck bad flag", []string{"healthcheck", "-nope"}, 2, "usage"},
 	}

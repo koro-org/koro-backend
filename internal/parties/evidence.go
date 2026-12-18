@@ -114,6 +114,9 @@ func (s *service) ReplaceDocumentFile(ctx context.Context, a authz.Actor, orgID,
 	if err := authz.Can(ctx, a, authz.PartiesDocumentUpload, partyResource(orgID, op)); err != nil {
 		return DocumentView{}, err
 	}
+	if err := s.staffOnParty(ctx, a, authz.PartiesDocumentUpload, orgID, op.Party, "replace_document"); err != nil {
+		return DocumentView{}, err
+	}
 	if err := writableOrg(a, o); err != nil {
 		return DocumentView{}, err
 	}
@@ -135,8 +138,9 @@ func (s *service) ReplaceDocumentFile(ctx context.Context, a authz.Actor, orgID,
 
 // AdminReplaceDocumentFile implements EvidenceService, the checks of
 // AdminUploadDocument: authz (403 before reading) → the new file (a
-// party_document upload of the caller; 422) → in one transaction: the
-// document, locked (404) → its party active (409) → the replacement →
+// party_document upload of the caller; 422) → the document (404) and the
+// party rule on its party (403, BE-229) → in one transaction: the
+// document, locked → its party active (409) → the replacement →
 // audit.
 func (s *service) AdminReplaceDocumentFile(ctx context.Context, a authz.Actor, documentID, fileID uuid.UUID) (DocumentView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesDocumentUpload, adminSurface); err != nil {
@@ -149,6 +153,17 @@ func (s *service) AdminReplaceDocumentFile(ctx context.Context, a authz.Actor, d
 		return DocumentView{}, ErrUnavailable
 	}
 	if err := s.checkOwnUpload(ctx, a, fileID, "body.file_id"); err != nil {
+		return DocumentView{}, err
+	}
+	d, err := s.d.Store.GetDocument(ctx, documentID, false)
+	if err != nil {
+		return DocumentView{}, err
+	}
+	p, err := s.d.Store.GetParty(ctx, d.LegalPartyID)
+	if err != nil {
+		return DocumentView{}, err
+	}
+	if err := s.decidesParty(ctx, a, authz.PartiesDocumentUpload, p, "replace_document"); err != nil {
 		return DocumentView{}, err
 	}
 	return s.replaceDocument(ctx, a, documentID, fileID, nil, nil)
@@ -205,18 +220,29 @@ func (s *service) replaceDocument(ctx context.Context, a authz.Actor, documentID
 
 // ReplaceBankAccountEvidence implements EvidenceService, the checks of
 // SubmitPayeeBankAccount (R): the org (404) → authz on the org's payees
-// (404/403) → the payee within the org (404) → org status (403) → payee
-// status (409) → the new evidence (a bank_account_evidence upload of this
-// org or of the caller; 422) → the payee's account (404) waiting for an
-// eye, and for an org role an org submission (409 parties.invalid_state)
-// → the re-authentication proof (403) → in one transaction: the account
-// locked and checked again → the replacement → an org submission waiting
-// for the second eye goes back to the first → audit.
+// (404/403) → the payee within the org (404) → for platform staff the party
+// rule (403, BE-229) → org status (403) → payee status (409) → the new
+// evidence (a bank_account_evidence upload of this org or of the caller; 422)
+// → the payee's account (404) waiting for an eye, and for an org role an org
+// submission (409 parties.invalid_state) → the re-authentication proof (403)
+// → in one transaction: the account locked and checked again → the
+// replacement → an org submission waiting for the second eye goes back to the
+// first → audit.
 func (s *service) ReplaceBankAccountEvidence(ctx context.Context, a authz.Actor, orgID, payeeID, accountID, fileID uuid.UUID,
 	proof identity.ReauthProof) (BankAccountView, error) {
 	o, p, err := s.orgPayee(ctx, a, authz.PartiesBankAccountSubmit, orgID, payeeID)
 	if err != nil {
 		return BankAccountView{}, err
+	}
+	if staff(a, o.ID) { // the first eye's rule (submit)
+		lp, err := s.d.Store.GetParty(ctx, p.LegalPartyID)
+		if err != nil {
+			return BankAccountView{}, err
+		}
+		if err := s.canDecide(ctx, a, authz.PartiesBankAccountSubmit, authz.DecisionResource(p.ID, StakeholderOrgs(p, lp)...),
+			accountDenied(authz.PartiesBankAccountSubmit, &accountID, p.ID, p.OrgID)); err != nil {
+			return BankAccountView{}, err
+		}
 	}
 	if err := writableOrg(a, o); err != nil {
 		return BankAccountView{}, err
@@ -243,7 +269,7 @@ func (s *service) ReplaceBankAccountEvidence(ctx context.Context, a authz.Actor,
 	if err := evidenceReplaceable(a, b); err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PartiesBankAccountSubmit, &b.ID, p.ID, p.OrgID))
+	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountSubmit, &b.ID, p.ID, p.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}

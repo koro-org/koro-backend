@@ -5,6 +5,10 @@
 # a seller_uploaded invoice (the payee's own service invoice); finance uploads any. Four eyes (03 §6.1,
 # 06 H-19): inv_own_upload was uploaded by finance_admin. The integration PUT carries the matrix password
 # (R, identity fixtures). Fixtures: fixtures/billing.yaml (matrix_billing_test.go).
+# BE-229 (Q-77): platform staff who belong to the issuing or the receiving org get 403 on uploading as
+# finance, verifying and cancelling an invoice (before the proof; denied audit org_member). No persona is both
+# staff and a member: the cells do not change; the policy and service tests pin the rule (TestDecisionParty_*,
+# *_Party*).
 version: 1
 groups:
   # signed-in users without a platform role.

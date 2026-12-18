@@ -6,6 +6,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/files"
 	"koro/internal/platform/db"
@@ -27,7 +28,9 @@ const maxDisputeReason = 1000
 // the order's running status on (progressStatus).
 
 // MarkLineFulfilled implements Service (orders.line.mark_fulfilled). Order:
-// the line (404) → authz on it (404/403) → the note (422) → the evidence
+// the line (404) → authz on it (404/403; platform staff who belong to
+// either org mark only with their membership: the party rule, BE-229) → the
+// note (422) → the evidence
 // file, when given (a delivery_evidence upload of the line's seller org:
 // 422; rejected or infected: 409; no files module: 503) → in one
 // transaction: the order and the line locked, the states (409), the
@@ -38,7 +41,7 @@ func (s *service) MarkLineFulfilled(ctx context.Context, a authz.Actor, lineID u
 	if err != nil {
 		return LineView{}, err
 	}
-	if err := authz.Can(ctx, a, authz.OrdersLineMarkFulfilled, lineResource(l)); err != nil {
+	if err := s.canDecideLine(ctx, a, authz.OrdersLineMarkFulfilled, l, "mark"); err != nil {
 		return LineView{}, err
 	}
 	note, err := cleanText("body.note", in.Note, maxReason, false)
@@ -98,6 +101,19 @@ func (s *service) MarkLineFulfilled(ctx context.Context, a authz.Actor, lineID u
 		return stored, s.emitAfterCommit(ctx, auditLine, stored.ID,
 			domainevent.OrderLineFulfillmentMarked{OrderLineID: stored.ID, OrderID: stored.OrderID})
 	})
+}
+
+// canDecideLine authorises act on line l; a refusal of the party rule
+// (BE-229, Q-77: platform staff who belong to the buying or the selling org)
+// is recorded as denied, op naming the operation of an action that has more
+// than one ("" otherwise).
+func (s *service) canDecideLine(ctx context.Context, a authz.Actor, act authz.Action, l Line, op string) error {
+	denied := audit.Event{OrgID: &l.OrgID, ResourceType: auditLine, ResourceID: &l.ID,
+		Metadata: map[string]any{"order_id": l.OrderID.String()}}
+	if op != "" {
+		denied.Metadata["operation"] = op
+	}
+	return audit.CanDecide(ctx, s.d.Audit, a, act, lineResource(l), denied)
 }
 
 // deliverable reports whether lines of an order in status st may move on
@@ -199,11 +215,13 @@ func (s *service) DisputeLine(ctx context.Context, a authz.Actor, lineID uuid.UU
 
 // AdminResolveDispute implements Service (orders.line.resolve_dispute; 04
 // §2.15): the admin surface is the gate (403 before the line is read), then
-// the disputed line is fulfilled (admin) or cancelled for a refund: what
-// Koro holds of it waits in RefundsDue and a finance admin opens the refund
-// under four eyes (BE-043). The refund is the whole line: refund_amount,
-// when given, must be that amount (more → 422 orders.refund_exceeds_paid,
-// less → 422; a partial refund would leave the rest to pay out, T-291).
+// the party rule on it (403: staff who belong to the buying or the selling
+// org do not resolve their own dispute, BE-229), then the disputed line is
+// fulfilled (admin) or cancelled for a refund: what Koro holds of it waits in
+// RefundsDue and a finance admin opens the refund under four eyes (BE-043).
+// The refund is the whole line: refund_amount, when given, must be that
+// amount (more → 422 orders.refund_exceeds_paid, less → 422; a partial refund
+// would leave the rest to pay out, T-291).
 func (s *service) AdminResolveDispute(ctx context.Context, a authz.Actor, lineID uuid.UUID, in ResolveInput) (LineView, error) {
 	if err := authz.Can(ctx, a, authz.OrdersLineResolveDispute, adminSurface); err != nil {
 		return LineView{}, err
@@ -212,7 +230,7 @@ func (s *service) AdminResolveDispute(ctx context.Context, a authz.Actor, lineID
 	if err != nil {
 		return LineView{}, err
 	}
-	if err := authz.Can(ctx, a, authz.OrdersLineResolveDispute, lineResource(l)); err != nil {
+	if err := s.canDecideLine(ctx, a, authz.OrdersLineResolveDispute, l, ""); err != nil {
 		return LineView{}, err
 	}
 	note, err := cleanText("body.note", in.Note, maxDisputeReason, true)

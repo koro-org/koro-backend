@@ -57,14 +57,16 @@ func registerPayees(api huma.API, h handler) {
 		Summary: "Create a payee", DefaultStatus: http.StatusCreated,
 		Description: "Relates a payee legal party (kind payee) to the club or university it is paid for (draft until " +
 			"adminVerifyPayee). A natural person is 422 parties.natural_person_payee (06 H-54); a second open payee of " +
-			"the same party for the organization 409 parties.payee_exists.",
+			"the same party for the organization 409 parties.payee_exists. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesPayeeManage), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminCreatePayee)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminUpdatePayee", Method: http.MethodPatch, Path: "/admin/payees/{payee_id}",
 		Summary: "Update a payee",
 		Description: "If-Match is required (428/412). status suspended stops payouts, closed ends the payee (kept for " +
-			"the financial records). Making an active payee the default moves the organization's default to it.",
+			"the financial records). Making an active payee the default moves the organization's default to it. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesPayeeManage), Surface: op.SurfaceAdmin}, h.adminUpdatePayee)
 
 	op.Register(api, "parties", huma.Operation{
@@ -82,7 +84,8 @@ func registerPayees(api huma.API, h handler) {
 		Summary: "Verify (activate) a payee",
 		Description: "draft, pending_verification or suspended → active. If-Match is required as for adminUpdatePayee " +
 			"(the payee's ETag: missing → 428, stale → 412, checked after the state; BE-129). The legal party must be " +
-			"verified (422 parties.verification_incomplete); an active or closed payee is 409 parties.invalid_state.",
+			"verified (422 parties.verification_incomplete); an active or closed payee is 409 parties.invalid_state. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesPayeeVerify), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminVerifyPayee)
 
 	op.Register(api, "parties", huma.Operation{
@@ -97,7 +100,8 @@ func registerPayees(api huma.API, h handler) {
 		OperationID: "adminSubmitBankAccount", Method: http.MethodPost, Path: "/admin/payees/{payee_id}/bank-accounts",
 		Summary: "Submit a bank account (IBAN) of a payee as an admin", DefaultStatus: http.StatusCreated,
 		Description: "Requires re-authentication. The submitting admin is the first eye: the account starts " +
-			"pending_approval and a different admin approves it.",
+			"pending_approval and a different admin approves it. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountSubmit), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.adminSubmitAccount)
 
@@ -106,7 +110,8 @@ func registerPayees(api huma.API, h handler) {
 		Summary: "Verify a bank account (first eye)",
 		Description: "The submitter never verifies (403 authz.four_eyes_violation). The evidence must hold (otherwise " +
 			"reject the account); a holder that is not the legal party's title needs a note (T-19). Only " +
-			"pending_verification (409 parties.invalid_state); an evidence file that is not scanned clean is 409 files.not_clean.",
+			"pending_verification (409 parties.invalid_state); an evidence file that is not scanned clean is 409 files.not_clean. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountVerify), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminVerifyAccount)
 
 	op.Register(api, "parties", huma.Operation{
@@ -115,21 +120,24 @@ func registerPayees(api huma.API, h handler) {
 		Description: "Requires re-authentication. Neither the submitter nor the first eye approves (403 " +
 			"authz.four_eyes_violation). The evidence must be scanned clean (409 files.not_clean). The payee's approved " +
 			"account is superseded in the same transaction; the organization's admins and every finance admin get a " +
-			"security notice.",
+			"security notice. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountApprove), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.adminApproveAccount)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminRejectBankAccount", Method: http.MethodPost, Path: "/admin/bank-accounts/{bank_account_id}/reject",
-		Summary:     "Reject a bank account",
-		Description: "Only an account waiting for an eye (409 parties.invalid_state otherwise); the submitter is notified.",
+		Summary: "Reject a bank account",
+		Description: "Only an account waiting for an eye (409 parties.invalid_state otherwise); the submitter is notified. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountReject), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminRejectAccount)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminRevokeBankAccount", Method: http.MethodPost, Path: "/admin/bank-accounts/{bank_account_id}/revoke",
 		Summary: "Revoke an approved bank account",
 		Description: "Requires re-authentication. No payout can be approved to a revoked account; payouts created " +
-			"before must be cancelled. Only an approved account (409 parties.invalid_state).",
+			"before must be cancelled. Only an approved account (409 parties.invalid_state). " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountRevoke), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.adminRevokeAccount)
 
@@ -138,14 +146,15 @@ func registerPayees(api huma.API, h handler) {
 		Path:    "/admin/bank-accounts/{bank_account_id}/evidence/download",
 		Summary: "Download the evidence of a bank account",
 		Description: "The account statement or bank letter the eyes check: a URL valid for at most 5 minutes, every " +
-			"download audited. A file that is not scanned clean is 409 files.not_clean.",
+			"download audited. A file that is not scanned clean is 409 files.not_clean. " +
+			payeeNote,
 	}, op.Meta{Action: string(authz.PartiesBankAccountList), Surface: op.SurfaceAdmin}, h.adminDownloadEvidence)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminRevealBankAccountIban", Method: http.MethodGet, Path: "/admin/bank-accounts/{bank_account_id}/iban",
 		Summary: "Reveal the full IBAN of a bank account",
 		Description: "For the eye that checks the number against the evidence (every list and detail shows it masked). " +
-			RevealNote,
+			RevealNote + " " + payeeNote,
 	}, op.Meta{Action: string(authz.PartiesIbanReveal), Surface: op.SurfaceAdmin, RateLimit: op.RateBreakGlass, AccessReasonRequired: true}, h.adminRevealIBAN)
 
 	op.Register(api, "parties", huma.Operation{
@@ -158,7 +167,8 @@ func registerPayees(api huma.API, h handler) {
 		OperationID: "adminUploadLegalPartyDocument", Method: http.MethodPost, Path: "/admin/legal-parties/{party_id}/documents",
 		Summary: "Add a document to any legal party", DefaultStatus: http.StatusCreated,
 		Description: "file_id is a party_document upload of the caller. For parties no organization surface reaches " +
-			"(a foundation before its payee, Koro's own party). Another admin verifies it.",
+			"(a foundation before its payee, Koro's own party). Another admin verifies it. " +
+			partyNote,
 	}, op.Meta{Action: string(authz.PartiesDocumentUpload), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminUploadDocument)
 
 	op.Register(api, "parties", huma.Operation{
@@ -174,7 +184,8 @@ func registerPayees(api huma.API, h handler) {
 		Summary: "Correct the ownership of a tax ID (platform admins)",
 		Description: "06 H-60: the party holds a tax ID it does not own (the real owner gets 409 parties.tax_id_taken). " +
 			"It is retired (inactive: out of the tax ID uniqueness) with the reason and the evidence, which is kept as " +
-			"a document of the party. Platform admins only; orders keep their buyer snapshot.",
+			"a document of the party. Platform admins only; orders keep their buyer snapshot. " +
+			partyNote,
 	}, op.Meta{Action: string(authz.PartiesLegalPartyVerify), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminCorrectOwnership)
 }
 

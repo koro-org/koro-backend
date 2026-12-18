@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/files"
@@ -51,7 +52,8 @@ func Register(api huma.API, svc Service) {
 		Description: "The PDF (an invoice_pdf upload of the caller or of the issuing organization), the invoice number, " +
 			"the issue date and the document type of a planned invoice without a document, or of one whose upload was " +
 			"found not to match (409 billing.invalid_state otherwise). The issuing organization's admins upload its own " +
-			"service invoices (03 k29); finance uploads any. Another finance admin verifies it.",
+			"service invoices (03 k29); finance uploads any. Another finance admin verifies it. " +
+			invoiceParty,
 	}, op.Meta{Action: string(authz.BillingInvoiceUpload), Surface: op.SurfaceResource, Idempotency: op.IdempotencyOptional},
 		h.upload)
 
@@ -66,7 +68,8 @@ func Register(api huma.API, svc Service) {
 			"another finance admin verifies the new PDF (adminVerifyInvoice); an issued invoice stays issued with its " +
 			"number, ETTN, date and amounts, pdf_replaced_at is set and its verification is reset (until then only the " +
 			"uploader side and finance read the PDF). The rejected file stays on record (audit operation " +
-			"replace_rejected_file). Idempotency-Key optional.",
+			"replace_rejected_file). Idempotency-Key optional. " +
+			invoiceParty,
 	}, op.Meta{Action: string(authz.BillingInvoiceUpload), Surface: op.SurfaceResource, Idempotency: op.IdempotencyOptional},
 		h.replacePDF)
 
@@ -84,7 +87,8 @@ func Register(api huma.API, svc Service) {
 			"uploader cannot verify (403 authz.four_eyes_violation). Only an upload waiting for verification (409 " +
 			"billing.invalid_state). An issued invoice whose rejected PDF was replaced (pdf_replaced_at, no verified_at; " +
 			"BE-154b) is verified again: result issued only (422 otherwise; a wrong document is cancelled with a credit " +
-			"note), it stays issued and is not e-mailed again until verified.",
+			"note), it stays issued and is not e-mailed again until verified. " +
+			invoiceParty,
 	}, op.Meta{Action: string(authz.BillingInvoiceVerify), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.verify)
 
@@ -92,7 +96,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "adminCancelInvoice", Method: http.MethodPost, Path: "/admin/invoices/{invoice_id}/cancel",
 		Summary: "Cancel an invoice",
 		Description: "An unissued invoice is cancelled; an issued one is cancelled and a credit note of it is planned " +
-			"(credit_note in the answer). A cancelled invoice or an issued credit note is final (409 billing.invalid_state).",
+			"(credit_note in the answer). A cancelled invoice or an issued credit note is final (409 billing.invalid_state). " +
+			invoiceParty,
 	}, op.Meta{Action: string(authz.BillingInvoiceCancel), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.cancel)
 
@@ -597,3 +602,7 @@ func (h handler) putIntegration(ctx context.Context, in *putIntegrationInput) (*
 	}
 	return &integrationOutput{Body: integrationDTO(it)}, nil
 }
+
+// invoiceParty is the party rule of an invoice (BE-229) in an operation's
+// description.
+var invoiceParty = audit.PartyNote("the issuing or the receiving organization of the invoice")

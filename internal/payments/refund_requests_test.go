@@ -470,7 +470,9 @@ func TestRefundRequest_WithdrawRejectReview(t *testing.T) {
 
 // TestRefundRequest_RequesterNeverDecides: a staff member who is also an
 // admin of the buying company asks for a refund; they never review,
-// accept or reject it (403 authz.four_eyes_violation); another admin does.
+// accept or reject it: while they belong to the company the party rule
+// refuses them (403 forbidden, BE-229), once they left it the four eyes do
+// (403 authz.four_eyes_violation); another admin does.
 func TestRefundRequest_RequesterNeverDecides(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -484,6 +486,10 @@ func TestRefundRequest_RequesterNeverDecides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.svc.ReviewRefundRequest(ctxOf(t, both), both, v.Request.ID); !errors.Is(err, authz.ErrForbidden) {
+		t.Fatalf("review own as a member = %v", err)
+	}
+	both.Memberships = nil
 	if _, err := e.svc.ReviewRefundRequest(ctxOf(t, both), both, v.Request.ID); !errors.Is(err, authz.ErrFourEyes) {
 		t.Fatalf("review own = %v", err)
 	}

@@ -27,6 +27,13 @@ package authz
 // of the path: the balance) and payout (OrgID = the seller org; Attrs
 // status, created_by — empty on the org's collection).
 //
+// The party rule (BE-229, Q-77; impartial): a finance or platform admin who
+// belongs to the payee's org, or to the org its money lands in, neither
+// creates nor approves a payout of it (no eye), records nothing on it
+// (mark_paid, mark_failed, cancel) and does not see its IBAN (403
+// forbidden). The service asks a second time, on the payout or on the
+// admin surface naming those orgs (DecisionResource).
+//
 // Org surface (03 §3.6 "Payee, banka hesabı, payout, hakediş bakiyesi"):
 // visible to the org's active members (403 without a role) and to every
 // platform role; anyone else gets 404. k-cs: the uni column is
@@ -61,9 +68,9 @@ func ledgerPolicy() Policy {
 			case TypeAdminSurface:
 				switch act {
 				case LedgerBalanceRead, LedgerJournalList, LedgerPayoutList, LedgerPayoutRead, LedgerIbanReveal:
-					return staff
+					return impartial(a, r, staff)
 				case LedgerPayableList, LedgerPayoutCreate, LedgerPayoutMarkPaid, LedgerPayoutMarkFailed, LedgerPayoutCancel:
-					return fin
+					return impartial(a, r, fin)
 				}
 			case TypePayee:
 				if act == LedgerBalanceRead {
@@ -73,7 +80,7 @@ func ledgerPolicy() Policy {
 				switch act {
 				case LedgerPayoutApprove:
 					// The eyes: the core table refuses the payout's creator.
-					return fin
+					return impartial(a, r, fin)
 				case LedgerPayoutList, LedgerPayoutRead:
 					return asMember(a, r, orgSellerGrants(a, r, staff))
 				}

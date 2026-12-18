@@ -73,6 +73,19 @@ func (s gormStore) OrgPayees(ctx context.Context, orgID uuid.UUID) ([]Payee, err
 	return out, nil
 }
 
+// PayeeOrgs implements Store.
+//
+// cross-org: every org one legal party is paid for (the party rule of the
+// staff decisions on it, BE-229).
+func (s gormStore) PayeeOrgs(ctx context.Context, legalPartyID uuid.UUID) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	if err := db.Conn(ctx, s.orm).Model(&Payee{}).Where("legal_party_id = ? AND status <> ?", legalPartyID, PayeeClosed).
+		Distinct().Order("org_id").Pluck("org_id", &out).Error; err != nil {
+		return nil, fmt.Errorf("parties: payee orgs: %w", err)
+	}
+	return out, nil
+}
+
 // ListPayees implements Store.
 //
 // cross-org: the staff search of every org's payees (finance and platform

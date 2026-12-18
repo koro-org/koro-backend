@@ -26,7 +26,11 @@ const (
 // accountResource is the authz view of a bank account for the eyes (03
 // §3.5 bank_account: Attrs status, submitted_by, verified_by — the earlier
 // eyes the actor may not be; 06 H-27).
-func accountResource(b BankAccount) authz.Resource {
+//
+// orgs are the account's parties beyond the payee's org (accountOrgs); the
+// re-check on the locked row leaves them out: the party rule was asked
+// before, on rows that never change.
+func accountResource(b BankAccount, orgs ...uuid.UUID) authz.Resource {
 	org := b.OrgID
 	verified := ""
 	if b.VerifiedBy != nil {
@@ -34,6 +38,7 @@ func accountResource(b BankAccount) authz.Resource {
 	}
 	return authz.Resource{Type: authz.TypeBankAccount, ID: b.ID, OrgID: &org, Attrs: map[string]string{
 		authz.AttrStatus: string(b.Status), authz.AttrSubmittedBy: b.SubmittedBy.String(), authz.AttrVerifiedBy: verified,
+		authz.AttrPartyOrgIDs: authz.PartyOrgIDs(orgs...),
 	}}
 }
 
@@ -60,7 +65,7 @@ func staff(a authz.Actor, org uuid.UUID) bool { return fullTaxIDs(a, org) }
 
 // reauth verifies the proof of an R operation (03 §6.2) and returns its
 // kind for the audit record; without a verifier the operation fails closed.
-// A refused proof is audited as denied (denied: reauthDenied); an error
+// A refused proof is audited as denied (denied: accountDenied); an error
 // without a verdict (overload, a dependency down) writes nothing
 // (audit.ReauthFailed, BE-074).
 func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, denied audit.Event) (string, error) {
@@ -74,11 +79,11 @@ func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.Reau
 	return kind, nil
 }
 
-// reauthDenied is the denied record of a refused proof of act on a bank
-// account of the payee (accountID nil before it exists), scoped to the
-// payee's org as the account's own records are. Nothing happened: no IBAN,
-// masked or not.
-func reauthDenied(act authz.Action, accountID *uuid.UUID, payeeID, orgID uuid.UUID) audit.Event {
+// accountDenied is the denied record of act on a bank account of the payee,
+// refused for its proof (reauth) or by the party rule (canDecide) (accountID
+// nil before it exists), scoped to the payee's org as the account's own
+// records are. Nothing happened: no IBAN, masked or not.
+func accountDenied(act authz.Action, accountID *uuid.UUID, payeeID, orgID uuid.UUID) audit.Event {
 	return audit.Event{Action: string(act), OrgID: &orgID, ResourceType: authz.TypeBankAccount, ResourceID: accountID,
 		Metadata: map[string]any{"payee_id": payeeID.String()}}
 }
@@ -173,8 +178,10 @@ func (s *service) AdminSubmitBankAccount(ctx context.Context, a authz.Actor, pay
 	return s.submit(ctx, a, p, in, proof, staff(a, uuid.Nil()))
 }
 
-// submit is the shared tail of both submissions: payee status (closed: 409)
-// → the payee's party (a natural person: 422, 06 H-54) → body (422
+// submit is the shared tail of both submissions: for platform staff the
+// party rule (403, BE-229: the first eye belongs to no org of the payee) →
+// payee status (closed: 409) → the payee's party (a natural person: 422,
+// 06 H-54) → body (422
 // parties.iban_invalid, field errors) → the evidence file → the
 // re-authentication proof (403) → in one transaction: the account
 // (pending_verification for org roles, pending_approval for finance and
@@ -185,12 +192,18 @@ func (s *service) AdminSubmitBankAccount(ctx context.Context, a authz.Actor, pay
 // BE-214).
 func (s *service) submit(ctx context.Context, a authz.Actor, p Payee, in BankAccountInput, proof identity.ReauthProof,
 	admin bool) (BankAccountView, error) {
-	if p.Status == PayeeClosed {
-		return BankAccountView{}, ErrInvalidState
-	}
 	party, err := s.d.Store.GetParty(ctx, p.LegalPartyID)
 	if err != nil {
 		return BankAccountView{}, err
+	}
+	if admin {
+		if err := s.canDecide(ctx, a, authz.PartiesBankAccountSubmit, authz.DecisionResource(p.ID, StakeholderOrgs(p, party)...),
+			accountDenied(authz.PartiesBankAccountSubmit, nil, p.ID, p.OrgID)); err != nil {
+			return BankAccountView{}, err
+		}
+	}
+	if p.Status == PayeeClosed {
+		return BankAccountView{}, ErrInvalidState
 	}
 	if party.LegalType.NaturalPerson() && !s.d.AllowNaturalPersonPayees {
 		return BankAccountView{}, ErrNaturalPersonPayee
@@ -205,7 +218,7 @@ func (s *service) submit(ctx context.Context, a authz.Actor, p Payee, in BankAcc
 	if err := s.checkEvidence(ctx, a, p.OrgID, in.EvidenceFileID); err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PartiesBankAccountSubmit, nil, p.ID, p.OrgID))
+	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountSubmit, nil, p.ID, p.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -337,9 +350,9 @@ func eyesGate(ctx context.Context, a authz.Actor) error {
 }
 
 // adminAccount resolves a bank account for an eye: the gate (403 before
-// reading) → the account (404) → authz on the account (the four eyes: 403
-// authz.four_eyes_violation when the actor is the submitter or, for
-// approve, the first eye).
+// reading) → the account (404) → authz on the account: the party rule (403
+// forbidden, BE-229), then the four eyes (403 authz.four_eyes_violation when
+// the actor is the submitter or, for approve, the first eye).
 func (s *service) adminAccount(ctx context.Context, a authz.Actor, act authz.Action, id uuid.UUID) (BankAccount, error) {
 	if err := eyesGate(ctx, a); err != nil {
 		return BankAccount{}, err
@@ -348,7 +361,11 @@ func (s *service) adminAccount(ctx context.Context, a authz.Actor, act authz.Act
 	if err != nil {
 		return BankAccount{}, err
 	}
-	if err := authz.Can(ctx, a, act, accountResource(b)); err != nil {
+	orgs, err := s.accountOrgs(ctx, b)
+	if err != nil {
+		return BankAccount{}, err
+	}
+	if err := s.canDecide(ctx, a, act, accountResource(b, orgs...), accountDenied(act, &b.ID, b.PayeeID, b.OrgID)); err != nil {
 		return BankAccount{}, err
 	}
 	return b, nil
@@ -377,14 +394,14 @@ func (s *service) lockAccount(ctx context.Context, a authz.Actor, act authz.Acti
 
 // AdminVerifyBankAccount implements Service, the first eye of an org
 // submission (03 §6.1): the gate (403) → the checklist (the evidence must
-// hold: otherwise reject) → the account (404) → the eyes (403: never the
-// submitter) → in one transaction: pending_verification only (409) → the
-// note is required when the holder is not the party's title — as the eye
-// says or as the folded names differ (T-19) → the evidence must be
-// viewable (409 files.not_clean) → pending_approval, verified by and at →
-// audit (the checklist; the note as the reason) →
-// payee_bank_account.submitted (stage pending_approval: the second eye is
-// called).
+// hold: otherwise reject) → the account (404) → the party rule (403, BE-229)
+// and the eyes (403: never the submitter) → in one transaction:
+// pending_verification only (409) → the note is required when the holder is
+// not the party's title — as the eye says or as the folded names differ
+// (T-19) → the evidence must be viewable (409 files.not_clean) →
+// pending_approval, verified by and at → audit (the checklist; the note as
+// the reason) → payee_bank_account.submitted (stage pending_approval: the
+// second eye is called).
 func (s *service) AdminVerifyBankAccount(ctx context.Context, a authz.Actor, id uuid.UUID, in VerifyInput) (BankAccountView, error) {
 	if err := eyesGate(ctx, a); err != nil {
 		return BankAccountView{}, err
@@ -451,12 +468,12 @@ func (s *service) AdminVerifyBankAccount(ctx context.Context, a authz.Actor, id 
 }
 
 // AdminApproveBankAccount implements Service, the second eye (03 §6.1, R):
-// authz (403) → the account (404) → the eyes (403: never the submitter or
-// the first eye) → the re-authentication proof (403) → in one transaction:
-// pending_approval only (409) → the payee, locked (closed: 409) → the
-// evidence must be viewable (409 files.not_clean) → the payee's approved
-// account, if any, becomes superseded by this one, then
-// this one approved (one approved account per payee at any time) → audit →
+// authz (403) → the account (404) → the party rule (403, BE-229) and the eyes
+// (403: never the submitter or the first eye) → the re-authentication proof
+// (403) → in one transaction: pending_approval only (409) → the payee, locked
+// (closed: 409) → the evidence must be viewable (409 files.not_clean) → the
+// payee's approved account, if any, becomes superseded by this one, then this
+// one approved (one approved account per payee at any time) → audit →
 // payee_bank_account.approved (O: the security notice to the payee org's
 // admins and every finance admin).
 func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id uuid.UUID, proof identity.ReauthProof) (BankAccountView, error) {
@@ -464,7 +481,7 @@ func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PartiesBankAccountApprove, &b.ID, b.PayeeID, b.OrgID))
+	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountApprove, &b.ID, b.PayeeID, b.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -530,7 +547,8 @@ func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id
 }
 
 // AdminRejectBankAccount implements Service: authz (403) → the reason
-// (required) → in one transaction: the account, locked (404), waiting for
+// (required) → the account (404) and the party rule (403, BE-229) → in one
+// transaction: the account, locked, waiting for
 // an eye (409) → rejected by, at, with the reason → audit →
 // payee_bank_account.rejected (A: the submitter is told).
 func (s *service) AdminRejectBankAccount(ctx context.Context, a authz.Actor, id uuid.UUID, reason string) (BankAccountView, error) {
@@ -539,6 +557,13 @@ func (s *service) AdminRejectBankAccount(ctx context.Context, a authz.Actor, id 
 	}
 	why, err := cleanReason("body.rejection_reason", reason, 1)
 	if err != nil {
+		return BankAccountView{}, err
+	}
+	b, err := s.d.Store.GetBankAccount(ctx, id, false)
+	if err != nil {
+		return BankAccountView{}, err
+	}
+	if err := s.decidesAccount(ctx, a, authz.PartiesBankAccountReject, b); err != nil {
 		return BankAccountView{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -582,11 +607,11 @@ func (s *service) AdminRejectBankAccount(ctx context.Context, a authz.Actor, id 
 }
 
 // AdminRevokeBankAccount implements Service (R): authz (403) → the reason
-// (required) → the account (404) → the re-authentication proof (403) → in
-// one transaction: approved only (409; a pending one is rejected) →
-// revoked by, at, with the reason → audit → the revocation notice (A).
-// Money stops at once: no payout may name a revoked account
-// (payouts_bank_account_guard); a payout created before stays to be
+// (required) → the account (404) → the party rule (403, BE-229) → the
+// re-authentication proof (403) → in one transaction: approved only (409; a
+// pending one is rejected) → revoked by, at, with the reason → audit → the
+// revocation notice (A). Money stops at once: no payout may name a revoked
+// account (payouts_bank_account_guard); a payout created before stays to be
 // cancelled (04 §2.13).
 func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof identity.ReauthProof) (BankAccountView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesBankAccountRevoke, adminSurface); err != nil {
@@ -600,7 +625,10 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PartiesBankAccountRevoke, &b.ID, b.PayeeID, b.OrgID))
+	if err := s.decidesAccount(ctx, a, authz.PartiesBankAccountRevoke, b); err != nil {
+		return BankAccountView{}, err
+	}
+	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountRevoke, &b.ID, b.PayeeID, b.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -642,7 +670,8 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 }
 
 // AdminDownloadBankAccountEvidence implements Service: authz (403) → the
-// account (404) → a 5-minute URL of a clean evidence file (409
+// account (404) → the party rule (403, BE-229: the evidence shows the whole
+// IBAN) → a 5-minute URL of a clean evidence file (409
 // files.not_clean) → audit (every download, before the URL leaves).
 func (s *service) AdminDownloadBankAccountEvidence(ctx context.Context, a authz.Actor, id uuid.UUID) (DocumentLink, error) {
 	if err := authz.Can(ctx, a, authz.PartiesBankAccountList, adminSurface); err != nil {
@@ -650,6 +679,9 @@ func (s *service) AdminDownloadBankAccountEvidence(ctx context.Context, a authz.
 	}
 	b, err := s.d.Store.GetBankAccount(ctx, id, false)
 	if err != nil {
+		return DocumentLink{}, err
+	}
+	if err := s.decidesAccount(ctx, a, authz.PartiesBankAccountList, b); err != nil {
 		return DocumentLink{}, err
 	}
 	if s.d.Files == nil {
@@ -668,14 +700,17 @@ func (s *service) AdminDownloadBankAccountEvidence(ctx context.Context, a authz.
 }
 
 // AdminRevealBankAccountIBAN implements Service (BE-129): authz (403
-// before reading) → the account (404) → the access reason (422) and the
-// audit record (RevealIBAN) → its full IBAN.
+// before reading) → the account (404) → the party rule (403, BE-229) → the
+// access reason (422) and the audit record (RevealIBAN) → its full IBAN.
 func (s *service) AdminRevealBankAccountIBAN(ctx context.Context, a authz.Actor, id uuid.UUID, reason string) (string, error) {
 	if err := authz.Can(ctx, a, authz.PartiesIbanReveal, adminSurface); err != nil {
 		return "", err
 	}
 	b, err := s.d.Store.GetBankAccount(ctx, id, false)
 	if err != nil {
+		return "", err
+	}
+	if err := s.decidesAccount(ctx, a, authz.PartiesIbanReveal, b); err != nil {
 		return "", err
 	}
 	org := b.OrgID

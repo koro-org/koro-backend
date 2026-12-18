@@ -23,10 +23,13 @@ func paymentsTransfer(requester string) authz.Resource {
 	}}
 }
 
-// paymentsRefund is a refund requested by requester.
+// paymentsRefund is a refund requested by requester, of company_a's money
+// for a line club_a sold.
 func paymentsRefund(requester uuid.UUID) authz.Resource {
-	return authz.Resource{Type: authz.TypeRefund, ID: authztest.ID("refund"), Attrs: map[string]string{
+	buyer := authztest.ID("company_a")
+	return authz.Resource{Type: authz.TypeRefund, ID: authztest.ID("refund"), OrgID: &buyer, Attrs: map[string]string{
 		authz.AttrStatus: "requested", authz.AttrRequestedBy: requester.String(),
+		authz.AttrPartyOrgIDs: authz.PartyOrgIDs(authztest.ID("club_a")),
 	}}
 }
 
@@ -117,6 +120,10 @@ func TestPaymentsPolicy_EdgeCases(t *testing.T) {
 	wantErr(t, authz.Can(ctx, fin, authz.PaymentsRefundApprove, authz.Resource{Type: authz.TypeRefund,
 		Attrs: map[string]string{authz.AttrStatus: "requested", authz.AttrRequestedBy: ""}}), authz.ErrForbidden, true)
 	wantErr(t, authz.Can(ctx, fin, authz.PaymentsRefundApprove, adminSurface), authz.ErrForbidden, true)
+	// A refund that does not name its buyer is refused (fail closed, BE-229).
+	orgless := paymentsRefund(pad.UserID)
+	orgless.OrgID = nil
+	wantErr(t, authz.Can(ctx, fin, authz.PaymentsRefundApprove, orgless), authz.ErrForbidden, false)
 	// The other refund actions are not on the refund resource.
 	wantErr(t, authz.Can(ctx, fin, authz.PaymentsRefundComplete, paymentsRefund(pad.UserID)), authz.ErrNotFound, false)
 	// No system actor moves a refund (03 §3.7).

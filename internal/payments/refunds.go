@@ -90,9 +90,10 @@ func (p Payment) refundable() bool {
 
 // refundResource is the authz view of a refund for the second eye (03 §3.5
 // refund: status, requested_by).
-func refundResource(r Refund) authz.Resource {
-	return authz.Resource{Type: authz.TypeRefund, ID: r.ID, Attrs: map[string]string{
+func refundResource(r Refund, orgs orderOrgs) authz.Resource {
+	return authz.Resource{Type: authz.TypeRefund, ID: r.ID, OrgID: &orgs.buyer, Attrs: map[string]string{
 		authz.AttrStatus: string(r.Status), authz.AttrRequestedBy: r.RequestedBy.String(),
+		authz.AttrPartyOrgIDs: authz.PartyOrgIDs(orgs.sellers...),
 	}}
 }
 
@@ -369,7 +370,8 @@ func cleanRefund(in RefundInput) (refundDraft, error) {
 }
 
 // CreateRefund implements Service (pad, fin; Idempotency-Key): authz (403)
-// → body (422) → the payment (422 unknown) → in one transaction with the
+// → body (422) → the payment (422 unknown) → the party rule (403 for a
+// member of the buying or the selling org, BE-229) → in one transaction with the
 // key (06 H-5): the payment locked (a captured bank transfer, else 409
 // payments.invalid_state) → the limits, open refunds counted (422
 // orders.refund_exceeds_paid): the payment, then the pool of the reason —
@@ -386,10 +388,15 @@ func (s *service) CreateRefund(ctx context.Context, a authz.Actor, in RefundInpu
 	if err != nil {
 		return Refund{}, err
 	}
-	if _, err := s.d.Store.GetPayment(ctx, d.PaymentID, false); err != nil {
+	p, err := s.d.Store.GetPayment(ctx, d.PaymentID, false)
+	if err != nil {
 		if isNotFound(err) {
 			return Refund{}, problem.Field("body.payment_id", "is not a payment")
 		}
+		return Refund{}, err
+	}
+	if err := s.decidesOrder(ctx, a, authz.PaymentsRefundCreate, p.OrderID, d.LineID, denied(authz.PaymentsRefundCreate,
+		authz.TypeRefund, nil, nil, map[string]any{"payment_id": p.ID.String()})); err != nil {
 		return Refund{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -507,8 +514,9 @@ func (s *service) inOpenPayout(ctx context.Context, l orders.Line) (checked bool
 // ---- decision
 
 // ApproveRefund implements Service, the second eye (03 §6.1, fin·4·R): the
-// gate (403 before reading: payments.refund.list on the admin surface) →
-// the refund (404) → the eyes (403 authz.four_eyes_violation for its
+// gate (403 before reading: payments.refund.list on the admin surface) → the
+// refund (404) → the party rule (403 forbidden for a member of the buying or
+// the selling org, BE-229) → the eyes (403 authz.four_eyes_violation for its
 // requester; a platform admin 403: fin only) → the re-authentication proof
 // (403 identity.reauth_required / reauth_failed) → in one transaction: the
 // refund locked, requested only (409 payments.invalid_state), the eyes again
@@ -518,14 +526,15 @@ func (s *service) ApproveRefund(ctx context.Context, a authz.Actor, id uuid.UUID
 	if err := authz.Can(ctx, a, authz.PaymentsRefundList, adminSurface); err != nil {
 		return Refund{}, err
 	}
-	r, err := s.d.Store.GetRefund(ctx, id, false)
+	r, orgs, err := s.refundOf(ctx, id)
 	if err != nil {
 		return Refund{}, err
 	}
-	if err := authz.Can(ctx, a, authz.PaymentsRefundApprove, refundResource(r)); err != nil {
+	if err := s.canDecide(ctx, a, authz.PaymentsRefundApprove, refundResource(r, orgs),
+		denied(authz.PaymentsRefundApprove, authz.TypeRefund, &r.ID, nil, nil)); err != nil {
 		return Refund{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PaymentsRefundApprove, authz.TypeRefund, &r.ID, nil, nil))
+	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsRefundApprove, authz.TypeRefund, &r.ID, nil, nil))
 	if err != nil {
 		return Refund{}, err
 	}
@@ -540,7 +549,7 @@ func (s *service) ApproveRefund(ctx context.Context, a authz.Actor, id uuid.UUID
 		if cur.Status != RefundStatusRequested {
 			return Refund{}, ErrInvalidState
 		}
-		if err := authz.Can(ctx, a, authz.PaymentsRefundApprove, refundResource(cur)); err != nil {
+		if err := authz.Can(ctx, a, authz.PaymentsRefundApprove, refundResource(cur, orgs)); err != nil {
 			return Refund{}, err
 		}
 		now, by := s.now(), a.UserID
@@ -556,7 +565,7 @@ func (s *service) ApproveRefund(ctx context.Context, a authz.Actor, id uuid.UUID
 }
 
 // RejectRefund implements Service (fin): authz (403) → the note (422) → the
-// refund (404) → in one transaction: requested only (409
+// refund (404) and the party rule (403, BE-229) → in one transaction: requested only (409
 // payments.invalid_state; an approved refund is completed after its EFT)
 // → rejected by, at, with the note → audit. The requester may withdraw
 // their own request this way (no money moves).
@@ -568,7 +577,7 @@ func (s *service) RejectRefund(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if err != nil {
 		return Refund{}, err
 	}
-	if _, err := s.d.Store.GetRefund(ctx, id, false); err != nil {
+	if _, err := s.decidesRefund(ctx, a, authz.PaymentsRefundReject, id, ""); err != nil {
 		return Refund{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -616,8 +625,8 @@ func (s *service) transitionRefund(ctx context.Context, hash []byte, id uuid.UUI
 
 // CompleteRefund implements Service (fin; 01 §6.3 "İade tamamlama"): authz
 // (403) → body (422: the bank reference; the receipt, a refund_receipt
-// upload) → the refund (404) → in ONE transaction (the Idempotency-Key with
-// it, 06 H-5):
+// upload) → the refund (404) and the party rule (403, BE-229) → in ONE
+// transaction (the Idempotency-Key with it, 06 H-5):
 //
 //  1. the refund locked: approved only (409 payments.invalid_state);
 //  2. the payment locked: a captured bank transfer that still holds the
@@ -648,7 +657,7 @@ func (s *service) CompleteRefund(ctx context.Context, a authz.Actor, id uuid.UUI
 	if err := s.checkFile(ctx, "body.receipt_file_id", in.ReceiptFileID, files.PurposeRefundReceipt); err != nil {
 		return RefundResult{}, err
 	}
-	if _, err := s.d.Store.GetRefund(ctx, id, false); err != nil {
+	if _, err := s.decidesRefund(ctx, a, authz.PaymentsRefundComplete, id, "complete"); err != nil {
 		return RefundResult{}, err
 	}
 	hash, err := idempotency.Hash(struct {

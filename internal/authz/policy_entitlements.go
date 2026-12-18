@@ -15,7 +15,9 @@ package authz
 // from non-members (404) and shows it to members without the role and to
 // every platform role (403, 03 §3.6). The admin actions pass the admin
 // surface: an actor without a platform role gets 403 before anything is
-// read (03 §3.2, §7.2-3). MFA follows from the role paths (k-mfa: cma, pad,
+// read (03 §3.2, §7.2-3); then the surface naming the company
+// (DecisionResource): staff who belong to it neither give it a right nor
+// take one away (BE-229, Q-77; impartial). MFA follows from the role paths (k-mfa: cma, pad,
 // fin; not cmm). entitlements.entitlement.expire is a system action
 // (03 §3.7), granted by the core's allow-list only.
 func entitlementsPolicy() Policy {
@@ -45,7 +47,7 @@ func entitlementsPolicy() Policy {
 				}
 				return asMember(a, r, gs) // BE-214: a member reads its org's rights as a member
 			case EntitlementsEntitlementGrant, EntitlementsEntitlementRevoke:
-				return staff
+				return impartial(a, r, staff)
 			}
 			return nil
 		},

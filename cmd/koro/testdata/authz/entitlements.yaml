@@ -4,6 +4,9 @@
 # (03 §7.2-3): everyone without the role → 403, nothing is read first. company_admin,
 # platform_admin and finance_admin sessions are MFA verified (03 §7.3); the policy test covers
 # the MFA-less session. Fixtures: fixtures/entitlements.yaml (matrix_entitlements_test.go).
+# BE-229 (Q-77): platform staff who belong to the company get 403 on granting it a right and revoking one
+# (before the proof; denied audit org_member). No persona is both staff and a member: the cells do not change;
+# the policy and service tests pin the rule (TestDecisionParty_*, *_Party*).
 version: 1
 groups:
   # signed-in users without a membership in company_a (its org surface is 404).

@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/identity"
@@ -116,7 +117,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Approve or reject an offering",
 		Description: "Its creator never decides it (403 authz.four_eyes_violation). An approval puts it on sale — " +
 			"after the payee, its bank account and a commerce policy are checked again — unless its university still " +
-			"has to approve it (it waits). A rejection sends it back to draft with the reason.",
+			"has to approve it (it waits). A rejection sends it back to draft with the reason. " +
+			offeringParty,
 	}, op.Meta{Action: string(authz.CatalogOfferingDecide), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminDecide)
 
@@ -146,7 +148,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Create a commerce policy", DefaultStatus: http.StatusCreated,
 		Description: "Requires re-authentication. A policy never changes: a change is \"close + new row\". Periods of " +
 			"one scope never overlap (409 catalog.policy_overlap); none starts in the past. commission_rate_bp has no " +
-			"default. Every platform and finance admin is notified; orders copy the policy in effect onto their lines.",
+			"default. Every platform and finance admin is notified; orders copy the policy in effect onto their lines. " +
+			policyParty,
 	}, op.Meta{Action: string(authz.CatalogPolicyManage), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.createPolicy)
 
@@ -154,7 +157,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "adminCloseCommercePolicy", Method: http.MethodPost, Path: "/admin/commerce-policies/{policy_id}/close",
 		Summary: "Close a commerce policy",
 		Description: "Requires re-authentication. Sets valid_to (now when omitted, never in the past); the row " +
-			"changes no other way; a closed policy is 409 catalog.invalid_state. Every platform and finance admin is notified.",
+			"changes no other way; a closed policy is 409 catalog.invalid_state. Every platform and finance admin is notified. " +
+			policyParty,
 	}, op.Meta{Action: string(authz.CatalogPolicyManage), Surface: op.SurfaceAdmin, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.closePolicy)
 }
@@ -1050,3 +1054,9 @@ func (h handler) closePolicy(ctx context.Context, in *closeCommercePolicyInput) 
 	}
 	return &commercePolicyOutput{Body: policyDTO(p)}, nil
 }
+
+// The party rule (BE-229) in the operation descriptions.
+var (
+	offeringParty = audit.PartyNote("the selling organization")
+	policyParty   = audit.PartyNote("the organization the policy is for (scope seller_org, or the seller of its offering)")
+)

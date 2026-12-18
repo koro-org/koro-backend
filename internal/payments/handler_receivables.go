@@ -21,13 +21,13 @@ func registerCollections(api huma.API, h handler) {
 	op.Register(api, "payments", huma.Operation{OperationID: "adminListReceivableCollections", Method: http.MethodGet, Path: "/admin/receivable-collections", Summary: "List manual receivable collections"},
 		op.Meta{Action: string(authz.PaymentsReceivableList), Surface: op.SurfaceAdmin}, h.listCollections)
 	op.Register(api, "payments", huma.Operation{OperationID: "adminCreateReceivableCollection", Method: http.MethodPost, Path: "/admin/receivable-collections", DefaultStatus: http.StatusCreated, Summary: "Request collection of a payee receivable",
-		Description: "Claims one whole unmatched incoming transfer with a bank reference and receipt against a paid-out line's outstanding debt. Financial fields come from the transfer and line. A different finance admin approves it. No automatic payout offset."},
+		Description: "Claims one whole unmatched incoming transfer with a bank reference and receipt against a paid-out line's outstanding debt. Financial fields come from the transfer and line. A different finance admin approves it. No automatic payout offset. " + debtParty},
 		op.Meta{Action: string(authz.PaymentsReceivableCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired}, h.createCollection)
 	op.Register(api, "payments", huma.Operation{OperationID: "adminApproveReceivableCollection", Method: http.MethodPost, Path: "/admin/receivable-collections/{collection_id}/approve", Summary: "Approve a receivable collection",
-		Description: "A different finance admin re-authenticates; the collection, bank receipt and balanced cash/debt ledger entries commit together."},
+		Description: "A different finance admin re-authenticates; the collection, bank receipt and balanced cash/debt ledger entries commit together. " + debtParty},
 		op.Meta{Action: string(authz.PaymentsReceivableApprove), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional, Reauth: true, RateLimit: op.RateReauth}, h.approveCollection)
 	op.Register(api, "payments", huma.Operation{OperationID: "adminRejectReceivableCollection", Method: http.MethodPost, Path: "/admin/receivable-collections/{collection_id}/reject", Summary: "Reject a receivable collection request",
-		Description: "Only requested collections. Releases the transfer for a corrected request or another finance operation; no ledger money moves."},
+		Description: "Only requested collections. Releases the transfer for a corrected request or another finance operation; no ledger money moves. " + debtParty},
 		op.Meta{Action: string(authz.PaymentsReceivableReject), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.rejectCollection)
 }
 

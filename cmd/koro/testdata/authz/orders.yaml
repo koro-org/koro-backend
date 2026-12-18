@@ -11,6 +11,10 @@
 # Fixtures: fixtures/orders.yaml (the orders of company_a sold by club_a), catalog's off_a_active, parties'
 # party_buyer_a / party_buyer_b. The fixture orders are seeded only under config orders_seed: true (set by the
 # operations and scenarios that need them): open orders of company_a would block the orgs matrix's closeOrg.
+# BE-229 (Q-77): platform staff who belong to the buying or a selling org get 403 on cancelling an order,
+# marking a line (and replacing its evidence) and resolving its dispute as staff (before the proof; denied
+# audit org_member). No persona is both staff and a member: the cells do not change; the policy and service
+# tests pin the rule (TestDecisionParty_*, *_Party*).
 version: 1
 config:
   orders_seed: false

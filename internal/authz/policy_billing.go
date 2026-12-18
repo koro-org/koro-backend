@@ -26,6 +26,12 @@ import "uuid"
 // 06 H-27). The org collection of listOrgInvoices is an invoice resource
 // whose issuer and recipient org are both the org of the path.
 //
+// The party rule (BE-229, Q-77; impartial): a finance admin who belongs to
+// the issuing or the receiving org neither uploads as finance (the first
+// eye; a club_admin of the issuer still uploads as the seller), verifies
+// nor cancels the invoice. The service asks cancel a second time on the
+// admin surface naming both orgs (DecisionResource).
+//
 // Visibility (03 §3.6): an invoice is visible to the active members of its
 // issuing and receiving orgs and to every platform role; anyone else gets
 // 404. A visible invoice without the grant is 403. k-cs: the uni column is
@@ -58,7 +64,7 @@ func billingPolicy() Policy {
 				case BillingInvoiceListAdmin, BillingIntegrationManage:
 					return []Grant{pad, fin}
 				case BillingInvoiceCancel:
-					return []Grant{fin}
+					return impartial(a, r, []Grant{fin})
 				}
 			case TypeInvoice:
 				switch act {
@@ -67,13 +73,13 @@ func billingPolicy() Policy {
 				case BillingInvoiceRead:
 					return append(invoiceOrgGrants(a, r), pad, fin)
 				case BillingInvoiceUpload:
-					gs := []Grant{fin}
+					gs := impartial(a, r, []Grant{fin})
 					if r.Attr("issuing_mode") == "seller_uploaded" && r.OrgID != nil { // k29
 						gs = append(gs, invoiceSellerGrants(a, *r.OrgID)...)
 					}
 					return gs
 				case BillingInvoiceVerify:
-					return []Grant{fin}
+					return impartial(a, r, []Grant{fin})
 				}
 			}
 			return nil

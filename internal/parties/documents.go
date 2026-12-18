@@ -16,11 +16,11 @@ import (
 const documentModule = "parties"
 
 // UploadDocument implements Service. Order: the org (404) → authz on the
-// org's collection (404/403: no ID probing) → the party within the org
-// (404) → authz on the party (k21) → org status (403) → party status (409)
-// → body → the file: a party_document upload of the caller or of this org
-// (422 otherwise) → in one transaction: the document row, files.Attach,
-// audit.
+// org's collection (404/403: no ID probing) → the party within the org (404)
+// → authz on the party (k21; platform staff: the party rule too, BE-229) →
+// org status (403) → party status (409) → body → the file: a party_document
+// upload of the caller or of this org (422 otherwise) → in one transaction:
+// the document row, files.Attach, audit.
 func (s *service) UploadDocument(ctx context.Context, a authz.Actor, orgID, partyID uuid.UUID, in DocumentInput) (Document, error) {
 	o, err := s.org(ctx, orgID)
 	if err != nil {
@@ -34,6 +34,9 @@ func (s *service) UploadDocument(ctx context.Context, a authz.Actor, orgID, part
 		return Document{}, err
 	}
 	if err := authz.Can(ctx, a, authz.PartiesDocumentUpload, partyResource(orgID, op)); err != nil {
+		return Document{}, err
+	}
+	if err := s.staffOnParty(ctx, a, authz.PartiesDocumentUpload, orgID, op.Party, "upload_document"); err != nil {
 		return Document{}, err
 	}
 	if err := writableOrg(a, o); err != nil {
@@ -148,23 +151,39 @@ func (s *service) DownloadDocument(ctx context.Context, a authz.Actor, orgID, pa
 }
 
 // AdminVerifyDocument implements Service: authz on the admin surface (403
-// before reading) → in one transaction: the document, locked (404) → authz
-// on the document (the uploader may not verify it: 403
-// authz.four_eyes_violation) → 409 when it is verified already → the file
-// must be usable (an infected or unscanned file is 409 files.not_clean, a
-// rejected one 409 files.rejected: nobody could have looked at it) →
-// verified by and at → audit.
+// before reading) → the document (404) → authz on the document: the party
+// rule on its party's orgs (403, BE-229), then the eyes (the uploader may
+// not verify it: 403 authz.four_eyes_violation) → in one transaction: the
+// document locked, the eyes again on the locked row → 409 when it is
+// verified already → the file must be usable (an infected or unscanned file
+// is 409 files.not_clean, a rejected one 409 files.rejected: nobody could
+// have looked at it) → verified by and at → audit.
 func (s *service) AdminVerifyDocument(ctx context.Context, a authz.Actor, documentID uuid.UUID) (Document, error) {
 	if err := authz.Can(ctx, a, authz.PartiesDocumentVerify, adminSurface); err != nil {
 		return Document{}, err
 	}
+	read, err := s.d.Store.GetDocument(ctx, documentID, false)
+	if err != nil {
+		return Document{}, err
+	}
+	lp, err := s.d.Store.GetParty(ctx, read.LegalPartyID)
+	if err != nil {
+		return Document{}, err
+	}
+	orgs, err := s.partyOrgs(ctx, lp)
+	if err != nil {
+		return Document{}, err
+	}
+	if err := s.canDecide(ctx, a, authz.PartiesDocumentVerify, documentResource(read, orgs...), documentDenied(lp, read)); err != nil {
+		return Document{}, err
+	}
 	var out Document
-	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		d, err := s.d.Store.GetDocument(ctx, documentID, true)
 		if err != nil {
 			return err
 		}
-		if err := authz.Can(ctx, a, authz.PartiesDocumentVerify, documentResource(d)); err != nil {
+		if err := authz.Can(ctx, a, authz.PartiesDocumentVerify, documentResource(d, orgs...)); err != nil {
 			return err
 		}
 		if d.VerifiedAt != nil {

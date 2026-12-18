@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/httpx/op"
@@ -61,7 +62,8 @@ func registerClaims(api huma.API, h handler) {
 			"one and the club is not sensitive, a platform admin otherwise (403 for a platform admin where a " +
 			"representative decides). Approval makes the claimant a club admin and marks the club claimed, in one " +
 			"transaction (422 orgs.club_admin_requires_adult_student rolls it back). Nobody decides their own " +
-			"claim (403). The decision note is never shown to the claimant.",
+			"claim (403). The decision note is never shown to the claimant. " +
+			claimParty,
 	}, op.Meta{Action: string(authz.DirectoryClubClaimDecide), Surface: op.SurfaceAdmin,
 		Idempotency: op.IdempotencyOptional}, h.adminDecideClaim)
 }
@@ -241,3 +243,7 @@ func (h handler) adminDecideClaim(ctx context.Context, in *adminDecideClaimInput
 	}
 	return &adminClaimOutput{Body: toAdminClaimDTO(v)}, nil
 }
+
+// claimParty is the party rule of a club claim (BE-229) in an operation's
+// description.
+var claimParty = audit.PartyNote("the claimed club")

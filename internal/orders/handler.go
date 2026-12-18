@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/files"
 	"koro/internal/platform/db"
@@ -98,7 +99,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "cancelOrder", Method: http.MethodPost, Path: "/orders/{order_id}/cancel",
 		Summary: "Cancel an unpaid order",
 		Description: "Only an order awaiting payment (409 orders.invalid_state). Its units go back to the offerings and " +
-			"its pending rights are revoked; money already paid in part waits for a refund.",
+			"its pending rights are revoked; money already paid in part waits for a refund. " +
+			orderParty,
 	}, op.Meta{Action: string(authz.OrdersOrderCancel), Surface: op.SurfaceResource, Idempotency: op.IdempotencyOptional}, h.cancel)
 
 	op.Register(api, "orders", huma.Operation{
@@ -120,7 +122,8 @@ func Register(api huma.API, svc Service) {
 			"organization (422 otherwise; 409 files.rejected or files.not_clean when the upload was rejected or found " +
 			"infected, 409 files.already_attached when another record uses it): it is attached to the line for good and " +
 			"the buyer's administrators, finance and platform admins see it (getOrderLineEvidence). The seller's admin " +
-			"reads back order_status = seller_status, the status of its own lines (Q-31, BE-141).",
+			"reads back order_status = seller_status, the status of its own lines (Q-31, BE-141). " +
+			orderParty,
 	}, op.Meta{Action: string(authz.OrdersLineMarkFulfilled), Surface: op.SurfaceResource, Idempotency: op.IdempotencyOptional},
 		h.mark)
 
@@ -144,7 +147,8 @@ func Register(api huma.API, svc Service) {
 			"that the virus scan has already cleared (409 files.not_clean while it is pending; 409 files.rejected or " +
 			"files.already_attached). The delivery and its dispute window do not change; the rejected file stays on " +
 			"record (audit), the line shows fulfillment_evidence_replaced_at, and the buying company's administrators " +
-			"(and finance while the line is disputed) are notified. The same people as markOrderLineFulfilled (BE-154).",
+			"(and finance while the line is disputed) are notified. The same people as markOrderLineFulfilled (BE-154). " +
+			orderParty,
 	}, op.Meta{Action: string(authz.OrdersLineMarkFulfilled), Surface: op.SurfaceResource, Idempotency: op.IdempotencyOptional},
 		h.replaceEvidence)
 
@@ -166,7 +170,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Resolve a disputed order line",
 		Description: "fulfilled: the line is delivered (admin). refund: the line is cancelled and all the money Koro holds " +
 			"of it (refund_amount, when given, must be that amount: no partial refund) waits for a refund that a finance " +
-			"admin opens under four eyes.",
+			"admin opens under four eyes. " +
+			orderParty,
 	}, op.Meta{Action: string(authz.OrdersLineResolveDispute), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.resolve)
 
@@ -979,3 +984,7 @@ func (h handler) resolve(ctx context.Context, in *resolveInput) (*lineOutput, er
 	}
 	return lineOut(v), nil
 }
+
+// orderParty is the party rule of an order (BE-229) in an operation's
+// description.
+var orderParty = audit.PartyNote("the buying or a selling organization of the order")

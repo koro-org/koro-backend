@@ -38,7 +38,7 @@ func (p *partyRefusal) Error() string { return p.err.Error() }
 func (p *partyRefusal) Unwrap() error { return p.err }
 
 // partyDenied is the denied record of a party rule's refusal of act on r: the
-// reason org_member, the org's scope (r's org was read from its row, 06
+// reason org_member (audit.PartyDenied), the org's scope (r's org was read from its row, 06
 // H-38), r as the resource (the org when r names none; a sensitive club's
 // record is marked), meta naming the refused operation, never business data.
 func partyDenied(a authz.Actor, act authz.Action, r authz.Resource, meta map[string]any) audit.Event {
@@ -54,10 +54,7 @@ func partyDenied(a authz.Actor, act authz.Action, r authz.Resource, meta map[str
 		}
 		meta[audit.MetaSensitive] = true
 	}
-	return audit.Event{
-		Action: string(act), Outcome: audit.Denied, OrgID: &org, ResourceType: typ, ResourceID: &id,
-		Reason: reasonOrgMember, Metadata: meta,
-	}.By(a)
+	return audit.PartyDenied(a, act, audit.Event{OrgID: &org, ResourceType: typ, ResourceID: &id, Metadata: meta})
 }
 
 // can authorises act on r, a resource of an org's own surface. A refusal of

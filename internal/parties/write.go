@@ -5,6 +5,7 @@ import (
 	"errors"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/orgs"
 	"koro/internal/platform/httpx"
@@ -111,6 +112,10 @@ func (s *service) AdminCreateParty(ctx context.Context, a authz.Actor, in PartyI
 		}
 		org := *in.OrgID
 		p.OrgID = &org
+		if err := s.canDecide(ctx, a, authz.PartiesLegalPartyCreate, authz.DecisionResource(uuid.Nil(), org), audit.Event{OrgID: &org,
+			ResourceType: auditResource, Metadata: map[string]any{"operation": "create"}}); err != nil {
+			return PartyView{}, err // a university's own party, by a member of it (BE-229)
+		}
 	}
 	index, err := s.tcknIndex(tckn)
 	if err != nil {
@@ -154,9 +159,10 @@ func (s *service) insert(ctx context.Context, a authz.Actor, orgID *uuid.UUID, p
 
 // UpdateOrgParty implements Service. Order: the org (404) → authz on a
 // buyer party of the org (404 outside the org, 403 without a role: no ID
-// probing; k22) → in one transaction: the party within the org, locked
-// (404) → authz on the party (k22) → org status (403) → party status (409)
-// → If-Match (428/412) → the patch → audit.
+// probing; k22) → platform staff: the party (404) and the party rule (403,
+// BE-229) → in one transaction: the party within the org, locked (404) →
+// authz on the party (k22) → org status (403) → party status (409) →
+// If-Match (428/412) → the patch → audit.
 func (s *service) UpdateOrgParty(ctx context.Context, a authz.Actor, orgID, partyID uuid.UUID, ifMatch string, p PartyPatch) (PartyView, error) {
 	o, err := s.org(ctx, orgID)
 	if err != nil {
@@ -164,6 +170,15 @@ func (s *service) UpdateOrgParty(ctx context.Context, a authz.Actor, orgID, part
 	}
 	if err := authz.Can(ctx, a, authz.PartiesLegalPartyUpdate, newBuyerResource(orgID)); err != nil {
 		return PartyView{}, err
+	}
+	if staff(a, orgID) { // platform staff writing here: the party rule on every org of the party (BE-229)
+		op, err := s.d.Store.OrgParty(ctx, orgID, partyID, false)
+		if err != nil {
+			return PartyView{}, err
+		}
+		if err := s.staffOnParty(ctx, a, authz.PartiesLegalPartyUpdate, orgID, op.Party, "update"); err != nil {
+			return PartyView{}, err
+		}
 	}
 	org := orgID
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
@@ -188,13 +203,21 @@ func (s *service) UpdateOrgParty(ctx context.Context, a authz.Actor, orgID, part
 	return s.reload(ctx, partyID, fullTaxIDs(a, orgID))
 }
 
-// AdminUpdateParty implements Service: authz (403 before reading) → in one
-// transaction: the party, locked (404) → status (409) → If-Match → patch.
+// AdminUpdateParty implements Service: authz (403 before reading) → the
+// party (404) and the party rule (403, BE-229) → in one transaction: the
+// party, locked → status (409) → If-Match → patch.
 func (s *service) AdminUpdateParty(ctx context.Context, a authz.Actor, partyID uuid.UUID, ifMatch string, p PartyPatch) (PartyView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesLegalPartyUpdate, adminSurface); err != nil {
 		return PartyView{}, err
 	}
-	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	lp, err := s.d.Store.GetParty(ctx, partyID)
+	if err != nil {
+		return PartyView{}, err
+	}
+	if err := s.decidesParty(ctx, a, authz.PartiesLegalPartyUpdate, lp, "update"); err != nil {
+		return PartyView{}, err
+	}
+	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		cur, err := s.d.Store.LockParty(ctx, partyID)
 		if err != nil {
 			return err
@@ -236,7 +259,8 @@ func (s *service) update(ctx context.Context, a authz.Actor, orgID *uuid.UUID, c
 // AdminVerifyParty implements Service: draft, pending_verification or
 // rejected → verified (the party must carry its tax ID and address: 422
 // parties.verification_incomplete); draft or pending_verification →
-// rejected. Anything else is 409 parties.invalid_state.
+// rejected. Anything else is 409 parties.invalid_state. A member of an org
+// of the party decides neither (403 before the state, BE-229).
 func (s *service) AdminVerifyParty(ctx context.Context, a authz.Actor, partyID uuid.UUID, d Decision) (PartyView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesLegalPartyVerify, adminSurface); err != nil {
 		return PartyView{}, err
@@ -246,6 +270,13 @@ func (s *service) AdminVerifyParty(ctx context.Context, a authz.Actor, partyID u
 	}
 	note, err := cleanNote("body.note", d.Note)
 	if err != nil {
+		return PartyView{}, err
+	}
+	lp, err := s.d.Store.GetParty(ctx, partyID)
+	if err != nil {
+		return PartyView{}, err
+	}
+	if err := s.decidesParty(ctx, a, authz.PartiesLegalPartyVerify, lp, "verify"); err != nil {
 		return PartyView{}, err
 	}
 	hash, err := idempotency.Hash(struct {

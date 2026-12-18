@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"uuid"
 
@@ -17,7 +18,8 @@ import (
 )
 
 func collectionResource(c ReceivableCollection) authz.Resource {
-	return authz.Resource{Type: authz.TypeReceivableCollection, ID: c.ID, Attrs: map[string]string{
+	org := c.OrgID
+	return authz.Resource{Type: authz.TypeReceivableCollection, ID: c.ID, OrgID: &org, Attrs: map[string]string{
 		authz.AttrStatus: string(c.Status), authz.AttrRequestedBy: c.RequestedBy.String()}}
 }
 func collectionAudit(a authz.Actor, act authz.Action, c ReceivableCollection, reason string, meta map[string]any) audit.Event {
@@ -56,7 +58,8 @@ func (s *service) ListCollections(ctx context.Context, a authz.Actor, q Collecti
 
 // CreateCollection reserves an existing bank receipt and a line's outstanding
 // clawback. Lock order is transfer -> payee advisory -> parent FK locks; refund
-// completion also takes the payee lock before locking orders and lines.
+// completion also takes the payee lock before locking orders and lines. The
+// party rule on the line's seller comes first (403, BE-229).
 func (s *service) CreateCollection(ctx context.Context, a authz.Actor, in CollectionInput) (ReceivableCollection, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsReceivableCreate, adminSurface); err != nil {
 		return ReceivableCollection{}, err
@@ -66,6 +69,17 @@ func (s *service) CreateCollection(ctx context.Context, a authz.Actor, in Collec
 	}
 	if s.d.LedgerLines == nil {
 		return ReceivableCollection{}, ErrUnavailable
+	}
+	switch l, err := s.d.Orders.GetLine(ctx, in.OrderLineID); {
+	case errors.Is(err, orders.ErrNotFound): // answered after the transfer's checks, below
+	case err != nil:
+		return ReceivableCollection{}, err
+	default:
+		if err := s.canDecide(ctx, a, authz.PaymentsReceivableCreate, authz.DecisionResource(l.ID, l.SellerOrgID),
+			denied(authz.PaymentsReceivableCreate, authz.TypeReceivableCollection, nil, &l.SellerOrgID,
+				map[string]any{"order_line_id": l.ID.String()})); err != nil {
+			return ReceivableCollection{}, err
+		}
 	}
 	hash, err := idempotency.Hash(struct {
 		Op    string
@@ -155,10 +169,11 @@ func (s *service) ApproveCollection(ctx context.Context, a authz.Actor, id uuid.
 	if err != nil {
 		return ReceivableCollection{}, err
 	}
-	if err := authz.Can(ctx, a, authz.PaymentsReceivableApprove, collectionResource(c)); err != nil {
+	if err := s.canDecide(ctx, a, authz.PaymentsReceivableApprove, collectionResource(c),
+		denied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil)); err != nil {
 		return ReceivableCollection{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil))
+	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil))
 	if err != nil {
 		return ReceivableCollection{}, err
 	}
@@ -234,6 +249,14 @@ func (s *service) RejectCollection(ctx context.Context, a authz.Actor, id uuid.U
 	}
 	why, err := cleanText("body.note", reason, 1, 500)
 	if err != nil {
+		return ReceivableCollection{}, err
+	}
+	c, err := s.d.Store.GetCollection(ctx, id, false)
+	if err != nil {
+		return ReceivableCollection{}, err
+	}
+	if err := s.canDecide(ctx, a, authz.PaymentsReceivableReject, authz.DecisionResource(c.ID, c.OrgID),
+		denied(authz.PaymentsReceivableReject, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil)); err != nil {
 		return ReceivableCollection{}, err
 	}
 	hash, err := idempotency.Hash(struct {

@@ -334,22 +334,22 @@ var adminSurface = authz.Resource{Type: authz.TypeAdminSurface}
 // A refused proof is audited as denied (the operation's record: action,
 // resource, the org when read; audit.ReauthFailed); an error without a
 // verdict (overload, a dependency down) writes nothing (BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, denied audit.Event) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, refused audit.Event) (string, error) {
 	if s.d.Reauth == nil {
 		return "", ErrUnavailable
 	}
 	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
+		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, refused.By(a), err)
 	}
 	return kind, nil
 }
 
-// reauthDenied is the denied record of a refused proof of act on a
-// resource (resID nil before the resource exists; orgID only when read
-// from the resource's row). meta names the step of a shared action, never
-// business data: nothing happened.
-func reauthDenied(act authz.Action, resType string, resID, orgID *uuid.UUID, meta map[string]any) audit.Event {
+// denied is the denied record of act on a resource, refused for its proof
+// (reauth) or by the party rule (canDecide) (resID nil before the resource
+// exists; orgID only when read from the resource's row). meta names the step
+// of a shared action, never business data: nothing happened.
+func denied(act authz.Action, resType string, resID, orgID *uuid.UUID, meta map[string]any) audit.Event {
 	return audit.Event{Action: string(act), ResourceType: resType, ResourceID: resID, OrgID: orgID, Metadata: meta}
 }
 

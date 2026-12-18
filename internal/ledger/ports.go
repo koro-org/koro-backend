@@ -61,7 +61,8 @@ type Payees interface {
 }
 
 // Parties reads the legal party of a payee: the contact address of the
-// payout.paid notice (worker). It is parties.Parties.
+// payout.paid notice (worker) and, for the party rule of every payout
+// decision, the org the money lands in (BE-229). It is parties.Parties.
 type Parties interface {
 	Get(ctx context.Context, partyID uuid.UUID) (parties.LegalParty, error)
 }

@@ -29,7 +29,7 @@ func registerEvidence(api huma.API, h handler) {
 		Path: "/admin/incoming-transfers/{transfer_id}/replace-receipt", Summary: "Upload a transfer's bank receipt again",
 		Description: "The people who record a transfer (adminCreateIncomingTransfer). receipt_file_id is a new transfer_receipt " +
 			"upload; a transfer without a receipt is 409 payments.invalid_state. Its receivable collections take the new " +
-			"receipt with it." + replaceNote,
+			"receipt with it." + replaceNote + " " + moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.replaceTransferReceipt)
 
@@ -47,7 +47,7 @@ func registerEvidence(api huma.API, h handler) {
 		Summary: "Upload a direct payment's evidence again",
 		Description: "The people who confirm a direct payment (adminConfirmDirectPayment). Only a payment with evidence (a model " +
 			"C direct payment; 409 payments.invalid_state otherwise); evidence_file_id is a new transfer_receipt upload." +
-			replaceNote,
+			replaceNote + " " + moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferMatch), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.replacePaymentEvidence)
 
@@ -56,7 +56,7 @@ func registerEvidence(api huma.API, h handler) {
 		Summary: "Upload a completed refund's EFT receipt again",
 		Description: "The people who complete a refund (adminCompleteRefund). Only a completed refund (409 " +
 			"payments.invalid_state); receipt_file_id is a new refund_receipt upload. The refund, its bank reference, the " +
-			"ledger and the order do not change." + replaceNote,
+			"ledger and the order do not change." + replaceNote + " " + moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundComplete), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.replaceRefundReceipt)
 

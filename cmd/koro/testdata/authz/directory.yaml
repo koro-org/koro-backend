@@ -16,6 +16,9 @@
 # claim_pending (student, club_unclaimed: the rep decides), claim_sensitive (student, club_sensitive:
 # platform_admin decides), claim_b (other_club_admin, club_b of uni_b: platform_admin decides; the grant is a
 # no-op, other_club_admin already runs club_b).
+# BE-229 (Q-77): platform staff who belong to the claimed club get 403 on deciding its claim (before the
+# proof; denied audit org_member). No persona is both staff and a member: the cells do not change; the policy
+# and service tests pin the rule (TestDecisionParty_*, *_Party*).
 version: 1
 groups:
   # signed-in users without the club_admin role of club_a.

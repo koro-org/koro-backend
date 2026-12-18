@@ -12,9 +12,12 @@ import (
 )
 
 // ownershipResource is the authz view of an ownership correction (06
-// H-60): a platform admin's decision only (authz.TypeLegalPartyOwnership).
-func ownershipResource(partyID uuid.UUID) authz.Resource {
-	return authz.Resource{Type: authz.TypeLegalPartyOwnership, ID: partyID}
+// H-60): a platform admin's decision only (authz.TypeLegalPartyOwnership),
+// of one who belongs to none of orgs, the orgs of the party (none before it
+// is read).
+func ownershipResource(partyID uuid.UUID, orgs ...uuid.UUID) authz.Resource {
+	return authz.Resource{Type: authz.TypeLegalPartyOwnership, ID: partyID,
+		Attrs: map[string]string{authz.AttrPartyOrgIDs: authz.PartyOrgIDs(orgs...)}}
 }
 
 // AdminGetParty implements Service (T-234): authz (403 before reading) →
@@ -27,11 +30,11 @@ func (s *service) AdminGetParty(ctx context.Context, a authz.Actor, partyID uuid
 	return s.reload(ctx, partyID, true)
 }
 
-// AdminUploadDocument implements Service (T-234): authz (403) → body →
-// the party (404; inactive: 409) → the file: a party_document upload of
-// the caller (422 otherwise) → in one transaction: the document row,
-// files.Attach, audit. It serves the parties no org surface reaches (a
-// foundation before its payee row, Koro's own party).
+// AdminUploadDocument implements Service (T-234): authz (403) → body → the
+// party (404) → the party rule (403, BE-229) → inactive: 409 → the file: a
+// party_document upload of the caller (422 otherwise) → in one transaction:
+// the document row, files.Attach, audit. It serves the parties no org surface
+// reaches (a foundation before its payee row, Koro's own party).
 func (s *service) AdminUploadDocument(ctx context.Context, a authz.Actor, partyID uuid.UUID, in DocumentInput) (Document, error) {
 	if err := authz.Can(ctx, a, authz.PartiesDocumentUpload, adminSurface); err != nil {
 		return Document{}, err
@@ -44,6 +47,9 @@ func (s *service) AdminUploadDocument(ctx context.Context, a authz.Actor, partyI
 	}
 	p, err := s.d.Store.GetParty(ctx, partyID)
 	if err != nil {
+		return Document{}, err
+	}
+	if err := s.decidesParty(ctx, a, authz.PartiesDocumentUpload, p, "upload_document"); err != nil {
 		return Document{}, err
 	}
 	if p.Status == StatusInactive {
@@ -144,18 +150,18 @@ func (s *service) AdminDownloadDocument(ctx context.Context, a authz.Actor, docu
 	return DocumentLink{URL: dl.URL, ExpiresAt: dl.ExpiresAt}, nil
 }
 
-// AdminCorrectOwnership implements Service (06 H-60): a party holds a tax
-// ID it does not own (another company registered the real owner's VKN
-// first, and the owner gets 409 parties.tax_id_taken). A platform admin
-// retires it with the evidence: authz on the admin surface (403 for
-// non-staff) and on the correction (platform admins only: finance 403) →
-// body (reason 10–500 characters, the evidence: a party_document upload of
-// the caller) → in one transaction: the party, locked (404; the platform
-// party or a party without a tax ID: 422; inactive: 409) → inactive
-// (verification cleared; out of the tax ID uniqueness, so the owner can
-// register) → the evidence kept as a document of the party (kind other) →
-// audit (parties.legal_party.verify, operation ownership_correction, the
-// reason). Orders keep their buyer snapshot.
+// AdminCorrectOwnership implements Service (06 H-60): a party holds a tax ID
+// it does not own (another company registered the real owner's VKN first, and
+// the owner gets 409 parties.tax_id_taken). A platform admin retires it with
+// the evidence: authz on the admin surface (403 for non-staff) and on the
+// correction (platform admins only: finance 403) → body (reason 10–500
+// characters, the evidence: a party_document upload of the caller) → the
+// party (404) and the party rule (403, BE-229) → in one transaction: the
+// party, locked (the platform party or a party without a tax ID: 422;
+// inactive: 409) → inactive (verification cleared; out of the tax ID
+// uniqueness, so the owner can register) → the evidence kept as a document of
+// the party (kind other) → audit (parties.legal_party.verify, operation
+// ownership_correction, the reason). Orders keep their buyer snapshot.
 func (s *service) AdminCorrectOwnership(ctx context.Context, a authz.Actor, partyID uuid.UUID, in OwnershipCorrection) (PartyView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesLegalPartyVerify, adminSurface); err != nil {
 		return PartyView{}, err
@@ -171,6 +177,18 @@ func (s *service) AdminCorrectOwnership(ctx context.Context, a authz.Actor, part
 		return PartyView{}, ErrUnavailable
 	}
 	if err := s.checkOwnUpload(ctx, a, in.EvidenceFileID, "body.evidence_file_id"); err != nil {
+		return PartyView{}, err
+	}
+	p, err := s.d.Store.GetParty(ctx, partyID)
+	if err != nil {
+		return PartyView{}, err
+	}
+	orgs, err := s.partyOrgs(ctx, p)
+	if err != nil {
+		return PartyView{}, err
+	}
+	if err := s.canDecide(ctx, a, authz.PartiesLegalPartyVerify, ownershipResource(partyID, orgs...),
+		partyDenied(p, "ownership_correction")); err != nil {
 		return PartyView{}, err
 	}
 	hash, err := idempotency.Hash(struct {

@@ -69,6 +69,22 @@ package authz
 //	                                      staff member who asked for its own company's money
 //	                                      does not decide it: requested_by, four eyes)
 //
+// The party rule (BE-229, Q-77; impartial): staff who belong to the buying
+// or the selling org of the money decide nothing about it: no refund
+// request, no refund (as its requester, its second eye or the one who
+// closes or completes it), no match of a transfer to the order and no
+// direct payment of it, no claim on a payee's debt, and no IBAN of it
+// revealed (403 forbidden). The service asks every one of them a second
+// time, on the request, the refund or the collection, or on the admin
+// surface naming those orgs (DecisionResource). Koro's own collection
+// accounts and a transfer that pays no order yet (its entry, the ignore,
+// the return to its sender) name no org: the rule has nothing to bind.
+//
+// Resource refund: OrgID = the buyer (a refund without it is refused: fail
+// closed), Attrs status, requested_by and party_org_ids (the sellers of
+// what is refunded). Resource receivable_collection: OrgID = the seller
+// whose payee owes the money.
+//
 // Resource refund_request: OrgID = the buyer, Attrs status, seller_org_id
 // (the line's seller) and requested_by. Visibility (03 §3.6, as an order):
 // the buyer org's members, the seller org's members and every platform
@@ -126,10 +142,10 @@ func paymentsPolicy() Policy {
 					PaymentsPaymentList, PaymentsPaymentRead, PaymentsRefundList, PaymentsRefundCreate, PaymentsReceivableList,
 					PaymentsIbanReveal, PaymentsRefundRequestListAdmin, PaymentsRefundRequestReview, PaymentsRefundRequestAccept,
 					PaymentsRefundRequestReject:
-					return []Grant{pad, fin}
+					return impartial(a, r, []Grant{pad, fin})
 				case PaymentsCollectionAccountCreate, PaymentsTransferCreate, PaymentsTransferMatch, PaymentsTransferIgnore,
 					PaymentsRefundReject, PaymentsRefundComplete, PaymentsReceivableCreate, PaymentsReceivableReject:
-					return []Grant{fin}
+					return impartial(a, r, []Grant{fin})
 				}
 			case TypeCollectionAccount:
 				if act == PaymentsCollectionAccountApprove {
@@ -140,13 +156,13 @@ func paymentsPolicy() Policy {
 					return []Grant{fin}
 				}
 			case TypeReceivableCollection:
-				if act == PaymentsReceivableApprove {
-					return []Grant{fin}
+				if act == PaymentsReceivableApprove && r.OrgID != nil {
+					return impartial(a, r, []Grant{fin})
 				}
 			case TypeRefund:
-				if act == PaymentsRefundApprove || act == PaymentsRefundCancel || act == PaymentsRefundMarkFailed {
+				if (act == PaymentsRefundApprove || act == PaymentsRefundCancel || act == PaymentsRefundMarkFailed) && r.OrgID != nil {
 					// The eyes: the core table refuses the refund's requester.
-					return []Grant{fin}
+					return impartial(a, r, []Grant{fin})
 				}
 			}
 			return nil
@@ -220,10 +236,10 @@ func refundRequestGrants(a Actor, act Action, r Resource, pad, fin Grant) []Gran
 		}
 		gs = append(gs, pad, fin)
 	case PaymentsRefundRequestReview, PaymentsRefundRequestAccept, PaymentsRefundRequestReject:
-		// The requester is never the decider (a staff member who is also an
-		// admin of the buying company).
+		// The requester is never the decider, also once they left the buying
+		// company; while they belong to it the party rule refuses them first.
 		eyes := []string{AttrRequestedBy}
-		gs = append(gs, Grant{Role: RolePlatformAdmin, FourEyes: eyes}, Grant{Role: RoleFinanceAdmin, FourEyes: eyes})
+		gs = impartial(a, r, append(gs, Grant{Role: RolePlatformAdmin, FourEyes: eyes}, Grant{Role: RoleFinanceAdmin, FourEyes: eyes}))
 	}
 	return gs
 }

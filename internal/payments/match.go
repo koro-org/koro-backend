@@ -20,7 +20,8 @@ import (
 
 // MatchTransfer implements Service (fin·k27; Idempotency-Key): the payment
 // capture of 01 §6.3 "Havale eşleştirme". Order of checks: authz (403
-// before reading) → body (422) → the transfer exists (404) → in ONE
+// before reading) → body (422) → the transfer exists (404) → the party rule
+// (403 for a member of the order's buying or selling org, BE-229) → in ONE
 // transaction (the Idempotency-Key with it, 06 H-5):
 //
 //  1. the transfer, locked: unmatched only (409
@@ -67,6 +68,10 @@ func (s *service) MatchTransfer(ctx context.Context, a authz.Actor, id uuid.UUID
 		}
 	}
 	if _, err := s.d.Store.GetTransfer(ctx, id, false); err != nil {
+		return MatchResult{}, err
+	}
+	if err := s.decidesOrder(ctx, a, authz.PaymentsTransferMatch, in.OrderID, nil, denied(authz.PaymentsTransferMatch,
+		authz.TypeIncomingTransfer, &id, nil, map[string]any{"operation": "match", "order_id": in.OrderID.String()})); err != nil {
 		return MatchResult{}, err
 	}
 	hash, err := idempotency.Hash(struct {
@@ -317,7 +322,9 @@ func refundEvent(a authz.Actor, refundID uuid.UUID, p Payment, amount int64) aud
 // ConfirmDirectPayment records evidence that the buyer paid the payees
 // directly. The direct amount is informational. Confirmation and fee
 // capture may arrive in either order; the final condition settles the
-// order and allocates only Koro's fee. All writes share one transaction.
+// order and allocates only Koro's fee. All writes share one transaction. A
+// member of the buying or the selling org confirms nothing (403, the party
+// rule, BE-229).
 func (s *service) ConfirmDirectPayment(ctx context.Context, a authz.Actor, in DirectInput) (DirectResult, error) {
 	if err := authz.Can(ctx, a, authz.PaymentsTransferMatch, adminSurface); err != nil {
 		return DirectResult{}, err
@@ -330,6 +337,10 @@ func (s *service) ConfirmDirectPayment(ctx context.Context, a authz.Actor, in Di
 		return DirectResult{}, problem.Field("body.expected_order_no", "must be a reference code (KR + 8 characters)")
 	}
 	if err := s.checkFile(ctx, "body.evidence_file_id", in.EvidenceFileID, files.PurposeTransferReceipt); err != nil {
+		return DirectResult{}, err
+	}
+	if err := s.decidesOrder(ctx, a, authz.PaymentsTransferMatch, in.OrderID, nil, denied(authz.PaymentsTransferMatch,
+		authz.TypePayment, nil, nil, map[string]any{"operation": "confirm_direct", "order_id": in.OrderID.String()})); err != nil {
 		return DirectResult{}, err
 	}
 	hash, err := idempotency.Hash(struct {

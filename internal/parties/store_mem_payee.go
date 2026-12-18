@@ -128,6 +128,20 @@ func (s *MemStore) OrgPayees(_ context.Context, orgID uuid.UUID) ([]Payee, error
 	return out, nil
 }
 
+// PayeeOrgs implements Store.
+func (s *MemStore) PayeeOrgs(_ context.Context, legalPartyID uuid.UUID) ([]uuid.UUID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []uuid.UUID
+	for _, p := range s.payees {
+		if p.LegalPartyID == legalPartyID && p.Status != PayeeClosed && !slices.Contains(out, p.OrgID) {
+			out = append(out, p.OrgID)
+		}
+	}
+	slices.SortFunc(out, func(a, b uuid.UUID) int { return cmp.Compare(a.String(), b.String()) })
+	return out, nil
+}
+
 // ListPayees implements Store.
 func (s *MemStore) ListPayees(_ context.Context, f PayeeFilter, after *uuid.UUID, limit int) ([]Payee, error) {
 	s.mu.Lock()

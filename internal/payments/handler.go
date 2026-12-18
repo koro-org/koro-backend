@@ -99,7 +99,7 @@ func Register(api huma.API, svc Service) {
 		Summary: "Reveal a full IBAN of an incoming transfer",
 		Description: "field sender is sender_iban_masked's full form (the sender's account, maybe a natural person's), " +
 			"return_target the return's target (return.target_iban_masked), for the return EFT. An IBAN the transfer " +
-			"does not hold is 404. " + parties.RevealNote,
+			"does not hold is 404. " + parties.RevealNote + " " + moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsIbanReveal), Surface: op.SurfaceAdmin, RateLimit: op.RateBreakGlass, AccessReasonRequired: true}, h.revealTransfer)
 
 	op.Register(api, "payments", huma.Operation{
@@ -108,7 +108,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Get a download URL of a transfer's bank receipt",
 		Description: "BE-129: the receipt recorded with the transfer (receipt_file_id; a transfer_receipt upload), for the " +
 			"check of a receivable collection or a refund: a URL valid for 5 minutes, every download audited. A transfer " +
-			"without a receipt is 404; 409 files.not_clean until the virus scan clears the file.",
+			"without a receipt is 404; 409 files.not_clean until the virus scan clears the file. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferRead), Surface: op.SurfaceAdmin}, h.transferReceipt)
 
 	op.Register(api, "payments", huma.Operation{
@@ -135,7 +136,8 @@ func Register(api huma.API, svc Service) {
 			"goes (partial payments accumulate), the ledger posted and payment.captured emitted; any failure leaves the " +
 			"transfer unmatched. expected_order_no must be the order's reference code (422 " +
 			"payments.order_reference_mismatch). Money beyond what the order waits for opens an overpayment refund " +
-			"request to refund_iban (default: the sender's IBAN); its approval takes four eyes.",
+			"request to refund_iban (default: the sender's IBAN); its approval takes four eyes. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferMatch), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired}, h.match)
 
 	op.Register(api, "payments", huma.Operation{
@@ -176,7 +178,8 @@ func Register(api huma.API, svc Service) {
 			"buyer's transfer (a transfer_receipt upload) a finance admin records a direct_confirmed payment and the " +
 			"order is paid once Koro's fee is also complete. Fee capture and direct confirmation may arrive in either " +
 			"order. Confirmation is recorded once on an awaiting-payment order (409 orders.invalid_state otherwise). " +
-			"The direct amount never enters Koro's ledger; final settlement allocates only its fee and fee VAT.",
+			"The direct amount never enters Koro's ledger; final settlement allocates only its fee and fee VAT. " +
+			moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferMatch), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyRequired}, h.confirmDirect)
 
 	registerRefunds(api, h)

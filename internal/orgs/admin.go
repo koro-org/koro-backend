@@ -30,10 +30,6 @@ import (
 // The party still sees the review queues and their notices (nothing in them
 // is secret from a member); only the decision is refused.
 
-// reasonOrgMember is the Reason of the denied record of the party rule
-// (BE-208): the decider is a member of the org decided on.
-const reasonOrgMember = "org_member"
-
 // canDecide is the party rule of a staff decision on o (authz: the org
 // resource of act). A platform admin who is a member of o (any role) is
 // refused 403, recorded as denied in its own transaction (the refusal must

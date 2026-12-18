@@ -40,7 +40,7 @@ func registerEvidence(api huma.API, h handler) {
 		Path:    "/admin/legal-party-documents/{document_id}/replace-file",
 		Summary: "Upload a legal party document's file again (finance and platform admins)",
 		Description: "The people and checks of adminUploadLegalPartyDocument; file_id is a party_document upload of the caller " +
-			"(422 otherwise). The caller becomes the document's uploader and a verification is reset." + replaceNote,
+			"(422 otherwise). The caller becomes the document's uploader and a verification is reset." + replaceNote + " " + partyNote,
 	}, op.Meta{Action: string(authz.PartiesDocumentUpload), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional},
 		h.adminReplaceDocumentFile)
 

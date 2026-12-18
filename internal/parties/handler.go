@@ -84,28 +84,32 @@ func Register(api huma.API, svc Service) {
 		Description: "kind payee: the legal side of a payee (foundation, university, association, institution). In the " +
 			"MVP a payee is a legal entity: an individual or a sole proprietorship is 422 parties.natural_person_payee " +
 			"(06 H-54). kind platform: Koro's own party (one row; 409 parties.platform_exists). The national ID (tckn, " +
-			"individuals only) is stored envelope-encrypted with a blind index and never returned.",
+			"individuals only) is stored envelope-encrypted with a blind index and never returned. " +
+			partyNote,
 	}, op.Meta{Action: string(authz.PartiesLegalPartyCreate), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminCreate)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminUpdateLegalParty", Method: http.MethodPatch, Path: "/admin/legal-parties/{party_id}",
 		Summary: "Update a legal party",
 		Description: "If-Match is required (428/412). A change to a verified (or rejected) party sends it back to " +
-			"pending_verification. status inactive retires a party (kept for the financial records).",
+			"pending_verification. status inactive retires a party (kept for the financial records). " +
+			partyNote,
 	}, op.Meta{Action: string(authz.PartiesLegalPartyUpdate), Surface: op.SurfaceAdmin}, h.adminUpdate)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminVerifyLegalParty", Method: http.MethodPost, Path: "/admin/legal-parties/{party_id}/verification",
 		Summary: "Verify or reject a legal party",
 		Description: "verified needs the tax number and an address (422 parties.verification_incomplete); a party that " +
-			"is already decided or inactive is 409 parties.invalid_state.",
+			"is already decided or inactive is 409 parties.invalid_state. " +
+			partyNote,
 	}, op.Meta{Action: string(authz.PartiesLegalPartyVerify), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminVerify)
 
 	op.Register(api, "parties", huma.Operation{
 		OperationID: "adminVerifyLegalPartyDocument", Method: http.MethodPost, Path: "/admin/legal-party-documents/{document_id}/verify",
 		Summary: "Verify a legal party document",
 		Description: "Never by the document's uploader (403 authz.four_eyes_violation). A verified document is 409 " +
-			"parties.invalid_state; a file that is not scanned clean is 409 files.not_clean.",
+			"parties.invalid_state; a file that is not scanned clean is 409 files.not_clean. " +
+			partyNote,
 	}, op.Meta{Action: string(authz.PartiesDocumentVerify), Surface: op.SurfaceAdmin, Idempotency: op.IdempotencyOptional}, h.adminVerifyDocument)
 
 	registerPayees(api, h)

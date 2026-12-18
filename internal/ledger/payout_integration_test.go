@@ -86,6 +86,19 @@ func (p pgPayees) IsActive(ctx context.Context, id uuid.UUID) (bool, error) {
 	return py.Status == parties.PayeeActive, err
 }
 
+// pgParties is the parties port over the legal_parties rows: the orgs with a
+// stake in a payee (the party rule, BE-229).
+type pgParties struct{ d *db.DB }
+
+func (p pgParties) Get(ctx context.Context, id uuid.UUID) (parties.LegalParty, error) {
+	var out parties.LegalParty
+	err := db.Conn(ctx, p.d.ORM).Select("id", "org_id", "title").Where("id = ?", id).Take(&out).Error
+	if db.IsNotFound(err) {
+		return parties.LegalParty{}, parties.ErrNotFound
+	}
+	return out, err
+}
+
 // Unused ports of the real orders module (a call would panic).
 type (
 	nopOrdersAudit struct{ orders.AuditLogger }
@@ -98,7 +111,7 @@ type (
 
 // pgPayoutEnv is the payout flow over PostgreSQL: the ledger's GORM
 // stores, the real orders module (PayableLines, MarkLinesPaidOut over
-// order_lines), the payees in SQL, the real outbox writer; audit and files
+// order_lines), the payees and parties in SQL, the real outbox writer; audit and files
 // are the recording fakes (audit can be made to fail inside the
 // transaction).
 type pgPayoutEnv struct {
@@ -126,7 +139,7 @@ func newPgPayoutEnv(t *testing.T) *pgPayoutEnv {
 	// Rebuild the module with the real payees and outbox.
 	mod, err := ledger.New(ledger.Deps{
 		Store: e.store, Tx: d.Tx, Clock: clk, Log: obs.Discard(), Alarm: e.alarms.raise,
-		Payouts: ledger.NewGormPayoutStore(d.ORM), Orders: om.Orders, Payees: pgPayees{d: d}, Parties: fakeParties{p: e.payees},
+		Payouts: ledger.NewGormPayoutStore(d.ORM), Orders: om.Orders, Payees: pgPayees{d: d}, Parties: pgParties{d: d},
 		Orgs: fakeOrgs{}, Files: e.files, Audit: e.audit, Outbox: ob, Idempotency: keeper, Reauth: fakeReauth{},
 		Sender: e.sender, Staff: fakeStaff{}, Users: fakeUsers{},
 	})

@@ -103,6 +103,10 @@ type PayeeStore interface {
 	OrgPayee(ctx context.Context, orgID, id uuid.UUID, lock bool) (Payee, error)
 	// OrgPayees returns the payees of orgID (closed ones included), by id.
 	OrgPayees(ctx context.Context, orgID uuid.UUID) ([]Payee, error)
+	// PayeeOrgs returns the orgs paid through a legal party (payees.org_id of
+	// its payees that are not closed, the relation of OrgParties), by ID: who
+	// has a stake in it beside its own org (the party rule, BE-229).
+	PayeeOrgs(ctx context.Context, legalPartyID uuid.UUID) ([]uuid.UUID, error)
 	// ListPayees returns up to limit payees of every org matching f, newest
 	// first, after the position after (nil: the first page; BE-129).
 	ListPayees(ctx context.Context, f PayeeFilter, after *uuid.UUID, limit int) ([]Payee, error)

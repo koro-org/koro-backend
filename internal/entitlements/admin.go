@@ -144,6 +144,15 @@ func checkAdminReason(reason string) (string, error) {
 	return r, nil
 }
 
+// decides is the party rule of a staff decision on a right of the company
+// orgID (BE-229, Q-77): a platform or finance admin who belongs to it
+// neither gives the right nor takes it away (403 forbidden, recorded as
+// denied). id is the right's (nil before it exists).
+func (s *service) decides(ctx context.Context, a authz.Actor, act authz.Action, orgID uuid.UUID, id *uuid.UUID) error {
+	return audit.CanDecide(ctx, s.d.Audit, a, act, authz.DecisionResource(uuid.Nil(), orgID),
+		audit.Event{OrgID: &orgID, ResourceType: authz.TypeEntitlement, ResourceID: id})
+}
+
 // AdminGrant implements Service. The grant, its audit record and the
 // Idempotency-Key share one transaction (06 H-5): a retried request
 // replays the first entitlement instead of granting twice.
@@ -169,6 +178,9 @@ func (s *service) AdminGrant(ctx context.Context, a authz.Actor, orgID uuid.UUID
 		return Entitlement{}, grantErr("body.valid_to", "must be in the future")
 	}
 	if err := s.checkCompany(ctx, orgID); err != nil {
+		return Entitlement{}, err
+	}
+	if err := s.decides(ctx, a, authz.EntitlementsEntitlementGrant, orgID, nil); err != nil {
 		return Entitlement{}, err
 	}
 	admin := a.UserID
@@ -246,7 +258,8 @@ func (s *service) checkCompany(ctx context.Context, orgID uuid.UUID) error {
 // AdminRevoke implements Service. Revoking an expired right is 409;
 // revoking a revoked one returns it unchanged. A right bought with an
 // order (order_line) is revoked too, but no refund is started: the
-// response carries a warning (04 §2.11).
+// response carries a warning (04 §2.11). The party rule is asked on the
+// locked row, before its state (403, BE-229).
 func (s *service) AdminRevoke(ctx context.Context, a authz.Actor, id uuid.UUID, reason string) (Entitlement, error) {
 	if err := authz.Can(ctx, a, authz.EntitlementsEntitlementRevoke, adminSurface); err != nil {
 		return Entitlement{}, err
@@ -256,9 +269,14 @@ func (s *service) AdminRevoke(ctx context.Context, a authz.Actor, id uuid.UUID, 
 		return Entitlement{}, err
 	}
 	var out Entitlement
+	var refused *Entitlement
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		cur, err := s.d.Store.Lock(ctx, id)
 		if err != nil {
+			return err
+		}
+		if err := authz.Can(ctx, a, authz.EntitlementsEntitlementRevoke, authz.DecisionResource(cur.ID, cur.OrgID)); err != nil {
+			refused = &cur
 			return err
 		}
 		switch cur.Status {
@@ -282,6 +300,9 @@ func (s *service) AdminRevoke(ctx context.Context, a authz.Actor, id uuid.UUID, 
 				"quantity_used": out.QuantityUsed, "previous_status": string(cur.Status)},
 		}.By(a))
 	})
+	if refused != nil { // written down outside the transaction it rolled back
+		return Entitlement{}, s.decides(ctx, a, authz.EntitlementsEntitlementRevoke, refused.OrgID, &refused.ID)
+	}
 	if err != nil {
 		return Entitlement{}, err
 	}

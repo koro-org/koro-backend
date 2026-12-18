@@ -131,6 +131,20 @@ func TestTargetedPost_ConsumeAndPostSameTx_RollbackReleases(t *testing.T) {
 		t.Fatalf("posts after rollback = %d", len(rows))
 	}
 
+	// publish: true (BE-243): a publication that fails takes the draft and
+	// the unit with it, and the Idempotency-Key stays free for a retry.
+	now := in
+	now.Post.Publish = true
+	keyed := idempotency.WithKey(ctx, idempotency.Key{Scope: author.String() + ":POST /api/v1/orgs/{org_id}/targeted-posts",
+		Value: "publish-now", Status: 201})
+	audits.fail = string(authz.FeedPostPublish)
+	if _, err := mod.Service.CreateTargetedPost(keyed, actor, company, now); err == nil {
+		t.Fatal("CreateTargetedPost published with a failing audit")
+	}
+	if rows, _ := store.PostsOfAuthor(ctx, author); len(rows) != 0 || left() != 2 || usages() != 0 {
+		t.Fatalf("after a failed publication: posts %d, remaining %d, usage rows %d", len(rows), left(), usages())
+	}
+
 	// It commits: one unit, one usage row, the post carries it.
 	audits.fail = ""
 	v, err := mod.Service.CreateTargetedPost(ctx, actor, company, in)
@@ -160,6 +174,18 @@ func TestTargetedPost_ConsumeAndPostSameTx_RollbackReleases(t *testing.T) {
 	}
 	if _, err := store.GetPost(ctx, v.Post.ID); !errors.Is(err, feed.ErrNotFound) {
 		t.Fatalf("draft after delete = %v", err)
+	}
+
+	// The retry of the failed publication: created and submitted at once (a
+	// new company's post waits for review), one unit; its replay is the
+	// same post.
+	first, err := mod.Service.CreateTargetedPost(keyed, actor, company, now)
+	if err != nil || first.Post.Status != feed.StatusPendingReview || left() != 1 {
+		t.Fatalf("at once = %s, %v, remaining %d", first.Post.Status, err, left())
+	}
+	again, err := mod.Service.CreateTargetedPost(keyed, actor, company, now)
+	if err != nil || again.Post.ID != first.Post.ID || left() != 1 {
+		t.Fatalf("replay = %s (first %s), %v, remaining %d", again.Post.ID, first.Post.ID, err, left())
 	}
 }
 

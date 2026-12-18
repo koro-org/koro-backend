@@ -170,6 +170,9 @@ type Service interface {
 	// ListCompanies is listCompanies (orgs.org.search, P; BE-120): the
 	// public company list, active companies only.
 	ListCompanies(ctx context.Context, a authz.Actor, q CompanyListQuery) (OrgPage, error)
+	// CompanySectors is listCompanySectors (orgs.org.search, P; BE-243): the
+	// catalog of companies.sector_code.
+	CompanySectors(ctx context.Context, a authz.Actor) ([]Sector, error)
 	// CreateCompany is createCompany (orgs.company.create): the company
 	// starts pending_review, the caller becomes its company_owner and the
 	// caller's sessions are closed with role_change after the commit.

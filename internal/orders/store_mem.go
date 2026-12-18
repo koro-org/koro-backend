@@ -349,7 +349,7 @@ func (m *MemStore) ListOrgOrders(_ context.Context, orgID uuid.UUID, f OrderFilt
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.orderPage(func(o Order) bool {
-		return o.OrgID == orgID && (f.Status == "" || o.Status == f.Status) && (f.EventID == nil || m.hasEventLine(o, *f.EventID))
+		return o.OrgID == orgID && f.keepsStatus(o.Status) && (f.EventID == nil || m.hasEventLine(o, *f.EventID))
 	}, after, limit), nil
 }
 
@@ -369,7 +369,7 @@ func (m *MemStore) ListOrders(_ context.Context, f OrderFilter, after *TimeKey, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.orderPage(func(o Order) bool {
-		return (f.Status == "" || o.Status == f.Status) && (f.OrgID == nil || o.OrgID == *f.OrgID) &&
+		return f.keepsStatus(o.Status) && (f.OrgID == nil || o.OrgID == *f.OrgID) &&
 			(f.OrderNo == "" || o.OrderNo == f.OrderNo) && (f.PlacedFrom == nil || !o.PlacedAt.Before(*f.PlacedFrom)) &&
 			(f.PlacedUntil == nil || o.PlacedAt.Before(*f.PlacedUntil))
 	}, after, limit), nil

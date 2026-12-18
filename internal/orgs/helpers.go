@@ -132,12 +132,15 @@ func cleanReason(loc, s string) (string, error) {
 	return r, nil
 }
 
-func cleanSector(loc, s string) (*string, error) {
+// cleanSector checks a company's sector: a catalog code (sector.go), or the
+// code the company holds already (kept), which may be older than the
+// catalog (BE-243).
+func cleanSector(loc, s string, kept *string) (*string, error) {
 	if s == "" {
 		return nil, nil
 	}
-	if !sectorRe.MatchString(s) {
-		return nil, problem.Field(loc, "must match ^[a-z_]{2,40}$")
+	if !knownSector(s) && (kept == nil || *kept != s) {
+		return nil, problem.Field(loc, "must be a sector code of listCompanySectors")
 	}
 	return &s, nil
 }

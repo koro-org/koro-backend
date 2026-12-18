@@ -83,7 +83,9 @@ func recoverProblem(log *slog.Logger, base string) gin.HandlerFunc {
 }
 
 // securityHeaders sets the response headers of 05 §10.8. Every response is
-// no-store: v1 has no cacheable API responses (04 §1.13: no conditional GET).
+// no-store (04 §1.13: no conditional GET) unless the operation sets another
+// Cache-Control: only orgs' listCompanySectors does, a catalog that is the
+// same for every caller (BE-243).
 // Cross-Origin-Resource-Policy same-origin (BE-168, ZAP 90004): the API
 // serves only JSON, never a resource another site embeds (public media and
 // signed downloads are on the storage host), and the policy binds only

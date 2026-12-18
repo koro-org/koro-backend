@@ -29,14 +29,15 @@ func registerModeration(api huma.API, h handler) {
 	op.Register(api, "feed", huma.Operation{
 		OperationID: "createTargetedPost", Method: http.MethodPost, Path: "/orgs/{org_id}/targeted-posts",
 		DefaultStatus: http.StatusCreated,
-		Summary:       "Create a targeted post (draft)",
+		Summary:       "Create a targeted post (draft, or published at once)",
 		Description: "A segment draft: the audience is a saved segment of the organization or an inline definition " +
 			"(OR inside a dimension, AND across). A club addresses its own members (club:<id>, a sensitive club too) " +
 			"without the k ≥ 10 rule; a university narrows its own university; a company targets any non-sensitive " +
 			"audience of at least 10 students and spends one targeted_post unit (403 entitlements.not_entitled " +
 			"without one). The audience is fixed here: it never changes, deleting the draft gives the unit back. " +
 			"Each call spends one unit of the organization's daily count budget (429). With dispatch, the audience " +
-			"is notified once the post is published (createDispatch's rules, in the same transaction).",
+			"is notified once the post is published (createDispatch's rules, in the same transaction). publish: true " +
+			"publishes the post in the same request (publishPost's rules, all or nothing).",
 	}, op.Meta{Action: string(authz.FeedPostCreateTargeted), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyRequired},
 		h.createTargetedPost)
 
@@ -136,6 +137,7 @@ type TargetedPostBody struct {
 	// Dispatch notifies the audience once the post is published (BE-035;
 	// the rules of createDispatch).
 	Dispatch *outreach.DispatchBody `json:"dispatch,omitempty" doc:"Notify the audience once the post is published (the rules of createDispatch; a company spends one targeted_dispatch unit)"`
+	Publish  bool                   `json:"publish,omitempty" doc:"Publish at once: the post is created and published as publishPost does, in one transaction (status published, or pending_review for a new organization's first posts). Needs the right to publish too. When it cannot be published (an image not yet cleared by the virus scan: 409 files.not_clean), nothing is created and no unit is spent. Default false: a draft"`
 }
 
 type createTargetedInput struct {
@@ -156,7 +158,7 @@ func (h handler) createTargetedPost(ctx context.Context, in *createTargetedInput
 	b := in.Body
 	pi, err := PostWriteBody{
 		Kind: b.Kind, Title: b.Title, Body: b.Body, EventID: b.EventID, Opportunity: b.Opportunity, Media: b.Media,
-		CommercialFlag: b.CommercialFlag,
+		CommercialFlag: b.CommercialFlag, Publish: b.Publish,
 	}.input()
 	if err != nil {
 		return nil, err

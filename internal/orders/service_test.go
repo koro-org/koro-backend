@@ -704,7 +704,7 @@ func TestLists(t *testing.T) {
 	if err != nil || len(p.Items) != 1 || p.Items[0].ID != ids[0] || p.Next != nil {
 		t.Fatalf("second page = %+v, %v", p, err)
 	}
-	p, err = e.svc.ListOrgOrders(ctxOf(t, a), a, org("company_a"), orders.ListQuery{Status: orders.StatusPaid})
+	p, err = e.svc.ListOrgOrders(ctxOf(t, a), a, org("company_a"), orders.ListQuery{Statuses: []orders.Status{orders.StatusPaid}})
 	if err != nil || len(p.Items) != 1 || p.Items[0].ID != ids[0] {
 		t.Fatalf("paid orders = %+v, %v", p, err)
 	}

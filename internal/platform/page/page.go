@@ -22,6 +22,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -142,6 +144,32 @@ func Fingerprint(parts ...string) string {
 		h.Write([]byte(p))
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// Set is the canonical form of a repeated filter parameter
+// (status=a&status=b): sorted, each value once, nil without one. The same
+// set in any order is the same filter (SetKey).
+func Set[T, S ~string](raw []S) []T {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]T, len(raw))
+	for i, v := range raw {
+		out[i] = T(v)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// SetKey is the Fingerprint part of a Set. A set of one value is the value
+// itself: a cursor of the single-value parameter the set replaces stays
+// valid.
+func SetKey[T ~string](set []T) string {
+	vals := make([]string, len(set))
+	for i, v := range set {
+		vals[i] = string(v)
+	}
+	return strings.Join(vals, ",")
 }
 
 // ClampLimit returns the page size to use: DefaultLimit for n <= 0, at most

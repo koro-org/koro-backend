@@ -262,11 +262,11 @@ func (s *service) ListOrgOrders(ctx context.Context, a authz.Actor, orgID uuid.U
 	if err := authz.Can(ctx, a, authz.OrdersOrderList, authz.OrgResource(o.ID, string(o.Kind), string(o.Status))); err != nil {
 		return OrderPage{}, err
 	}
-	if q.Status != "" && !q.Status.Valid() {
-		return OrderPage{}, problem.Field("query.status", "is not an order status")
+	if err := validStatuses(q.Statuses); err != nil {
+		return OrderPage{}, err
 	}
 	limit := page.ClampLimit(q.Limit)
-	rows, err := s.d.Store.ListOrgOrders(ctx, o.ID, OrderFilter{Status: q.Status, EventID: q.EventID}, q.After, limit+1)
+	rows, err := s.d.Store.ListOrgOrders(ctx, o.ID, OrderFilter{Statuses: q.Statuses, EventID: q.EventID}, q.After, limit+1)
 	if err != nil {
 		return OrderPage{}, err
 	}
@@ -279,9 +279,9 @@ func (s *service) AdminListOrders(ctx context.Context, a authz.Actor, q ListQuer
 	if err := authz.Can(ctx, a, authz.OrdersOrderListAdmin, adminSurface); err != nil {
 		return OrderPage{}, err
 	}
-	f := OrderFilter{Status: q.Status, OrgID: q.OrgID, PlacedFrom: q.PlacedFrom, PlacedUntil: q.PlacedUntil}
-	if q.Status != "" && !q.Status.Valid() {
-		return OrderPage{}, problem.Field("query.status", "is not an order status")
+	f := OrderFilter{Statuses: q.Statuses, OrgID: q.OrgID, PlacedFrom: q.PlacedFrom, PlacedUntil: q.PlacedUntil}
+	if err := validStatuses(q.Statuses); err != nil {
+		return OrderPage{}, err
 	}
 	if q.OrderNo != "" {
 		code, ok := NormalizeReference(q.OrderNo)
@@ -299,6 +299,16 @@ func (s *service) AdminListOrders(ctx context.Context, a authz.Actor, q ListQuer
 		return OrderPage{}, err
 	}
 	return orderPage(rows, limit), nil
+}
+
+// validStatuses checks the status filter of an order list (BE-243).
+func validStatuses(sts []Status) error {
+	for _, st := range sts {
+		if !st.Valid() {
+			return problem.Field("query.status", "is not an order status")
+		}
+	}
+	return nil
 }
 
 func orderPage(rows []Order, limit int) OrderPage {

@@ -279,8 +279,8 @@ func keyset(q *gorm.DB, col string, after *TimeKey) *gorm.DB {
 // ListOrgOrders implements Store.
 func (s gormStore) ListOrgOrders(ctx context.Context, orgID uuid.UUID, f OrderFilter, after *TimeKey, limit int) ([]Order, error) {
 	q := db.Conn(ctx, s.orm).Scopes(db.ScopeOrg(orgID))
-	if f.Status != "" {
-		q = q.Where("status = ?", f.Status)
+	if len(f.Statuses) > 0 {
+		q = q.Where("status IN ?", f.Statuses)
 	}
 	if f.EventID != nil {
 		q = q.Where(`EXISTS (SELECT 1 FROM order_lines l WHERE l.order_id = orders.id AND l.org_id = orders.org_id
@@ -298,8 +298,8 @@ func (s gormStore) ListOrgOrders(ctx context.Context, orgID uuid.UUID, f OrderFi
 // cross-org: the admin list of every order (orders.order.list_admin).
 func (s gormStore) ListOrders(ctx context.Context, f OrderFilter, after *TimeKey, limit int) ([]Order, error) {
 	q := db.Conn(ctx, s.orm)
-	if f.Status != "" {
-		q = q.Where("status = ?", f.Status)
+	if len(f.Statuses) > 0 {
+		q = q.Where("status IN ?", f.Statuses)
 	}
 	if f.OrgID != nil {
 		q = q.Where("org_id = ?", *f.OrgID)

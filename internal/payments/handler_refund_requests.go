@@ -51,7 +51,7 @@ func registerRefundRequests(api huma.API, h handler) {
 	op.Register(api, tag, huma.Operation{
 		OperationID: "listOrgRefundRequests", Method: http.MethodGet, Path: "/orgs/{org_id}/refund-requests",
 		Summary:     "List a buying company's refund requests",
-		Description: "Newest first; filter by status, waiting ones (pending: open or in_review) or one order.",
+		Description: "Newest first; filter by status (repeat it: a request of any of them), waiting ones (pending: open or in_review) or one order.",
 	}, op.Meta{Action: string(authz.PaymentsRefundRequestList), Surface: op.SurfaceOrg}, h.listOrgRefundRequests)
 
 	op.Register(api, tag, huma.Operation{
@@ -374,16 +374,17 @@ func (h handler) createRefundRequest(ctx context.Context, in *createRefundReques
 // RefundRequestListQuery is the query of the request lists.
 type RefundRequestListQuery struct {
 	page.Params
-	Status  requestStatus `query:"status"`
-	Pending bool          `query:"pending" doc:"Only the waiting requests (open or in_review)"`
-	OrderID string        `query:"order_id" maxLength:"36" doc:"One order's requests"`
+	Status  []requestStatus `query:"status,explode" maxItems:"5" doc:"Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"`
+	Pending bool            `query:"pending" doc:"Only the waiting requests (open or in_review)"`
+	OrderID string          `query:"order_id" maxLength:"36" doc:"One order's requests"`
 }
 
 // query turns the input into the service's query, its cursor decoded in
 // sort order with the list's fingerprint.
 func (in RefundRequestListQuery) query(opID, sort string) (RefundRequestQuery, string) {
-	fp := page.Fingerprint(opID, string(in.Status), boolText(in.Pending), in.OrderID)
-	q := RefundRequestQuery{Status: RefundRequestStatus(in.Status), Pending: in.Pending, Limit: in.Limit}
+	statuses := page.Set[RefundRequestStatus](in.Status)
+	fp := page.Fingerprint(opID, page.SetKey(statuses), boolText(in.Pending), in.OrderID)
+	q := RefundRequestQuery{Statuses: statuses, Pending: in.Pending, Limit: in.Limit}
 	q.OrderID, q.invalid = httpx.OptID("query.order_id", in.OrderID)
 	if q.invalid == nil {
 		q.After, q.invalid = decodeSortedCursor(in.Cursor, sort, fp)

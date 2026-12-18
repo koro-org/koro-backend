@@ -341,7 +341,7 @@ func (s *service) patchCompany(ctx context.Context, a authz.Actor, o Org, p OrgP
 		}
 		return *p
 	}
-	cf, err := cleanCompany(val(p.SectorCode), val(p.SizeBand), val(p.EmailDomain), val(p.HQCity), false)
+	cf, err := cleanCompany(val(p.SectorCode), val(p.SizeBand), val(p.EmailDomain), val(p.HQCity), c.SectorCode, false)
 	if err != nil {
 		return nil, false, err
 	}

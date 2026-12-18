@@ -94,7 +94,8 @@ func postRef(id uuid.UUID) entitlements.Ref {
 // one transaction under the Idempotency-Key: outreach.Compile (422 scope,
 // sensitive club, k ≥ 10; 429/503 count budget), the company's
 // targeted_post unit (403 entitlements.not_entitled), the draft with its
-// media, and the audit record.
+// media, the audit record, the dispatch and, with in.Post.Publish, the
+// publication (BE-243).
 func (s *service) CreateTargetedPost(ctx context.Context, a authz.Actor, orgID uuid.UUID, in TargetedInput) (TargetedView, error) {
 	o, err := s.org(ctx, orgID)
 	if err != nil {
@@ -106,6 +107,11 @@ func (s *service) CreateTargetedPost(ctx context.Context, a authz.Actor, orgID u
 	kind, ok := authorKinds[o.Kind]
 	if !ok {
 		return TargetedView{}, authz.ErrForbidden
+	}
+	if in.Post.Publish {
+		if err := s.mayPublish(ctx, a, o); err != nil {
+			return TargetedView{}, err
+		}
 	}
 	if err := writable(a, o); err != nil {
 		return TargetedView{}, err
@@ -182,6 +188,9 @@ func (s *service) CreateTargetedPost(ctx context.Context, a authz.Actor, orgID u
 			}); err != nil {
 				return uuid.Nil(), err
 			}
+		}
+		if in.Post.Publish {
+			return p.ID, s.publish(ctx, a, p.ID)
 		}
 		return p.ID, nil
 	})

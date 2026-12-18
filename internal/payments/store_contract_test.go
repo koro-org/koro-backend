@@ -681,7 +681,13 @@ func refundRequestContract(t *testing.T, mk func(t *testing.T) (payments.Store, 
 	eq("after the newest", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrderID: &o.id},
 		&payments.TimeCursor{CreatedAt: r2.CreatedAt, ID: r2.ID}, 10)), r1.ID)
 	eq("the seller's", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{SellerOrgID: &o2.seller, OrderID: &o2.id}, nil, 10)), r3.ID)
-	eq("the buyer's accepted", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrgID: &o2.org, Status: payments.RequestAccepted}, nil, 10)), r3.ID)
+	eq("the buyer's accepted", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrgID: &o2.org, Statuses: []payments.RefundRequestStatus{payments.RequestAccepted}}, nil, 10)), r3.ID)
+	// Several statuses (BE-243). By order: both orders have one buyer in the PostgreSQL world.
+	closed := []payments.RefundRequestStatus{payments.RequestRejected, payments.RequestWithdrawn}
+	eq("rejected or withdrawn", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrderID: &o.id, Statuses: closed}, nil, 10)), r2.ID, r1.ID)
+	eq("rejected or withdrawn of the accepted one's order", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrderID: &o2.id, Statuses: closed}, nil, 10)))
+	eq("the buyer's open or accepted", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrgID: &o2.org,
+		Statuses: []payments.RefundRequestStatus{payments.RequestOpen, payments.RequestAccepted}}, nil, 10)), r3.ID)
 	eq("pending", ids(s.ListRefundRequests(ctx, payments.RefundRequestFilter{OrderID: &o2.id, Pending: true}, nil, 10)))
 	eq("of the order", ids(s.RefundRequestsOfOrder(ctx, o.id)), r1.ID, r2.ID)
 	if got := ids(s.RefundRequestsOfUser(ctx, buyer)); len(got) != 3 {

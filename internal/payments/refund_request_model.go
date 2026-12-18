@@ -150,9 +150,9 @@ type RefundRequestFilter struct {
 	OrgID       *uuid.UUID // the buyer
 	SellerOrgID *uuid.UUID // the line's seller
 	OrderID     *uuid.UUID
-	Status      RefundRequestStatus
-	Pending     bool // open or in_review
-	Oldest      bool // created_at ASC, id ASC (finance's queue)
+	Statuses    []RefundRequestStatus // a request of any of them (BE-243)
+	Pending     bool                  // open or in_review
+	Oldest      bool                  // created_at ASC, id ASC (finance's queue)
 }
 
 // ---- the service's views
@@ -191,11 +191,11 @@ type RefundRequestPage struct {
 // RefundRequestQuery is a list's query; invalid carries a malformed
 // parameter (422 after authz).
 type RefundRequestQuery struct {
-	Status  RefundRequestStatus
-	Pending bool
-	OrderID *uuid.UUID
-	Limit   int
-	After   *TimeCursor
+	Statuses []RefundRequestStatus // a request of any of them; none = any (BE-243)
+	Pending  bool
+	OrderID  *uuid.UUID
+	Limit    int
+	After    *TimeCursor
 
 	invalid error
 }

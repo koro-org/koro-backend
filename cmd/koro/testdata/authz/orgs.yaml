@@ -1,5 +1,5 @@
 # Authz matrix of the orgs module (03 §5.2, 04 §2.2; BE-017 + BE-019; BE-120 listCompanies; BE-206 tax identifier
-# review). 27 operations × 18 personas.
+# review; BE-243 listCompanySectors). 28 operations × 18 personas.
 # Public profile (03 §3.6): active/suspended orgs for everyone; pending_review/closed only for
 # members and platform_admin, support, moderator (others 404). Org management surface
 # (updateOrg, closeOrg, transferOrgOwnership; 03 §7.6): members without the role → 403,
@@ -121,6 +121,17 @@ operations:
       - name: sorted_by_name
         query: { sort: name }
         expect: { "@all": 200 }
+      - name: by_sector
+        query: { sector_code: software }
+        expect: { "@all": 200 }
+
+  listCompanySectors:
+    method: GET
+    path: /api/v1/company-sectors
+    action: orgs.org.search
+    public: true
+    note: BE-243 — the sector catalog (no data of any org)
+    expect: { "@all": 200 }
 
   createCompany:
     method: POST

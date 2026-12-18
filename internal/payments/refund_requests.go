@@ -490,10 +490,12 @@ func (s *service) listRequests(ctx context.Context, f RefundRequestFilter, q Ref
 	if q.invalid != nil {
 		return RefundRequestPage{}, q.invalid
 	}
-	if q.Status != "" && !q.Status.Valid() {
-		return RefundRequestPage{}, problem.Field("query.status", "is not a refund request status")
+	for _, st := range q.Statuses {
+		if !st.Valid() {
+			return RefundRequestPage{}, problem.Field("query.status", "is not a refund request status")
+		}
 	}
-	f.Status, f.Pending, f.OrderID = q.Status, q.Pending, q.OrderID
+	f.Statuses, f.Pending, f.OrderID = q.Statuses, q.Pending, q.OrderID
 	limit := page.ClampLimit(q.Limit)
 	rows, err := s.d.Store.ListRefundRequests(ctx, f, q.After, limit+1)
 	if err != nil {

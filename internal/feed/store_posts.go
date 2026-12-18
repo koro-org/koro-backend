@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"uuid"
+
+	"koro/internal/platform/page"
 )
 
 // postStore is the posts aggregate (02 §12.2): the post rows, their reads
@@ -97,17 +99,7 @@ type Kinds []Kind
 // KindsOf returns the canonical filter of raw (the kind query values):
 // sorted, a repeated kind once, so the same set in any order is the same
 // filter (and the same cursor fingerprint, String).
-func KindsOf(raw []string) Kinds {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make(Kinds, len(raw))
-	for i, k := range raw {
-		out[i] = Kind(k)
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
+func KindsOf(raw []string) Kinds { return page.Set[Kind](raw) }
 
 // Valid reports whether every kind of ks is a post kind.
 func (ks Kinds) Valid() bool {

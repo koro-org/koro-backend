@@ -269,6 +269,16 @@ operations:
           "@fd_outsiders_uni_a": 404
           university_rep: 201
           "@platform_staff": 403
+      - name: published_at_once
+        path_params: { org_id: company_a }
+        body: bodies/feed/create_post_publish.json
+        note: BE-243 — publish needs feed.post.publish too (same roles)
+        expect:
+          anonymous: 401
+          "@fd_outsiders_company_a": 404
+          company_member: 201
+          company_admin: 201
+          "@platform_staff": 403
 
   updatePost:
     method: PATCH
@@ -660,6 +670,16 @@ operations:
           anonymous: 401
           "@fd_outsiders_uni_a": 404
           university_rep: 201
+          "@platform_staff": 403
+      - name: published_at_once
+        path_params: { org_id: company_a }
+        body: bodies/feed/create_targeted_uni_publish.json
+        note: BE-243 — publish needs feed.post.publish too (same roles)
+        expect:
+          anonymous: 401
+          "@fd_outsiders_company_a": 404
+          company_member: 201
+          company_admin: 201
           "@platform_staff": 403
 
   createContentReport:

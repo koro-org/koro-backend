@@ -2,6 +2,7 @@ package orders
 
 import (
 	"context"
+	"slices"
 	"time"
 	"uuid"
 )
@@ -121,7 +122,7 @@ type TimeKey struct {
 
 // OrderFilter narrows the order lists.
 type OrderFilter struct {
-	Status      Status     // "" = any
+	Statuses    []Status   // an order of any of them; none = any (BE-243)
 	OrgID       *uuid.UUID // admin list: one buyer
 	OrderNo     string     // admin list: one canonical reference code
 	PlacedFrom  *time.Time // admin list: placed_at >= PlacedFrom
@@ -129,6 +130,11 @@ type OrderFilter struct {
 	// EventID keeps the orders with a line of the event that did not drop
 	// out of its unpaid order (BE-134), the lines of PurchaseStats (BE-199).
 	EventID *uuid.UUID
+}
+
+// keepsStatus reports whether an order of status st passes the filter.
+func (f OrderFilter) keepsStatus(st Status) bool {
+	return len(f.Statuses) == 0 || slices.Contains(f.Statuses, st)
 }
 
 // SalesFilter narrows ListSales.

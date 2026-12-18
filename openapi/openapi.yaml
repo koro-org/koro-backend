@@ -4289,6 +4289,7 @@ components:
         hq_city:
           type: string
         sector_code:
+          description: A code of listCompanySectors; a company registered before the catalog may hold another one (show no sector name for it)
           type: string
         size_band:
           type: string
@@ -4321,6 +4322,31 @@ components:
         tax_office:
           description: Only for the company's editors.
           type: string
+      type: object
+    CompanySectorDTO:
+      additionalProperties: false
+      properties:
+        code:
+          description: The sector_code of a company
+          type: string
+        name_en:
+          type: string
+        name_tr:
+          type: string
+      required:
+        - code
+        - name_tr
+        - name_en
+      type: object
+    CompanySectorList:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/CompanySectorDTO"
+          type: array
+      required:
+        - items
       type: object
     CompanySponsorshipDTO:
       additionalProperties: false
@@ -5275,7 +5301,9 @@ components:
           minLength: 2
           type: string
         sector_code:
-          pattern: ^[a-z_]{2,40}$
+          description: A code of listCompanySectors (422 otherwise)
+          maxLength: 40
+          minLength: 2
           type: string
         size_band:
           enum:
@@ -12172,6 +12200,9 @@ components:
           type: string
         org_id:
           type: string
+        sector_code:
+          description: "Companies only: a code of listCompanySectors; a company registered before the catalog may hold another one (show no sector name for it)"
+          type: string
         slug:
           type: string
         verified:
@@ -13672,6 +13703,9 @@ components:
           type: array
         opportunity:
           $ref: "#/components/schemas/OpportunityBody"
+        publish:
+          description: "Publish at once: the post is created and published as publishPost does, in one transaction (status published, or pending_review for a new organization's first posts). Needs the right to publish too. When it cannot be published (an image not yet cleared by the virus scan: 409 files.not_clean), nothing is created. Default false: a draft"
+          type: boolean
         title:
           maxLength: 140
           type: string
@@ -18506,6 +18540,9 @@ components:
           type: array
         opportunity:
           $ref: "#/components/schemas/OpportunityBody"
+        publish:
+          description: "Publish at once: the post is created and published as publishPost does, in one transaction (status published, or pending_review for a new organization's first posts). Needs the right to publish too. When it cannot be published (an image not yet cleared by the virus scan: 409 files.not_clean), nothing is created and no unit is spent. Default false: a draft"
+          type: boolean
         title:
           maxLength: 140
           type: string
@@ -19216,7 +19253,7 @@ components:
           $ref: "#/components/schemas/ReauthDTO"
           description: "Re-authentication proof (03 §6.2): only for a new tax identifier of a company past its review"
         sector_code:
-          description: Companies only
+          description: "Companies only: a code of listCompanySectors (422 otherwise); the code the company already holds is taken back as it is, even when it is not in the catalog"
           maxLength: 40
           type: string
         size_band:
@@ -24887,7 +24924,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/orders:
     get:
-      description: Newest placement first; order_no takes the reference code however it was typed.
+      description: Newest placement first; status may be repeated (an order of any of them); order_no takes the reference code however it was typed.
       operationId: adminListOrders
       parameters:
         - description: Page size
@@ -24909,21 +24946,26 @@ paths:
             description: Opaque cursor from next_cursor
             maxLength: 512
             type: string
-        - explode: false
+        - description: "Statuses (repeat the parameter: status=paid&status=completed); none: every status. The same set in any order is the same filter and keeps its cursor"
+          explode: true
           in: query
           name: status
           schema:
-            enum:
-              - awaiting_payment
-              - paid
-              - in_fulfilment
-              - completed
-              - cancelled
-              - expired
-              - partially_refunded
-              - refunded
-              - disputed
-            type: string
+            description: "Statuses (repeat the parameter: status=paid&status=completed); none: every status. The same set in any order is the same filter and keeps its cursor"
+            items:
+              enum:
+                - awaiting_payment
+                - paid
+                - in_fulfilment
+                - completed
+                - cancelled
+                - expired
+                - partially_refunded
+                - refunded
+                - disputed
+              type: string
+            maxItems: 9
+            type: array
         - description: The buying company
           explode: false
           in: query
@@ -26923,17 +26965,22 @@ paths:
             description: Opaque cursor from next_cursor
             maxLength: 512
             type: string
-        - explode: false
+        - description: "Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"
+          explode: true
           in: query
           name: status
           schema:
-            enum:
-              - open
-              - in_review
-              - accepted
-              - rejected
-              - withdrawn
-            type: string
+            description: "Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"
+            items:
+              enum:
+                - open
+                - in_review
+                - accepted
+                - rejected
+                - withdrawn
+              type: string
+            maxItems: 5
+            type: array
         - description: Only the waiting requests (open or in_review)
           explode: false
           in: query
@@ -30454,7 +30501,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/companies:
     get:
-      description: "The public company list (BE-120): active companies only — pending_review, suspended and closed ones are left out, with q and city too (searchOrgs?kind=company also lists suspended ones). q matches name and description (full text) or part of the name. sort=name for A-Z; default newest first."
+      description: "The public company list (BE-120): active companies only — pending_review, suspended and closed ones are left out, with q and city too (searchOrgs?kind=company also lists suspended ones). q matches name and description (full text) or part of the name. sector_code keeps the companies of one sector of listCompanySectors (422 for another code). sort=name for A-Z; default newest first."
       operationId: listCompanies
       parameters:
         - description: Page size
@@ -30489,6 +30536,14 @@ paths:
           name: city
           schema:
             maxLength: 60
+            type: string
+        - description: Only the companies of this sector (a code of listCompanySectors)
+          explode: false
+          in: query
+          name: sector_code
+          schema:
+            description: Only the companies of this sector (a code of listCompanySectors)
+            maxLength: 40
             type: string
         - description: name (A-Z); default newest first
           explode: false
@@ -30559,6 +30614,35 @@ paths:
       x-koro-rate-limit: write_default
       x-koro-surface: self
       x-koro-terms-gate: enforced
+  /api/v1/company-sectors:
+    get:
+      description: "The sector catalog (BE-243) in display order, other last: the codes createCompany, updateOrg and listCompanies take, with their Turkish and English names. The same for every caller and cacheable (Cache-Control: public)."
+      operationId: listCompanySectors
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanySectorList"
+          description: OK
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: List the company sectors
+      tags:
+        - orgs
+      x-koro-action: orgs.org.search
+      x-koro-rate-limit: read_default
+      x-koro-surface: public
   /api/v1/departments/{department_id}:
     get:
       description: Names a stored department_id (a student profile, a segment; BE-166). A closed department is returned with is_active false; a department of an inactive university is 404 except for platform admins.
@@ -40672,7 +40756,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/orders:
     get:
-      description: Newest placement first. event_id keeps the orders with a line of that event (one that did not drop out of its unpaid order), the orders of the event row of getCompanyStats sponsorship (BE-199); an event the company bought nothing of gives an empty list.
+      description: "Newest placement first. status may be repeated: an order of any of them. event_id keeps the orders with a line of that event (one that did not drop out of its unpaid order), the orders of the event row of getCompanyStats sponsorship (BE-199); an event the company bought nothing of gives an empty list."
       operationId: listOrgOrders
       parameters:
         - description: Organization ID (an unknown or malformed ID is 404)
@@ -40702,21 +40786,26 @@ paths:
             description: Opaque cursor from next_cursor
             maxLength: 512
             type: string
-        - explode: false
+        - description: "Statuses (repeat the parameter: status=paid&status=completed); none: every status. The same set in any order is the same filter and keeps its cursor"
+          explode: true
           in: query
           name: status
           schema:
-            enum:
-              - awaiting_payment
-              - paid
-              - in_fulfilment
-              - completed
-              - cancelled
-              - expired
-              - partially_refunded
-              - refunded
-              - disputed
-            type: string
+            description: "Statuses (repeat the parameter: status=paid&status=completed); none: every status. The same set in any order is the same filter and keeps its cursor"
+            items:
+              enum:
+                - awaiting_payment
+                - paid
+                - in_fulfilment
+                - completed
+                - cancelled
+                - expired
+                - partially_refunded
+                - refunded
+                - disputed
+              type: string
+            maxItems: 9
+            type: array
         - description: -placed_at (the only order)
           explode: false
           in: query
@@ -41552,7 +41641,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: org
     post:
-      description: A public or followers post starts as a draft. A company post is always commercial. The body is Tiptap JSON of the allowed nodes and marks (422 otherwise; an unsafe link loses its link mark). Images are post_media uploads (createUpload) of the organization.
+      description: "A public or followers post starts as a draft; publish: true publishes it in the same request (publishPost's rules, all or nothing). A company post is always commercial. The body is Tiptap JSON of the allowed nodes and marks (422 otherwise; an unsafe link loses its link mark). Images are post_media uploads (createUpload) of the organization."
       operationId: createPost
       parameters:
         - description: Organization ID
@@ -41591,7 +41680,7 @@ paths:
       security:
         - sessionCookie: []
         - bearerAuth: []
-      summary: Create a post (draft)
+      summary: Create a post (draft, or published at once)
       tags:
         - feed
       x-koro-action: feed.post.create
@@ -41693,7 +41782,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/refund-requests:
     get:
-      description: "Newest first; filter by status, waiting ones (pending: open or in_review) or one order."
+      description: "Newest first; filter by status (repeat it: a request of any of them), waiting ones (pending: open or in_review) or one order."
       operationId: listOrgRefundRequests
       parameters:
         - description: Organization ID (an unknown or malformed ID is 404)
@@ -41723,17 +41812,22 @@ paths:
             description: Opaque cursor from next_cursor
             maxLength: 512
             type: string
-        - explode: false
+        - description: "Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"
+          explode: true
           in: query
           name: status
           schema:
-            enum:
-              - open
-              - in_review
-              - accepted
-              - rejected
-              - withdrawn
-            type: string
+            description: "Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"
+            items:
+              enum:
+                - open
+                - in_review
+                - accepted
+                - rejected
+                - withdrawn
+              type: string
+            maxItems: 5
+            type: array
         - description: Only the waiting requests (open or in_review)
           explode: false
           in: query
@@ -41882,17 +41976,22 @@ paths:
             description: Opaque cursor from next_cursor
             maxLength: 512
             type: string
-        - explode: false
+        - description: "Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"
+          explode: true
           in: query
           name: status
           schema:
-            enum:
-              - open
-              - in_review
-              - accepted
-              - rejected
-              - withdrawn
-            type: string
+            description: "Statuses (repeat the parameter: status=accepted&status=rejected); none: every status. The same set in any order is the same filter and keeps its cursor"
+            items:
+              enum:
+                - open
+                - in_review
+                - accepted
+                - rejected
+                - withdrawn
+              type: string
+            maxItems: 5
+            type: array
         - description: Only the waiting requests (open or in_review)
           explode: false
           in: query
@@ -42686,7 +42785,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/targeted-posts:
     post:
-      description: "A segment draft: the audience is a saved segment of the organization or an inline definition (OR inside a dimension, AND across). A club addresses its own members (club:<id>, a sensitive club too) without the k ≥ 10 rule; a university narrows its own university; a company targets any non-sensitive audience of at least 10 students and spends one targeted_post unit (403 entitlements.not_entitled without one). The audience is fixed here: it never changes, deleting the draft gives the unit back. Each call spends one unit of the organization's daily count budget (429). With dispatch, the audience is notified once the post is published (createDispatch's rules, in the same transaction)."
+      description: "A segment draft: the audience is a saved segment of the organization or an inline definition (OR inside a dimension, AND across). A club addresses its own members (club:<id>, a sensitive club too) without the k ≥ 10 rule; a university narrows its own university; a company targets any non-sensitive audience of at least 10 students and spends one targeted_post unit (403 entitlements.not_entitled without one). The audience is fixed here: it never changes, deleting the draft gives the unit back. Each call spends one unit of the organization's daily count budget (429). With dispatch, the audience is notified once the post is published (createDispatch's rules, in the same transaction). publish: true publishes the post in the same request (publishPost's rules, all or nothing)."
       operationId: createTargetedPost
       parameters:
         - description: Organization ID
@@ -42725,7 +42824,7 @@ paths:
       security:
         - sessionCookie: []
         - bearerAuth: []
-      summary: Create a targeted post (draft)
+      summary: Create a targeted post (draft, or published at once)
       tags:
         - feed
       x-koro-action: feed.post.create_targeted

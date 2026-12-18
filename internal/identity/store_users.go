@@ -27,7 +27,7 @@ type userStore interface {
 	// UpdateUser writes the mutable columns of u: status, email,
 	// email_normalized, email_verified_at, password_hash, first_name,
 	// last_name, locale, mfa_enabled, last_login_at, suspended_at,
-	// suspension_reason, failed_login_count, locked_until. A taken
+	// suspension_reason, unsuspended_at, failed_login_count, locked_until. A taken
 	// email_normalized is ErrEmailTaken; a missing row ErrNotFound.
 	UpdateUser(ctx context.Context, u User) error
 	// SetBirthDate writes the birth date of an account that has none and

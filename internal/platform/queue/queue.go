@@ -11,8 +11,9 @@
 //     ID in the log context, scrubbed errors) and Scheduler
 //     (Europe/Istanbul).
 //
-// Modules never import asynq: options, the permanent-error marker and the
-// handler types are declared here, so the queue backend stays replaceable.
+// Modules never import asynq: options, the permanent-error and deferral
+// markers and the handler types are declared here, so the queue backend
+// stays replaceable.
 //
 // Asynq traps (R-002 §3e, §5.3), handled here:
 //   - a task ID is free again once the task completes unless the task is
@@ -76,9 +77,49 @@ func Permanent(err error) error {
 // IsPermanent reports whether err is marked permanent.
 func IsPermanent(err error) bool { return errors.Is(err, asynq.SkipRetry) }
 
+// MinDeferDelay is the shortest wait of a deferred task.
+const MinDeferDelay = time.Second
+
+// errDeferred is the reason of a Defer without one.
+var errDeferred = errors.New("queue: task deferred")
+
+// deferError asks for another run after wait (Defer).
+type deferError struct {
+	wait time.Duration
+	err  error
+}
+
+func (e *deferError) Error() string { return fmt.Sprintf("deferred for %s: %v", e.wait, e.err) }
+func (e *deferError) Unwrap() error { return e.err }
+
+// Defer marks err as a deferral (BE-265): the task is not done yet, but
+// nothing failed (a budget or a quota is spent for now). The worker runs it
+// again after wait without spending one of its retries and logs no
+// failure; koro_queue_tasks_processed_total counts the attempt as a retry.
+// wait is clamped to [MinDeferDelay, MaxRetryDelay]. Since a deferral
+// never exhausts the retries, a handler that defers must end the task on
+// its own once it is pointless (an expiry it checks). A permanent marker
+// wins over a deferral.
+func Defer(wait time.Duration, err error) error {
+	if err == nil {
+		err = errDeferred
+	}
+	return &deferError{wait: min(max(wait, MinDeferDelay), MaxRetryDelay), err: err}
+}
+
+// DeferredFor reports whether err (or an error it wraps) is a deferral and
+// the wait it asks for.
+func DeferredFor(err error) (time.Duration, bool) {
+	if d, ok := errors.AsType[*deferError](err); ok {
+		return d.wait, true
+	}
+	return 0, false
+}
+
 // HandlerFunc processes one task payload. Return nil when the task is done
 // or meaningless now (05 §8.4-2), a Permanent error when retrying cannot
-// help, any other error to retry with back-off. Handlers return promptly
+// help, a Defer error to run again later without spending a retry, any
+// other error to retry with back-off. Handlers return promptly
 // when ctx is cancelled (shutdown: the task goes back to the queue).
 type HandlerFunc func(ctx context.Context, payload []byte) error
 

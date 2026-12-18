@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -28,12 +29,43 @@ type Identity struct {
 	// working; when both are set they must be equal. validate folds it into
 	// LinkBaseURL.
 	LegacyLinkBaseURL string `env:"IDENTITY_LINK_BASE_URL"`
+	// SignupEmailBudgetPerHour and SignupEmailBudgetPerDay are the ceiling
+	// of the e-mails an anonymous sign-up causes, platform-wide (BE-265;
+	// identity.DefaultSignupEmailBudget): verification links and sign-up
+	// attempt notices. One source (client IP, IPv6 /64) causes at most half
+	// of it (API); when it is spent the e-mails wait in the queue (worker);
+	// the registration still answers 202. Counted across processes by the
+	// shared rate limiter; the API and the worker read the same values.
+	SignupEmailBudgetPerHour int `env:"IDENTITY_SIGNUP_EMAIL_BUDGET_PER_HOUR" envDefault:"300"`
+	SignupEmailBudgetPerDay  int `env:"IDENTITY_SIGNUP_EMAIL_BUDGET_PER_DAY" envDefault:"2000"`
+}
+
+// maxBudget bounds the PER_HOUR and PER_DAY values of a platform budget
+// (SMS_BUDGET_*, IDENTITY_SIGNUP_EMAIL_BUDGET_*).
+const maxBudget = 1_000_000
+
+// checkBudget checks the <prefix>_PER_HOUR and <prefix>_PER_DAY values of a
+// platform budget: 1..maxBudget each (never unlimited), the hour within the
+// day.
+func checkBudget(prefix string, perHour, perDay int) error {
+	switch {
+	case perHour < 1 || perHour > maxBudget:
+		return fmt.Errorf("%s_PER_HOUR must be between 1 and %d", prefix, maxBudget)
+	case perDay < 1 || perDay > maxBudget:
+		return fmt.Errorf("%s_PER_DAY must be between 1 and %d", prefix, maxBudget)
+	case perHour > perDay:
+		return fmt.Errorf("%s_PER_HOUR must not exceed %s_PER_DAY", prefix, prefix)
+	}
+	return nil
 }
 
 // defaultLinkBaseURL is the local web client (dev).
 const defaultLinkBaseURL = "http://localhost:3000"
 
 func (s *Identity) validate(c Common) error {
+	if err := checkBudget("IDENTITY_SIGNUP_EMAIL_BUDGET", s.SignupEmailBudgetPerHour, s.SignupEmailBudgetPerDay); err != nil {
+		return err
+	}
 	cur := strings.TrimRight(strings.TrimSpace(s.LinkBaseURL), "/")
 	legacy := strings.TrimRight(strings.TrimSpace(s.LegacyLinkBaseURL), "/")
 	switch {

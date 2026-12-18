@@ -30,7 +30,7 @@ terms_acceptances           policy:terms_acceptance
 iys_netgsm_events           policy:iys_netgsm_event
 unsubscribe_links           policy:unsubscribe_link
 # identity
-users                       policy:dsr_erasure,dormant_account
+users                       policy:dsr_erasure,dormant_account,unverified_account
 sessions                    policy:session_expired
 email_tokens                policy:email_token
 platform_role_assignments   policy:role_history

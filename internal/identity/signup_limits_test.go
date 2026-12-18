@@ -135,6 +135,14 @@ func TestSignup_NoPerIPLimit(t *testing.T) {
 			if !strings.HasPrefix(key, "email:") && !strings.HasPrefix(key, "ip:"+campusIP+"|email:") {
 				t.Errorf("%s counted %q, want an address key", rule, key)
 			}
+		case "signup_email_budget_hour", "signup_email_budget_day": // BE-265: the worker's platform budget, never per IP
+			if key != "all" {
+				t.Errorf("%s counted %q, want the platform key", rule, key)
+			}
+		case "signup_email_source_hour", "signup_email_source_day": // BE-265: the source's share of the e-mails, not of the sign-ups
+			if key != "src:"+campusIP {
+				t.Errorf("%s counted %q, want the source key", rule, key)
+			}
 		default:
 			t.Errorf("unexpected rate limit count %q", c)
 		}

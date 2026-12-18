@@ -21,6 +21,7 @@ import (
 	"koro/internal/platform/netgsmapi"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/passwd"
+	"koro/internal/platform/privacy"
 	"koro/internal/platform/problem"
 	smsmailpit "koro/internal/platform/sms/mailpit"
 	smsnetgsm "koro/internal/platform/sms/netgsm"
@@ -87,7 +88,8 @@ import (
 // c.notify.svc (worker e-mails), c.audit.svc, c.files.svc (student
 // documents: Get, Attach, PresignGet, Delete — 01 §6.3, T-221),
 // hooks.memberships and hooks.domainResolver (read at call time, so orgs
-// and directory may fill them later) and hooks.retention.
+// and directory may fill them later), hooks.retention and hooks.destruction
+// (kvkk; the unverified account cleanup records its batches, BE-265).
 type identityWiring struct {
 	store   identity.Store
 	tx      db.TxManager
@@ -193,6 +195,10 @@ func (w *identityWiring) build(c *container) error {
 		},
 		Hasher: hasher, Secrets: secrets, Challenges: challenges, SMS: sender, Pace: w.pace,
 		SMSBudget: identity.SMSBudget{PerHour: c.infra.platform.SMS.BudgetPerHour, PerDay: c.infra.platform.SMS.BudgetPerDay},
+		// BE-265: the sign-up e-mail budget and the destruction record of
+		// the unverified account cleanup (kvkk, read at call time).
+		SignupEmailBudget: identity.Budget{PerHour: cfg.SignupEmailBudgetPerHour, PerDay: cfg.SignupEmailBudgetPerDay},
+		Destructions:      identityDestructions{c: c},
 		Domains: func(ctx context.Context, domain string) (uuid.UUID, bool, error) {
 			if w.domains != nil {
 				return w.domains(ctx, domain)
@@ -258,7 +264,7 @@ func (w *identityWiring) build(c *container) error {
 // identity.send_edu_notice tasks; identity.sessions_cleanup (03:30) and
 // identity.email_tokens_cleanup (03:35) on the low queue,
 // identity.edu_expire (00:30) and identity.edu_renewal_reminders (10:00)
-// (01 §7).
+// (01 §7); identity.unverified_accounts_cleanup (03:45, low; BE-265).
 func (w *identityWiring) tasks(c *container) {
 	w.mod.Subscribe(c.infra.subs)
 	for _, t := range w.mod.Tasks() {
@@ -273,22 +279,83 @@ func (w *identityWiring) tasks(c *container) {
 	for _, j := range w.mod.SMSCodeJobs(identity.Retention(c.retention("sms_code", 0, identity.SMSCodeRetention))) {
 		c.infra.jobs.Schedule(j)
 	}
+	// BE-265: identity.unverified_accounts_cleanup (03:45, low; retention
+	// unverified_account, which switches the run off).
+	unverified := policyRetention(c, identity.PolicyUnverifiedAccount, identity.UnverifiedAccountRetention)
+	for _, j := range w.mod.UnverifiedAccountJobs(unverified) {
+		c.infra.jobs.Schedule(j)
+	}
 }
 
-// metrics registers koro_sms_codes_total{purpose, outcome} (BE-181) on the
-// process's registry: the API counts the codes the budget and the reset
-// ceiling refuse, the worker the sends; nil m → metrics off.
+// policyRetention is c.retention for a cleanup whose policy switches it off
+// (BE-265): a disabled or missing policy skips the run
+// (identity.ErrRetentionOff) instead of falling back to def; without kvkk
+// (hooks.retention nil: tests, openapi) def applies.
+func policyRetention(c *container, code string, def time.Duration) identity.Retention {
+	return func(ctx context.Context) (time.Duration, error) {
+		h := c.hooks.retention
+		if h == nil {
+			return def, nil
+		}
+		d, found, err := h(ctx, code)
+		switch {
+		case err != nil:
+			return 0, fmt.Errorf("retention %s: %w", code, err)
+		case !found:
+			return 0, identity.ErrRetentionOff
+		}
+		return d, nil
+	}
+}
+
+// identityDestructions adapts hooks.destruction (kvkk, L13; filled after
+// identity is built) to the destruction record of the unverified account
+// cleanup, read at call time (BE-265). A missing hook is an error: the
+// batch rolls back rather than erase unrecorded.
+type identityDestructions struct{ c *container }
+
+func (r identityDestructions) Record(ctx context.Context, d privacy.Destruction) error {
+	h := r.c.hooks.destruction
+	if h == nil {
+		return errors.New("identity: kvkk destruction record is not wired")
+	}
+	return h(ctx, d)
+}
+
+// metrics registers identity's counters on the process's registry; nil m →
+// metrics off:
+//
+//	koro_sms_codes_total{purpose, outcome} (BE-181): the API counts the
+//	  codes the budget and the reset ceiling refuse, the worker the sends
+//	koro_signups_total{persona, result} (BE-265): the API counts the
+//	  accepted registrations
+//	koro_signup_emails_total{kind, outcome} (BE-265): the worker counts
+//	  the sign-up e-mails sent and deferred by the budget
 func (w *identityWiring) metrics(m *obs.Metrics) error {
-	return m.CounterFunc("koro_sms_codes_total",
-		"SMS codes by purpose and outcome (sent, rejected, retried: the worker's sends; budget_refused, reset_closed: refused by the API).",
-		[]string{"purpose", "outcome"}, func() []obs.Sample {
-			cs := w.mod.SMSCounters()
-			out := make([]obs.Sample, len(cs))
-			for i, s := range cs {
-				out[i] = obs.Sample{Labels: []string{s.Purpose, s.Outcome}, Value: float64(s.Value)}
-			}
-			return out
-		})
+	return errors.Join(
+		identityCounter(m, "koro_sms_codes_total",
+			"SMS codes by purpose and outcome (sent, rejected, retried: the worker's sends; budget_refused, reset_closed: refused by the API).",
+			[2]string{"purpose", "outcome"}, w.mod.SMSCounters),
+		identityCounter(m, "koro_signups_total",
+			"Accepted registrations by signup persona and result (created: a new unverified account; existing: the address had one).",
+			[2]string{"persona", "result"}, w.mod.SignupCounters),
+		identityCounter(m, "koro_signup_emails_total",
+			"E-mails an anonymous sign-up causes, by kind (verify, signup_attempt) and outcome (sent; deferred: the budget was spent, one more wait in the queue).",
+			[2]string{"kind", "outcome"}, w.mod.SignupEmailCounters),
+	)
+}
+
+// identityCounter registers one two-label identity counter read at scrape
+// time.
+func identityCounter(m *obs.Metrics, name, help string, labels [2]string, read func() []identity.CounterSample) error {
+	return m.CounterFunc(name, help, labels[:], func() []obs.Sample {
+		cs := read()
+		out := make([]obs.Sample, len(cs))
+		for i, s := range cs {
+			out[i] = obs.Sample{Labels: []string{s.Labels[0], s.Labels[1]}, Value: float64(s.Value)}
+		}
+		return out
+	})
 }
 
 // smsSenders is the selection map of the SMS port (SMS_PROVIDER; BE-172,

@@ -216,15 +216,18 @@ func (s *service) Register(ctx context.Context, a authz.Actor, in Registration) 
 		return nil
 	})
 	switch {
-	case errors.Is(err, errRegistrationRace):
-		return nil
+	case errors.Is(err, errRegistrationRace): // taken concurrently: the same 202
 	case err != nil:
 		return err
 	}
+	// BE-265: koro_signups_total, the sign-up rate of the alerts.
+	result := SignupExisting
 	if created != nil {
+		result = SignupCreated
 		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "account registered", slog.String("user_id", created.ID.String()),
 			slog.String("signup_persona", string(created.Persona)))
 	}
+	s.signups.inc(string(in.Persona), result)
 	return nil
 }
 
@@ -239,7 +242,9 @@ func (s *service) registerTaken(ctx context.Context, u User) error {
 			return err
 		}
 	case StatusActive:
-		s.notifyUser(ctx, u.ID, NoticeSignupAttempt)
+		if s.signupSourceAllows(ctx, SignupEmailAttempt) { // BE-265: the source's share of the budget
+			s.notifyUser(ctx, u.ID, NoticeSignupAttempt)
+		}
 	default: // suspended: nothing is sent
 	}
 	return s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Denied, resourceUser, u.ID,

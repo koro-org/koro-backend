@@ -58,6 +58,11 @@ func (s *service) edu() EduStore { return s.d.Store }
 // stats is the account count view of the store (BE-163).
 func (s *service) stats() StatsStore { return s.d.Store }
 
+// subjects is the data subject view of the store: the tombstones of the
+// unverified account cleanup (BE-265; the KVKK provider holds the whole
+// Store).
+func (s *service) subjects() subjectStore { return s.d.Store }
+
 // users is the account view of the bootstrap's store.
 func (b *Bootstrapper) users() userStore { return b.d.Store }
 

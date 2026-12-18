@@ -128,7 +128,7 @@ func TestWire_IdentityTasksAndPrivacy(t *testing.T) {
 	}
 	want := []string{"identity.sessions_cleanup 30 3 * * * low", "identity.email_tokens_cleanup 35 3 * * * low",
 		"identity.edu_expire 30 0 * * * default", "identity.edu_renewal_reminders 0 10 * * * default",
-		"identity.sms_codes_cleanup 40 3 * * * low"}
+		"identity.sms_codes_cleanup 40 3 * * * low", "identity.unverified_accounts_cleanup 45 3 * * * low"}
 	if !slices.Equal(jobs, want) {
 		t.Fatalf("identity jobs %q, want %q", jobs, want)
 	}
@@ -155,7 +155,8 @@ func TestWire_IdentityTasksAndPrivacy(t *testing.T) {
 		identity.SessionsCleanupJobName, identity.EmailTokensCleanupJobName, identity.SendEduNoticeTaskName,
 		identity.EduExpireJobName, identity.EduRenewalRemindersJobName,
 		identity.NotifyTermsPublishedTaskName, identity.SendTermsNoticeTaskName,
-		identity.SendSMSCodeTaskName, identity.SMSCodesCleanupJobName, identity.CloseSMSResetTaskName} {
+		identity.SendSMSCodeTaskName, identity.SMSCodesCleanupJobName, identity.CloseSMSResetTaskName,
+		identity.UnverifiedAccountsCleanupJobName} {
 		if !slices.Contains(mux.Types(), name) {
 			t.Errorf("worker does not route %s", name)
 		}

@@ -304,7 +304,7 @@ func (s *service) resetCode(ctx context.Context, a authz.Actor, normalized, raw 
 		return User{}, SMSCode{}, err
 	}
 	if use.Attempts >= maxSMSResetAttempts {
-		s.smsCounts.inc(SMSPasswordReset, SMSOutcomeResetClosed)
+		s.smsCounts.inc(string(SMSPasswordReset), SMSOutcomeResetClosed)
 		s.warnSMSResetLimit(ctx, u.ID)
 		if err := s.smsDenied(ctx, authz.IdentityPasswordReset, u.ID, a, SMSPasswordReset, reasonSMSResetLimit); err != nil {
 			return User{}, SMSCode{}, err

@@ -399,6 +399,16 @@ type Deps struct {
 	// SMS_BUDGET_PER_HOUR, SMS_BUDGET_PER_DAY); a value left at zero takes
 	// DefaultSMSBudget's.
 	SMSBudget SMSBudget
+	// SignupEmailBudget is the ceiling of the e-mails an anonymous sign-up
+	// causes (BE-265; IDENTITY_SIGNUP_EMAIL_BUDGET_PER_HOUR, _PER_DAY;
+	// signup_mail.go); a value left at zero takes
+	// DefaultSignupEmailBudget's.
+	SignupEmailBudget Budget
+	// Destructions records the destruction_logs row of each batch of the
+	// unverified account cleanup (BE-265; kvkk's recorder through
+	// hooks.destruction). nil → the cleanup refuses to run: no destruction
+	// goes unrecorded.
+	Destructions privacy.DestructionRecorder
 
 	// Pace holds the answers of the operations that look an account up by
 	// an address until AnswerFloor has passed (BE-195, BE-200; pace.go).
@@ -481,7 +491,8 @@ func New(d Deps) (Module, error) {
 	if d.PasswordMinLen == 0 {
 		d.PasswordMinLen = DefaultPasswordMinLen
 	}
-	s := &service{d: d, smsBudget: newSMSBudgetRules(d.SMSBudget), smsCounts: newSMSCounters()}
+	s := &service{d: d, smsBudget: newSMSBudgetRules(d.SMSBudget), smsCounts: newLabelCounters(),
+		signup: newSignupRules(d.SignupEmailBudget), signups: newLabelCounters(), signupMails: newLabelCounters()}
 	s.students = eduStudents{s: s}
 	s.gate = newTermsGate(s)
 	return Module{Service: s, Students: s.students, Privacy: privacyProvider{s: s}, Sweeper: sweeper{retention: d.Store, edu: s.edu(), files: d.Files, tx: d.Tx}, TermsGate: s.gate, svc: s}, nil
@@ -493,7 +504,11 @@ type service struct {
 	gate     *termsGate // the terms gate's passes and versions in force (BE-124)
 
 	smsBudget smsBudgetRules // the SMS budget's limiter rules (BE-181)
-	smsCounts *smsCounters   // koro_sms_codes_total (BE-181)
+	smsCounts *labelCounters // koro_sms_codes_total (BE-181)
+
+	signup      signupRules    // the sign-up e-mail budget's limiter rules (BE-265)
+	signups     *labelCounters // koro_signups_total (BE-265)
+	signupMails *labelCounters // koro_signup_emails_total (BE-265)
 }
 
 var _ Service = (*service)(nil)

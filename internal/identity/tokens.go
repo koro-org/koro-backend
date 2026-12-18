@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"time"
 	"uuid"
 
 	"koro/internal/notify"
@@ -121,7 +122,9 @@ func alertMessages(u User, template, key string) []notify.Message {
 // closeResetProofs), the open tokens of the same purpose close, the row
 // keeps only the SHA-256 of the derived token, and
 // identity.email_token_issued (O) carries the token ID, never the token
-// (01 §6.2).
+// (01 §6.2). BE-265: an account erased meanwhile gets nothing (a zero
+// token, no error); a verification link whose source spent its share of
+// the sign-up e-mail budget is stored but not mailed.
 func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, target string) (EmailToken, error) {
 	now := s.now()
 	t := EmailToken{
@@ -133,14 +136,24 @@ func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, 
 		return EmailToken{}, err
 	}
 	t.TokenHash = token.Hash(raw)
-	if _, err := s.users().LockUser(ctx, u.ID); err != nil {
+	cur, err := s.users().LockUser(ctx, u.ID)
+	if err != nil {
 		return EmailToken{}, err
+	}
+	if cur.Status == StatusErased {
+		// Erased since the caller read it (the unverified account
+		// cleanup, an erasure; BE-265): a tombstone gets no token, and the
+		// caller answers as before.
+		return EmailToken{}, nil
 	}
 	if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, purpose, now); err != nil {
 		return EmailToken{}, err
 	}
 	if err := s.emailTokens().InsertEmailToken(ctx, t); err != nil {
 		return EmailToken{}, err
+	}
+	if purpose == PurposeAccountEmail && !s.signupSourceAllows(ctx, SignupEmailVerify) {
+		return t, nil // BE-265: the source spent its share: the link is not mailed (a resend later may be)
 	}
 	env, err := domainevent.New(domainevent.IdentityEmailTokenIssued{TokenID: t.ID, UserID: u.ID, Purpose: string(purpose)}, emailTokenAggType, t.ID)
 	if err != nil {
@@ -158,6 +171,9 @@ type securityNotice struct {
 	UserID uuid.UUID `json:"user_id"`
 	Kind   string    `json:"kind"`
 	Ref    uuid.UUID `json:"ref"` // deduplication key of the e-mail
+	// At is when the notice was caused (BE-265: a sign-up attempt notice
+	// that waited past signupAttemptNoticeTTL is dropped).
+	At time.Time `json:"at,omitzero"`
 	// PhoneHint is the masked number of a phone notice (BE-172).
 	PhoneHint string `json:"phone_hint,omitempty"`
 }
@@ -165,7 +181,7 @@ type securityNotice struct {
 // notifyUser enqueues a security notice after the transaction commits
 // (mechanism A: best effort, at most once; a lost notice is not repaired).
 func (s *service) notifyUser(ctx context.Context, userID uuid.UUID, kind string) {
-	n := securityNotice{UserID: userID, Kind: kind, Ref: uuid.NewV7()}
+	n := securityNotice{UserID: userID, Kind: kind, Ref: uuid.NewV7(), At: s.now()}
 	s.d.Queue.AfterCommit(ctx, SendSecurityNoticeTaskName, n, SendSecurityNoticeTaskName+":"+n.Ref.String())
 }
 
@@ -224,11 +240,22 @@ func (s *service) handleEmailTokenIssued(ctx context.Context, e domainevent.Enve
 		},
 		DedupeKey: "identity.email_token:" + t.ID.String(),
 	}
+	// BE-265: a verification link spends the sign-up e-mail budget; when
+	// it is spent, the e-mail waits in the queue (until its token expires).
+	verify := t.Purpose == PurposeAccountEmail
+	if verify {
+		if send, err := s.takeSignupBudget(ctx, SignupEmailVerify, t.ID); !send {
+			return err // a deferral, a retry, or nil: dropped
+		}
+	}
 	if _, err := s.d.Mailer.Send(ctx, msg); err != nil {
 		if notify.IsPermanent(err) {
 			return queue.Permanent(err)
 		}
 		return err
+	}
+	if verify {
+		s.signupMails.inc(SignupEmailVerify, SignupEmailSent)
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "e-mail token sent", slog.String("token_id", t.ID.String()),
 		slog.String("purpose", string(t.Purpose)))
@@ -269,7 +296,25 @@ func (s *service) handleSecurityNotice(ctx context.Context, payload []byte) erro
 	if tpl == phoneNoticeTemplate {
 		mail.Data["phone_hint"] = n.PhoneHint
 	}
-	return s.sendNotice(ctx, n.Kind, append(msgs, mail))
+	// BE-265: a sign-up attempt notice spends the sign-up e-mail budget;
+	// one that waited past signupAttemptNoticeTTL is not sent.
+	attempt := n.Kind == NoticeSignupAttempt
+	if attempt {
+		if !n.At.IsZero() && s.now().Sub(n.At) > signupAttemptNoticeTTL {
+			s.signupMails.inc(SignupEmailAttempt, SignupEmailDropped)
+			return nil
+		}
+		if send, err := s.takeSignupBudget(ctx, SignupEmailAttempt, n.Ref); !send {
+			return err // a deferral, a retry, or nil: dropped
+		}
+	}
+	if err := s.sendNotice(ctx, n.Kind, append(msgs, mail)); err != nil {
+		return err
+	}
+	if attempt {
+		s.signupMails.inc(SignupEmailAttempt, SignupEmailSent)
+	}
+	return nil
 }
 
 // sendNotice sends every message of a security notice. One channel's

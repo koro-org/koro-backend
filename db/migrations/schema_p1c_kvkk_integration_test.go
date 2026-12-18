@@ -34,6 +34,7 @@ var retentionSeedCodes = []string{
 	"web_push_subscription",     // 000179 (BE-177, T-409): browser subscriptions not registered again for 90 days
 	"org_logo_dropped",          // 000180 (BE-180, T-401): logos an org replaced while reported, 12 months after the change
 	"imported_event",            // 000187 (BE-210): events collected from official pages, 7 days after the event
+	"unverified_account",        // 000209 (BE-265, T-462): accounts never verified, anonymised 7 days after their registration or last link
 }
 
 // TestSchema_RetentionSeedComplete (02 §24.2, T-35): exactly the 44 policies
@@ -43,8 +44,8 @@ var retentionSeedCodes = []string{
 func TestSchema_RetentionSeedComplete(t *testing.T) {
 	t.Parallel()
 	w := newP1aWorld(t)
-	if len(retentionSeedCodes) != 56 {
-		t.Fatalf("the §24.2 list has %d codes, want 56", len(retentionSeedCodes))
+	if len(retentionSeedCodes) != 57 {
+		t.Fatalf("the §24.2 list has %d codes, want 57", len(retentionSeedCodes))
 	}
 	got := queryStrings(t, w, `SELECT code FROM retention_policies ORDER BY code`)
 	want := slices.Sorted(slices.Values(retentionSeedCodes))
@@ -91,6 +92,7 @@ func TestSchema_RetentionSeedComplete(t *testing.T) {
 		"breach_record":                "5 years closed_at hard_delete breach_incidents kvkk",
 		"dsr_erasure":                  "00:00:00 created_at hard_delete users kvkk",
 		"dormant_account":              "100 years last_seen_at anonymize users identity",
+		"unverified_account":           "7 days last_seen_at anonymize users identity", // 000209 (BE-265)
 	} {
 		got := queryString(t, w.d, `SELECT retention::text || ' ' || anchor || ' ' || method || ' ' || target || ' ' || owner_module FROM retention_policies WHERE code = $1`, code)
 		if code == "financial_records" {

@@ -145,6 +145,47 @@ func TestRetryDelay_CappedAtSixHours(t *testing.T) {
 	}
 }
 
+// TestDefer_WaitsWithoutSpendingARetry (BE-265): a deferral, also through
+// the mux's scrubbed error, waits the clamped time it asks for and is no
+// failure (asynq keeps the retry count); a permanent marker still wins and
+// any other error keeps the back-off.
+func TestDefer_WaitsWithoutSpendingARetry(t *testing.T) {
+	t.Parallel()
+	task := asynq.NewTask("x.y", nil)
+	reason := errors.New("budget spent")
+	mux := queue.NewMux(obs.Discard())
+	if err := mux.Handle("x.y", func(context.Context, []byte) error { return queue.Defer(90*time.Second, reason) }); err != nil {
+		t.Fatal(err)
+	}
+	viaMux := mux.ProcessTask(t.Context(), task)
+	for _, err := range []error{queue.Defer(90*time.Second, reason), viaMux} {
+		if wait, ok := queue.DeferredFor(err); !ok || wait != 90*time.Second {
+			t.Fatalf("DeferredFor(%v) = %s, %v", err, wait, ok)
+		}
+		if d := queue.RetryDelay(9, err, task); d != 90*time.Second {
+			t.Fatalf("deferral retry delay %s, want 90s", d)
+		}
+		if queue.IsFailure(err) || queue.IsPermanent(err) || !errors.Is(err, reason) {
+			t.Fatalf("deferral %v counts as a failure or loses its reason", err)
+		}
+	}
+	for in, want := range map[time.Duration]time.Duration{0: queue.MinDeferDelay, -time.Hour: queue.MinDeferDelay, 48 * time.Hour: queue.MaxRetryDelay} {
+		if wait, _ := queue.DeferredFor(queue.Defer(in, nil)); wait != want {
+			t.Fatalf("Defer(%s) waits %s, want %s", in, wait, want)
+		}
+	}
+	if !queue.IsPermanent(queue.Permanent(queue.Defer(time.Minute, reason))) {
+		t.Fatal("a permanent deferral is retried")
+	}
+	plain := errors.New("x")
+	if _, ok := queue.DeferredFor(plain); ok || !queue.IsFailure(plain) || queue.IsFailure(context.Canceled) {
+		t.Fatal("plain errors and cancellations are misclassified")
+	}
+	if d := queue.RetryDelay(1, plain, task); d < 16*time.Second || d > 76*time.Second {
+		t.Fatalf("plain retry delay %s", d)
+	}
+}
+
 func TestMux_RecoversScrubsAndRoutes(t *testing.T) {
 	t.Parallel()
 	mux := queue.NewMux(obs.Discard())

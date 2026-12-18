@@ -74,7 +74,7 @@ func spend(t *testing.T, l *ratelimit.Mem, name string, rate int, per time.Durat
 // smsCount is one value of koro_sms_codes_total of e's process.
 func (e *env) smsCount(purpose identity.SMSPurpose, outcome string) uint64 {
 	for _, s := range e.mod.SMSCounters() {
-		if s.Purpose == string(purpose) && s.Outcome == outcome {
+		if s.Labels == [2]string{string(purpose), outcome} {
 			return s.Value
 		}
 	}

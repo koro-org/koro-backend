@@ -32,7 +32,9 @@ import (
 //	                          app_rw holds no DELETE)
 //
 // session_expired and email_token stay the cleanup jobs of jobs.go
-// (operational security data; not swept here).
+// (operational security data; not swept here), unverified_account the job
+// of unverified.go (BE-265; data minimisation, never deferred to the legal
+// approval).
 
 // Retention policy codes identity sweeps.
 const (

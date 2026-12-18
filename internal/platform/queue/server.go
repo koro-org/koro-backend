@@ -135,10 +135,8 @@ func NewServer(ctx context.Context, rdb redis.UniversalClient, mux *Mux, cfg Ser
 		Logger:          slogAdapter{ctx: context.WithoutCancel(ctx), log: log},
 		LogLevel:        asynq.WarnLevel,
 		RetryDelayFunc:  RetryDelay,
-		// Shutdown cancels running handlers: that is not a failure (the task
-		// goes back to the queue without spending a retry; R-002 §3e).
-		IsFailure:    func(err error) bool { return !errors.Is(err, context.Canceled) },
-		ErrorHandler: asynq.ErrorHandlerFunc(errorHandler(log, cfg.OnDeadLetter)),
+		IsFailure:       isFailure,
+		ErrorHandler:    asynq.ErrorHandlerFunc(errorHandler(log, cfg.OnDeadLetter)),
 	})
 	var h asynq.Handler = mux
 	if cfg.Metrics != nil || cfg.Tracer != nil {
@@ -200,9 +198,21 @@ func taskResult(ctx context.Context, err error) string {
 }
 
 // RetryDelay is asynq's default polynomial back-off capped at MaxRetryDelay
-// (01 §8: exponential, at most 6 hours).
+// (01 §8: exponential, at most 6 hours); a deferral waits what it asked
+// for (Defer).
 func RetryDelay(n int, err error, t *asynq.Task) time.Duration {
+	if wait, ok := DeferredFor(err); ok {
+		return wait
+	}
 	return min(asynq.DefaultRetryDelayFunc(n, err, t), MaxRetryDelay)
+}
+
+// isFailure: a handler that shutdown cancelled (R-002 §3e) and a deferral
+// (Defer) are no failures: the task goes back to the queue without
+// spending a retry.
+func isFailure(err error) bool {
+	_, deferred := DeferredFor(err)
+	return !deferred && !errors.Is(err, context.Canceled)
 }
 
 // errorHandler logs every failed attempt and reports dead letters.
@@ -218,6 +228,10 @@ func errorHandler(log *slog.Logger, onDead func(context.Context, DeadLetter)) fu
 		}
 		if errors.Is(err, context.Canceled) {
 			return // shutdown: the task is re-queued
+		}
+		if wait, ok := DeferredFor(err); ok && retried < maxRetry && !errors.Is(err, asynq.SkipRetry) {
+			log.LogAttrs(ctx, slog.LevelInfo, "task deferred", append(attrs, slog.Duration("wait", wait))...)
+			return
 		}
 		if retried < maxRetry && !errors.Is(err, asynq.SkipRetry) {
 			log.LogAttrs(ctx, slog.LevelWarn, "task failed, will retry", attrs...)

@@ -79,9 +79,6 @@ func (s SMS) Enabled() bool { return s.Provider != SMSProviderNone }
 // enabled reports whether any account setting of Netgsm is present.
 func (n SMSNetgsm) enabled() bool { return n.Username != "" || !n.Password.IsZero() || n.Header != "" }
 
-// maxSMSBudget bounds SMS_BUDGET_PER_HOUR and SMS_BUDGET_PER_DAY.
-const maxSMSBudget = 1_000_000
-
 var reSMSHeader = regexp.MustCompile(`^[A-Za-z0-9 .\-]{2,11}$`)
 
 func (s *SMS) validate(c Common) error {
@@ -92,13 +89,8 @@ func (s *SMS) validate(c Common) error {
 	if s.Timeout <= 0 || s.Timeout > time.Minute {
 		errs = append(errs, errors.New("SMS_TIMEOUT must be positive and at most 1m"))
 	}
-	switch {
-	case s.BudgetPerHour < 1 || s.BudgetPerHour > maxSMSBudget:
-		errs = append(errs, fmt.Errorf("SMS_BUDGET_PER_HOUR must be between 1 and %d", maxSMSBudget))
-	case s.BudgetPerDay < 1 || s.BudgetPerDay > maxSMSBudget:
-		errs = append(errs, fmt.Errorf("SMS_BUDGET_PER_DAY must be between 1 and %d", maxSMSBudget))
-	case s.BudgetPerHour > s.BudgetPerDay:
-		errs = append(errs, errors.New("SMS_BUDGET_PER_HOUR must not exceed SMS_BUDGET_PER_DAY"))
+	if err := checkBudget("SMS_BUDGET", s.BudgetPerHour, s.BudgetPerDay); err != nil {
+		errs = append(errs, err)
 	}
 	n := &s.Netgsm
 	active := s.Provider == SMSProviderNetgsm

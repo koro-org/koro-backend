@@ -456,6 +456,9 @@ func TestMigrations_EachStepRestoresThePreviousSchema(t *testing.T) {
 		if latest >= 187 {
 			wantPolicies = 56 // + imported_event (000187, BE-210)
 		}
+		if latest >= 209 {
+			wantPolicies = 57 // + unverified_account (000209, BE-265)
+		}
 		if defs, policies := rowCount(seedRows[81]), rowCount(seedRows[90]); defs != 10 || policies != wantPolicies {
 			t.Fatalf("seed rows after the last up: signal defs %d, retention policies %d; want 10 and %d", defs, policies, wantPolicies)
 		}

@@ -426,9 +426,10 @@ func (s *service) UnsuspendUser(ctx context.Context, a authz.Actor, id uuid.UUID
 		if u.Status != StatusSuspended {
 			return ErrUserInvalidState
 		}
-		u.Status, u.SuspendedAt, u.SuspensionReason = StatusActive, nil, ""
+		now := s.now()
+		u.Status, u.SuspendedAt, u.SuspensionReason, u.UnsuspendedAt = StatusActive, nil, "", &now
 		if u.EmailVerifiedAt == nil {
-			u.Status = StatusPendingEmail
+			u.Status = StatusPendingEmail // BE-265: its cleanup window starts again (unsuspended_at)
 		}
 		if err := s.users().UpdateUser(ctx, u); err != nil {
 			return err

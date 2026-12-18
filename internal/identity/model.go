@@ -56,6 +56,7 @@ type User struct {
 	LastLoginAt      *time.Time
 	SuspendedAt      *time.Time
 	SuspensionReason string
+	UnsuspendedAt    *time.Time // the last lifted suspension (BE-265: an unverified account's cleanup window starts again)
 	ErasedAt         *time.Time
 	FailedLogins     int        // consecutive failed logins and re-authentications
 	LockedUntil      *time.Time // account lockout (05 §14.1)
@@ -93,6 +94,7 @@ func (u User) clone() User {
 	c := u
 	c.EmailVerifiedAt, c.LastLoginAt = cloneTime(u.EmailVerifiedAt), cloneTime(u.LastLoginAt)
 	c.SuspendedAt, c.ErasedAt, c.LockedUntil = cloneTime(u.SuspendedAt), cloneTime(u.ErasedAt), cloneTime(u.LockedUntil)
+	c.UnsuspendedAt = cloneTime(u.UnsuspendedAt)
 	if u.BirthDate != nil {
 		d := *u.BirthDate
 		c.BirthDate = &d

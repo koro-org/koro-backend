@@ -686,6 +686,99 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		t.Parallel()
 		phoneContract(t, newWorld(t).s)
 	})
+	t.Run("unverified accounts (BE-265)", func(t *testing.T) {
+		t.Parallel()
+		unverifiedContract(t, newWorld(t).s)
+	})
+}
+
+// unverifiedContract: EraseUnverified erases the pending accounts
+// registered and last unsuspended before the cut-off that hold no open
+// verification link issued since, oldest first, up to the limit; it
+// deletes their tokens and frees their address. A later change of the row
+// (a failed sign-in), a reset link and a replaced link do not keep an
+// account; an active account, a newer open verification link, a later
+// unsuspension and a cut-off before the registrations do.
+func unverifiedContract(t *testing.T, s identity.Store) {
+	t.Helper()
+	ctx := t.Context()
+	insert := func(status identity.Status) identity.User {
+		t.Helper()
+		u := contractUser(uuid.NewV7().String() + "@contract.test")
+		u.Status = status
+		if err := s.InsertUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.User(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	oldest, kept, second, unsuspended, active := insert(identity.StatusPendingEmail), insert(identity.StatusPendingEmail),
+		insert(identity.StatusPendingEmail), insert(identity.StatusPendingEmail), insert(identity.StatusActive)
+	first := oldest.CreatedAt
+	cutoff := active.CreatedAt.Add(time.Microsecond) // every account registered before it
+	link := func(u identity.User, p identity.TokenPurpose, created time.Time, consumed bool) identity.EmailToken {
+		t.Helper()
+		_, h, _ := token.New()
+		x := identity.EmailToken{ID: uuid.NewV7(), UserID: u.ID, Purpose: p, KeyID: "k1", TokenHash: h,
+			ExpiresAt: created.Add(24 * time.Hour), CreatedAt: created}
+		if consumed {
+			x.ConsumedAt = &created
+		}
+		if err := s.InsertEmailToken(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	gone := link(oldest, identity.PurposeAccountEmail, first, false)
+	link(kept, identity.PurposeAccountEmail, cutoff, false)                     // a verification link issued at the cut-off keeps it
+	link(second, identity.PurposeAccountEmail, cutoff.Add(time.Minute), true)   // a newer link that was replaced does not…
+	link(second, identity.PurposeAccountEmail, cutoff.Add(-time.Hour), false)   // …nor an open one issued before the cut-off…
+	link(second, identity.PurposePasswordReset, cutoff.Add(time.Minute), false) // …nor a reset link anyone may ask for
+	link(active, identity.PurposeAccountEmail, cutoff.Add(time.Minute), false)  // an active account's tokens are not this cleanup's
+	second.FailedLogins = 1                                                     // a failed sign-in after the cut-off moves updated_at only
+	if err := s.UpdateUser(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	unsuspended.UnsuspendedAt = &cutoff // lifted at the cut-off: its window starts again
+	if err := s.UpdateUser(ctx, unsuspended); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, unsuspended.ID); u.UnsuspendedAt == nil || !u.UnsuspendedAt.Equal(cutoff) {
+		t.Fatalf("unsuspended_at = %v, want %s", u.UnsuspendedAt, cutoff)
+	}
+	if n, err := s.EraseUnverified(ctx, first.Add(-time.Second), cutoff, 10); err != nil || n != 0 {
+		t.Fatalf("EraseUnverified before every registration = %d, %v", n, err)
+	}
+	at := cutoff.Add(time.Hour).UTC().Truncate(time.Microsecond)
+	if n, err := s.EraseUnverified(ctx, cutoff, at, 1); err != nil || n != 1 {
+		t.Fatalf("EraseUnverified limit 1 = %d, %v", n, err)
+	}
+	if u, _ := s.User(ctx, oldest.ID); u.Status != identity.StatusErased || u.Email != "" || u.EmailNormalized != "" ||
+		u.PasswordHash != "" || u.FirstName != "" || u.BirthDate != nil || u.ErasedAt == nil || !u.ErasedAt.Equal(at) {
+		t.Fatalf("the oldest unverified account = %+v, want a tombstone erased at %s", u, at)
+	}
+	if _, err := s.EmailToken(ctx, gone.ID); !errors.Is(err, identity.ErrNotFound) {
+		t.Fatalf("the erased account's token: %v", err)
+	}
+	if n, err := s.EraseUnverified(ctx, cutoff, at, 10); err != nil || n != 1 {
+		t.Fatalf("EraseUnverified = %d, %v; want the second unverified account only", n, err)
+	}
+	for id, want := range map[uuid.UUID]identity.Status{second.ID: identity.StatusErased, kept.ID: identity.StatusPendingEmail,
+		unsuspended.ID: identity.StatusPendingEmail, active.ID: identity.StatusActive} {
+		if u, _ := s.User(ctx, id); u.Status != want {
+			t.Fatalf("account %s = %s, want %s", id, u.Status, want)
+		}
+	}
+	if n, _ := s.DeleteUserEmailTokens(ctx, second.ID); n != 0 {
+		t.Fatalf("the second account kept %d tokens", n)
+	}
+	again := contractUser(oldest.Email)
+	if err := s.InsertUser(ctx, again); err != nil {
+		t.Fatalf("the erased account's address is not free: %v", err)
+	}
 }
 
 func ids(ss []identity.Session) []uuid.UUID {

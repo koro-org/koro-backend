@@ -263,16 +263,16 @@ func (s *service) handleSendSMSCode(ctx context.Context, payload []byte) error {
 	msg := sms.Message{To: c.Number, Text: smsText(c.Purpose, u.Locale, code), Ref: "sms_code:" + c.ID.String()}
 	if _, err := s.d.SMS.Send(ctx, msg); err != nil {
 		if errors.Is(err, sms.ErrRejected) {
-			s.smsCounts.inc(c.Purpose, SMSOutcomeRejected)
+			s.smsCounts.inc(string(c.Purpose), SMSOutcomeRejected)
 			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "SMS code refused by the provider", slog.String("sms_code_id", c.ID.String()),
 				slog.String("purpose", string(c.Purpose)), slog.Bool("invalid_number", errors.Is(err, sms.ErrInvalidNumber)),
 				slog.String("err", err.Error()))
 			return queue.Permanent(err)
 		}
-		s.smsCounts.inc(c.Purpose, SMSOutcomeRetried)
+		s.smsCounts.inc(string(c.Purpose), SMSOutcomeRetried)
 		return err
 	}
-	s.smsCounts.inc(c.Purpose, SMSOutcomeSent)
+	s.smsCounts.inc(string(c.Purpose), SMSOutcomeSent)
 	if _, err := s.phones().MarkSMSCodeSent(ctx, c.ID, s.now()); err != nil {
 		// Sent already: a retry would send the same code again; log only.
 		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "SMS code sent but not marked", slog.String("sms_code_id", c.ID.String()),

@@ -214,6 +214,7 @@ func (m *MemStore) UpdateUser(_ context.Context, u User) error {
 	cur.PasswordHash, cur.FirstName, cur.LastName, cur.Locale = u.PasswordHash, u.FirstName, u.LastName, u.Locale
 	cur.LastLoginAt, cur.FailedLogins, cur.LockedUntil = cloneTime(u.LastLoginAt), u.FailedLogins, cloneTime(u.LockedUntil)
 	cur.MFAEnabled, cur.SuspendedAt, cur.SuspensionReason = u.MFAEnabled, cloneTime(u.SuspendedAt), u.SuspensionReason
+	cur.UnsuspendedAt = cloneTime(u.UnsuspendedAt)
 	if err := checkUser(cur); err != nil {
 		return err
 	}
@@ -233,11 +234,47 @@ func (m *MemStore) EraseUser(_ context.Context, id uuid.UUID, at time.Time) (boo
 	if u.Status == StatusErased {
 		return false, nil
 	}
-	m.users[id] = User{
+	m.tombstone(u, at)
+	return true, nil
+}
+
+// tombstone writes the tombstone of u (gormStore's tombstoneSet); mu is
+// held.
+func (m *MemStore) tombstone(u User, at time.Time) {
+	m.users[u.ID] = User{
 		ID: u.ID, Status: StatusErased, Persona: u.Persona, Locale: u.Locale, MFAEnabled: false,
 		ErasedAt: &at, CreatedAt: u.CreatedAt, UpdatedAt: m.touch(u.UpdatedAt),
 	}
-	return true, nil
+}
+
+// EraseUnverified implements Store (BE-265; no row locks to skip in memory).
+func (m *MemStore) EraseUnverified(_ context.Context, cutoff, at time.Time, limit int) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	recent := map[uuid.UUID]bool{}
+	for _, t := range m.tokens {
+		if t.Purpose == PurposeAccountEmail && t.ConsumedAt == nil && !t.CreatedAt.Before(cutoff) {
+			recent[t.UserID] = true
+		}
+	}
+	var due []retained
+	for id, u := range m.users {
+		if u.Status == StatusPendingEmail && u.CreatedAt.Before(cutoff) && !recent[id] &&
+			(u.UnsuspendedAt == nil || u.UnsuspendedAt.Before(cutoff)) {
+			due = append(due, retained{u.CreatedAt, id})
+		}
+	}
+	oldestFirst(due)
+	due = due[:min(len(due), max(limit, 0))]
+	for _, d := range due {
+		for tid, t := range m.tokens {
+			if t.UserID == d.id {
+				delete(m.tokens, tid)
+			}
+		}
+		m.tombstone(m.users[d.id], at)
+	}
+	return len(due), nil
 }
 
 // InsertSession implements Store.

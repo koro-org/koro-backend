@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -26,8 +27,12 @@ const (
 )
 
 // Retention returns a retention period at run time (hooks.retention, then
-// the default).
+// the default). ErrRetentionOff skips the run.
 type Retention func(ctx context.Context) (time.Duration, error)
+
+// ErrRetentionOff is a Retention's answer when the policy of a cleanup is
+// disabled or missing: the run is skipped (BE-265, unverified_account).
+var ErrRetentionOff = errors.New("identity: retention policy off")
 
 // Subscribe registers the outbox subscriptions of identity (01 §6.2):
 // identity.email_token_issued → identity.send_email_token;
@@ -111,6 +116,10 @@ func (s *service) cleanupWith(ctx context.Context, job string, retention Retenti
 	period := def
 	if retention != nil {
 		d, err := retention(ctx)
+		if errors.Is(err, ErrRetentionOff) {
+			s.d.Log.LogAttrs(ctx, slog.LevelInfo, "cleanup skipped: retention policy off", slog.String("job", job))
+			return nil
+		}
 		if err != nil {
 			return err
 		}

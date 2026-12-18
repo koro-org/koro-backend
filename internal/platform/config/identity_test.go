@@ -76,3 +76,31 @@ func TestIdentity_AppLinkBaseURL(t *testing.T) {
 		})
 	}
 }
+
+// TestIdentity_SignupEmailBudget (BE-265): the sign-up e-mail budget
+// defaults to 300 an hour and 2000 a day, is never unlimited and keeps the
+// hour within the day.
+func TestIdentity_SignupEmailBudget(t *testing.T) {
+	t.Parallel()
+	cfg, err := config.Load[identityOnly](map[string]string{"APP_ENV": "dev"})
+	if err != nil || cfg.Identity.SignupEmailBudgetPerHour != 300 || cfg.Identity.SignupEmailBudgetPerDay != 2000 {
+		t.Fatalf("defaults = %d/%d, %v", cfg.Identity.SignupEmailBudgetPerHour, cfg.Identity.SignupEmailBudgetPerDay, err)
+	}
+	cfg, err = config.Load[identityOnly](map[string]string{"APP_ENV": "dev",
+		"IDENTITY_SIGNUP_EMAIL_BUDGET_PER_HOUR": "50", "IDENTITY_SIGNUP_EMAIL_BUDGET_PER_DAY": "400"})
+	if err != nil || cfg.Identity.SignupEmailBudgetPerHour != 50 || cfg.Identity.SignupEmailBudgetPerDay != 400 {
+		t.Fatalf("set = %d/%d, %v", cfg.Identity.SignupEmailBudgetPerHour, cfg.Identity.SignupEmailBudgetPerDay, err)
+	}
+	for _, tt := range []struct{ hour, day, want string }{
+		{"0", "2000", "PER_HOUR must be between 1"},
+		{"300", "0", "PER_DAY must be between 1"},
+		{"300", "2000000", "PER_DAY must be between 1"},
+		{"500", "400", "PER_HOUR must not exceed"},
+	} {
+		_, err := config.Load[identityOnly](map[string]string{"APP_ENV": "dev",
+			"IDENTITY_SIGNUP_EMAIL_BUDGET_PER_HOUR": tt.hour, "IDENTITY_SIGNUP_EMAIL_BUDGET_PER_DAY": tt.day})
+		if err == nil || !strings.Contains(err.Error(), "IDENTITY_SIGNUP_EMAIL_BUDGET_"+tt.want) {
+			t.Errorf("%s/%s: err = %v, want %q", tt.hour, tt.day, err, tt.want)
+		}
+	}
+}

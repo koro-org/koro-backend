@@ -123,7 +123,8 @@ func (s gormStore) UpdateUser(ctx context.Context, u User) error {
 		"status": r.Status, "email": r.Email, "email_normalized": r.EmailNormalized, "email_verified_at": r.EmailVerifiedAt,
 		"password_hash": r.PasswordHash, "first_name": r.FirstName, "last_name": r.LastName, "locale": r.Locale,
 		"mfa_enabled": r.MFAEnabled, "last_login_at": r.LastLoginAt, "suspended_at": r.SuspendedAt,
-		"suspension_reason": r.SuspensionReason, "failed_login_count": r.FailedLoginCount, "locked_until": r.LockedUntil,
+		"suspension_reason": r.SuspensionReason, "unsuspended_at": r.UnsuspendedAt, "failed_login_count": r.FailedLoginCount,
+		"locked_until": r.LockedUntil,
 	})
 	if res.Error != nil {
 		return fmt.Errorf("identity: update user: %w", constraints.Translate(res.Error))
@@ -147,15 +148,19 @@ func (s gormStore) SetBirthDate(ctx context.Context, id uuid.UUID, d civil.Date)
 	return res.RowsAffected == 1, nil
 }
 
+// tombstoneSet is the SET list of the tombstone of 02 §5.1
+// (users_erased_chk): every personal column NULL, erased_at = @at.
+const tombstoneSet = `status = 'erased', email = NULL, email_normalized = NULL,
+	email_verified_at = NULL, password_hash = NULL, first_name = NULL, last_name = NULL, birth_date = NULL,
+	mfa_enabled = false, last_login_at = NULL, suspension_reason = NULL, failed_login_count = 0,
+	locked_until = NULL, erased_at = @at`
+
 // EraseUser implements Store: the tombstone of 02 §5.1 (users_erased_chk).
 //
 // cross-org: accounts belong to no org.
 func (s gormStore) EraseUser(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
-	res := db.Conn(ctx, s.orm).Exec(`UPDATE users SET status = 'erased', email = NULL, email_normalized = NULL,
-		email_verified_at = NULL, password_hash = NULL, first_name = NULL, last_name = NULL, birth_date = NULL,
-		mfa_enabled = false, last_login_at = NULL, suspension_reason = NULL, failed_login_count = 0,
-		locked_until = NULL, erased_at = ?
-		WHERE id = ? AND status <> 'erased'`, at, id)
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE users SET `+tombstoneSet+` WHERE id = @id AND status <> 'erased'`,
+		map[string]any{"at": at, "id": id})
 	if res.Error != nil {
 		return false, fmt.Errorf("identity: erase user: %w", db.Translate(res.Error))
 	}
@@ -166,6 +171,42 @@ func (s gormStore) EraseUser(ctx context.Context, id uuid.UUID, at time.Time) (b
 		return false, err
 	}
 	return false, nil
+}
+
+// eraseUnverifiedSQL erases one batch of unverified accounts (BE-265) in
+// one statement: the due accounts, oldest registration first and locked
+// (rows a registration or a resend holds are skipped), lose their e-mail
+// tokens and become tombstones. The anchor is the latest of the
+// registration, the last unsuspension and the last verification link;
+// nothing an anonymous party does without the account's own link moves it
+// (a failed sign-in touches updated_at, a reset request opens a
+// password_reset token). users_pending_created_idx (000210) serves the
+// scan, email_tokens_open_idx the link check (an account's newest
+// verification link is its open one: issueToken closes the older ones).
+const eraseUnverifiedSQL = `WITH due AS (
+		SELECT u.id FROM users u
+		 WHERE u.status = 'pending_email' AND u.created_at < @cutoff
+		   AND (u.unsuspended_at IS NULL OR u.unsuspended_at < @cutoff)
+		   AND NOT EXISTS (SELECT 1 FROM email_tokens t
+		                    WHERE t.user_id = u.id AND t.purpose = 'account_email' AND t.consumed_at IS NULL
+		                      AND t.created_at >= @cutoff)
+		 ORDER BY u.created_at, u.id
+		 LIMIT @limit
+		 FOR UPDATE OF u SKIP LOCKED
+	), tokens AS (
+		DELETE FROM email_tokens t USING due WHERE t.user_id = due.id
+	)
+	UPDATE users SET ` + tombstoneSet + ` FROM due WHERE users.id = due.id AND users.status = 'pending_email'`
+
+// EraseUnverified implements Store.
+//
+// cross-org: accounts belong to no org.
+func (s gormStore) EraseUnverified(ctx context.Context, cutoff, at time.Time, limit int) (int, error) {
+	res := db.Conn(ctx, s.orm).Exec(eraseUnverifiedSQL, map[string]any{"cutoff": cutoff, "at": at, "limit": max(limit, 0)})
+	if res.Error != nil {
+		return 0, fmt.Errorf("identity: erase unverified accounts: %w", db.Translate(res.Error))
+	}
+	return int(res.RowsAffected), nil
 }
 
 // sessionCols are the selected sessions columns; ip is read as host text.

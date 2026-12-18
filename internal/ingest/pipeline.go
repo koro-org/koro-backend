@@ -85,7 +85,12 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 			res.Runs++
 			continue
 		}
-		verdict, err := s.d.Fetcher.Robots(ctx, src.URL)
+		// A channel read through a VideoFeed is no crawl: its robots.txt is
+		// not asked (BE-262).
+		verdict, err := RobotsVerdict{Allowed: true}, error(nil)
+		if s.videoChannel(src) == "" {
+			verdict, err = s.d.Fetcher.Robots(ctx, src.URL)
+		}
 		var outcome Outcome
 		var code string
 		var pause *PausedReason
@@ -96,6 +101,9 @@ func (s *service) RunDue(ctx context.Context) (TickResult, error) {
 			outcome, code = OutcomeFetchError, codeRobotsUnreachable
 		case !verdict.Allowed:
 			outcome, pause = OutcomeRobotsDenied, ptr(PausedRobots)
+			if p, _, _ := feedAccountOf(src.URL); p == PlatformYouTube {
+				code = codeVideoOff // no API key: why the channel pauses
+			}
 		}
 		if outcome != "" {
 			if err := s.finishUnfetched(ctx, src, outcome, code, pause); err != nil {
@@ -200,14 +208,15 @@ type runState struct {
 	// suspect: the page raised a suspicion (review.go siteSuspicion): its
 	// events wait for review (BE-233).
 	suspect siteCheck
+	// notBefore: the source runs again no earlier (the video provider's
+	// quota reset; BE-262).
+	notBefore *time.Time
 }
 
 // runSource fetches, parses and stores one claimed source.
 func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapter) error {
 	st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: s.now()}}
-	page, err := s.d.Fetcher.Fetch(ctx, FetchRequest{
-		URL: src.URL, ETag: deref(src.ETag), LastModified: deref(src.LastModified), Accept: adapter.Accept(),
-	})
+	page, err := s.fetchSource(ctx, src, adapter)
 	if page.Status != 0 {
 		status := page.Status
 		st.run.HTTPStatus = &status
@@ -219,6 +228,14 @@ func (s *service) runSource(ctx context.Context, src Source, adapter SourceAdapt
 	case errors.Is(err, ErrRobotsDenied):
 		// A redirect's target (BE-249): as if the source named it (RunDue).
 		st.run.Outcome, st.pause = OutcomeRobotsDenied, ptr(PausedRobots)
+	case errors.Is(err, ErrVideoQuota):
+		_, reset := quotaDay(s.now())
+		st.run.Outcome, st.run.ErrorCode, st.noFault = OutcomeFetchError, ptr(codeVideoQuota), true
+		st.notBefore = ptr(reset.Add(quotaResetMargin))
+	case errors.Is(err, ErrVideoRateLimited):
+		st.run.Outcome, st.run.ErrorCode, st.noFault = OutcomeFetchError, ptr(codeVideoRateLimited), true
+	case errors.Is(err, ErrVideoAuth):
+		st.run.Outcome, st.run.ErrorCode, st.noFault = OutcomeFetchError, ptr(codeVideoAuth), true
 	case err != nil:
 		st.run.Outcome, st.run.ErrorCode = OutcomeFetchError, ptr(fetchErrorCode(err))
 	case page.NotModified:
@@ -414,6 +431,9 @@ func (s *service) finishTx(ctx context.Context, cur Source, st runState) error {
 				slog.String("source_id", cur.ID.String()), slog.String("host", cur.Host), slog.String("outcome", code),
 				slog.Int("fail_count", cur.FailCount))
 		}
+	}
+	if st.notBefore != nil && cur.NextRunAt != nil && cur.NextRunAt.Before(*st.notBefore) {
+		cur.NextRunAt = st.notBefore
 	}
 	if st.pause != nil && deref(cur.PausedReason) != PausedOptOut { // opted out while it ran: that pause stays
 		cur.Enabled, cur.PausedReason = false, st.pause

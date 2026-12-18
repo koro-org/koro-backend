@@ -235,3 +235,29 @@ type SocialFeed interface {
 	// says what it cost (the provider may bill a failed run).
 	Recent(ctx context.Context, req FeedRequest) (FeedResult, error)
 }
+
+// VideoFeed reads a YouTube channel's recent public uploads through the
+// platform's official API (BE-262, Q-112): YouTube's robots.txt refuses its
+// channel feeds to every robot, its Data API is the way it permits. A
+// provider call, not a page fetch: robots.txt is not asked, a channel that
+// opted out is never asked for (claim). Adapters (videos_*.go): data_api
+// (YouTube Data API v3 with Koro's API key and its daily quota of units)
+// and fake (tests, development); INGEST_YOUTUBE_PROVIDER selects one. No
+// key is no VideoFeed (Deps.Videos nil): a channel's source is a feed again
+// and pauses on robots, as before. Its answer is untrusted data: the
+// adapter keeps only the channel's own public videos within the bounds,
+// videoEvents reads them like the feed's entries. Adding a provider is one
+// adapter file, its name in config.YouTubeProviders, one line in the
+// wiring's adapters[ingest.VideoFeed] map and the contract suite
+// (videofeed_contract_test.go).
+type VideoFeed interface {
+	// Name is the provider's name (metrics, logs): lower case letters,
+	// digits and '_'.
+	Name() string
+	// Uploads returns the channel's title and its latest public videos,
+	// newest first, at most req.Max. ChannelUploads.Units is what the call
+	// cost of the daily quota, also when it fails. Errors: ErrChannelNotFound,
+	// ErrVideoQuota, ErrVideoRateLimited, ErrVideoAuth; another error is a
+	// failure of the provider (network, 5xx, an answer it cannot read).
+	Uploads(ctx context.Context, req UploadsRequest) (ChannelUploads, error)
+}

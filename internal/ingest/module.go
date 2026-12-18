@@ -242,6 +242,11 @@ type Config struct {
 	// SocialPostRetention is how long the processed posts are kept (30
 	// days; R-006 §4.5).
 	SocialPostRetention time.Duration
+
+	// YouTubeDailyQuota is the units of the YouTube Data API the channel
+	// reads may spend a day (INGEST_YOUTUBE_DAILY_QUOTA; BE-262; default
+	// 10,000, the API's free daily quota).
+	YouTubeDailyQuota int
 }
 
 func (c Config) withDefaults() Config {
@@ -296,6 +301,7 @@ func (c Config) withDefaults() Config {
 	defInt(&c.QuickImportOrgHourly, 20)
 	defInt(&c.QuickImportOrgDaily, 60)
 	defInt(&c.QuickImportDailyBudget, 1000)
+	defInt(&c.YouTubeDailyQuota, 10000)
 	return c
 }
 
@@ -347,6 +353,10 @@ type Deps struct {
 	// Social are the feeds of the social sources by platform (BE-221;
 	// INGEST_SOCIAL_<PLATFORM>_CHAIN). A platform without one is not read.
 	Social map[Platform]SocialFeed
+	// Videos reads the YouTube channels' uploads (BE-262;
+	// INGEST_YOUTUBE_PROVIDER). nil → no API key: a channel's source is
+	// fetched as a feed and pauses on robots.txt (youtube_api_off).
+	Videos VideoFeed
 }
 
 func (d Deps) validate() error {
@@ -391,9 +401,10 @@ func New(d Deps) (Module, error) {
 }
 
 type service struct {
-	d   Deps
-	loc *time.Location
-	m   counters
+	d      Deps
+	loc    *time.Location
+	m      counters
+	videos videoQuota // the day's units of the VideoFeed (BE-262)
 }
 
 var _ Service = (*service)(nil)
@@ -419,6 +430,8 @@ type counters struct {
 	socialPosts                            [len(allPostCounts)]atomic.Int64
 	socialInputTokens, socialOutputTokens  atomic.Int64
 	socialSpendCap, socialOff              atomic.Int64
+	videoCalls                             [len(allVideoOutcomes)]atomic.Int64 // BE-262
+	videoUnits                             atomic.Int64
 }
 
 // quickOutcome is the outcome of a quick import (koro_ingest_quick_imports_total).
@@ -459,7 +472,8 @@ type Counter struct {
 // koro_ingest_runs_total{outcome}, koro_ingest_tokens_total{kind} (the
 // pipeline's input/output, the quick import's quick_import_input/output),
 // koro_ingest_items_total{kind}, koro_ingest_alarms_total{reason} and
-// koro_ingest_quick_imports_total{outcome}.
+// koro_ingest_quick_imports_total{outcome}, koro_ingest_youtube_calls_total{outcome}
+// and koro_ingest_youtube_units_total{kind} (BE-262).
 func (m Module) Counters() []Counter {
 	if m.svc == nil {
 		return nil
@@ -474,6 +488,9 @@ func (m Module) Counters() []Counter {
 	}
 	for i, o := range allPostCounts {
 		out = append(out, Counter{"social_posts", o, c.socialPosts[i].Load()})
+	}
+	for i, o := range allVideoOutcomes {
+		out = append(out, Counter{"youtube_calls", string(o), c.videoCalls[i].Load()})
 	}
 	return append(out,
 		Counter{"tokens", "input", c.inputTokens.Load()}, Counter{"tokens", "output", c.outputTokens.Load()},
@@ -495,6 +512,7 @@ func (m Module) Counters() []Counter {
 		Counter{"alarms", "rejected_entries", c.rejectedEntryAlarms.Load()},
 		Counter{"alarms", "spend_cap", c.socialSpendCap.Load()},
 		Counter{"alarms", "social_off", c.socialOff.Load()},
+		Counter{"youtube_units", "spent", c.videoUnits.Load()},
 	)
 }
 

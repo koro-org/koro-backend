@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"regexp"
@@ -11,10 +12,10 @@ import (
 	"koro/internal/platform/clock"
 )
 
-// The YouTube channel reader (BE-225): an entry of a channel's feed is a
-// video, not an event. It announces an event only when its title and
-// description together write exactly one day, whole (with its year), not
-// before the day the video was published, and not as a deadline; everything
+// The YouTube channel reader (BE-225; BE-262 reads the same videos through
+// the Data API): a channel's video is not an event. It announces an event
+// only when its title and description together write exactly one day, whole
+// (with its year), not before the day the video was published, and not as a deadline; everything
 // else (a recording, a date without a year, two dates) gives nothing. No
 // entry goes to the language model. What is read is a sentence about an
 // event, not an event's own record, so it always waits for review
@@ -39,20 +40,42 @@ var youtubeVideoRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 // the video's own showing.
 var deadlineRe = regexp.MustCompile(`(?i)son\s+(başvuru|kayıt|katılım|gün|tarih|teslim)|başvuru|deadline|apply|yayında|yayınlan|premiere`)
 
-// youtubeEvents reads the announcements of a channel's feed.
+// youtubeEvents reads the announcements of a channel: its feed (Atom, the
+// way BE-225 read it) or the uploads a VideoFeed answered with (BE-262,
+// videosMediaType). Both go through the same rule (videoEvents).
 func youtubeEvents(p Page) (Parsed, error) {
+	if p.ContentType == videosMediaType {
+		var up ChannelUploads
+		if err := json.Unmarshal(p.Body, &up); err != nil {
+			return Parsed{}, fmt.Errorf("%w: %w", errParse, err)
+		}
+		return videoEvents(p, up.Videos), nil
+	}
 	var f youtubeFeed
 	if err := xml.NewDecoder(bytes.NewReader(p.Body)).Decode(&f); err != nil {
 		return Parsed{}, fmt.Errorf("%w: %w", errParse, err)
 	}
-	set := newEventSet(p)
+	videos := make([]Video, 0, len(f.Entries))
 	for _, v := range f.Entries {
 		published, err := time.Parse(time.RFC3339, strings.TrimSpace(v.Published))
-		if err != nil || len(v.Title) > maxVideoTitle {
+		if err != nil {
+			continue
+		}
+		videos = append(videos, Video{ID: v.ID, Title: v.Title, Description: v.Description, PublishedAt: published})
+	}
+	return videoEvents(p, videos), nil
+}
+
+// videoEvents is the rule of a channel's videos: the one day a video
+// announces becomes a doubtful event linked to the video.
+func videoEvents(p Page, videos []Video) Parsed {
+	set := newEventSet(p)
+	for _, v := range videos {
+		if v.PublishedAt.IsZero() || len(v.Title) > maxVideoTitle {
 			continue
 		}
 		a, ok := announcedDay(v.Title, v.Description)
-		if !ok || a.day < published.In(clock.Istanbul()).Format(time.DateOnly) {
+		if !ok || a.day < v.PublishedAt.In(clock.Istanbul()).Format(time.DateOnly) {
 			continue
 		}
 		title := strings.Join(strings.Fields(v.Title), " ")
@@ -71,7 +94,7 @@ func youtubeEvents(p Page) (Parsed, error) {
 		set.add(e)
 	}
 	set.out.Quiet = true
-	return set.parsed(), nil
+	return set.parsed()
 }
 
 // announcement is the one day a text announces and the line that writes it.

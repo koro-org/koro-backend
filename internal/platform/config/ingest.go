@@ -150,6 +150,21 @@ type Ingest struct {
 	// MetaGraphVersion is the Graph API version (INGEST_META_GRAPH_VERSION).
 	MetaGraphVersion string `env:"INGEST_META_GRAPH_VERSION" envDefault:"v24.0"`
 
+	// YouTubeProvider selects the ingest.VideoFeed that reads the YouTube
+	// channels (INGEST_YOUTUBE_PROVIDER; BE-262, Q-112): "data_api" (the
+	// YouTube Data API v3; the default) or "fake" (development; never in
+	// staging or prod). data_api without INGEST_YOUTUBE_API_KEY is no feed
+	// at all (said at start): a channel's source is fetched as a feed and
+	// pauses on robots.txt (run error youtube_api_off), as before.
+	YouTubeProvider string `env:"INGEST_YOUTUBE_PROVIDER" envDefault:"data_api"`
+	// YouTubeAPIKey is the Data API key of a Google Cloud project (a Docker
+	// secret: INGEST_YOUTUBE_API_KEY_FILE).
+	YouTubeAPIKey Secret `env:"INGEST_YOUTUBE_API_KEY"`
+	// YouTubeDailyQuota is the units the channel reads may spend a day
+	// (INGEST_YOUTUBE_DAILY_QUOTA, 1–1,000,000; the API's free quota is
+	// 10,000 a day, reset at midnight Pacific time). A read costs at most 2.
+	YouTubeDailyQuota int `env:"INGEST_YOUTUBE_DAILY_QUOTA" envDefault:"10000"`
+
 	// socialChain is SocialInstagramChain parsed; socialImagesOn
 	// SocialImages resolved for APP_ENV.
 	socialChain    []string
@@ -189,6 +204,16 @@ const (
 func SocialProviders() []string {
 	return []string{SocialProviderFake, SocialProviderGraphDiscovery, SocialProviderApify}
 }
+
+// YouTube provider names (INGEST_YOUTUBE_PROVIDER; BE-262).
+const (
+	YouTubeProviderDataAPI = "data_api"
+	YouTubeProviderFake    = "fake"
+)
+
+// YouTubeProviders lists the accepted INGEST_YOUTUBE_PROVIDER values;
+// cmd/koro has one constructor per name (wire_ingest.go videoFeeds).
+func YouTubeProviders() []string { return []string{YouTubeProviderDataAPI, YouTubeProviderFake} }
 
 // ApifyPricePer1000Micros is INGEST_APIFY_USD_PER_1000_POSTS in micro-USD.
 func (g Ingest) ApifyPricePer1000Micros() int64 { return g.apifyPriceMicros }
@@ -414,12 +439,13 @@ func (g *Ingest) validate(c Common) error {
 	if g.capMicros, err = usdMicros(g.MonthlySpendCapUSD); err != nil || g.capMicros == 0 {
 		errs = append(errs, errors.New("INGEST_MONTHLY_SPEND_CAP_USD must be a USD amount above 0"))
 	}
-	errs = append(errs, g.validateProviders()...)
+	errs = append(errs, g.validateProviders(c)...)
 	return errors.Join(errs...)
 }
 
-// validateProviders checks the social providers' settings (BE-222).
-func (g *Ingest) validateProviders() []error {
+// validateProviders checks the social providers' settings (BE-222) and the
+// YouTube channel reads' (BE-262).
+func (g *Ingest) validateProviders(c Common) []error {
 	var errs []error
 	var err error
 	if g.apifyPriceMicros, err = usdMicros(g.ApifyUSDPer1000Posts); err != nil || g.apifyPriceMicros == 0 {
@@ -437,6 +463,20 @@ func (g *Ingest) validateProviders() []error {
 	}
 	if g.MetaGraphVersion = strings.TrimSpace(g.MetaGraphVersion); !graphVersionRe.MatchString(g.MetaGraphVersion) {
 		errs = append(errs, errors.New("INGEST_META_GRAPH_VERSION must look like v24.0"))
+	}
+	return append(errs, g.validateYouTube(c)...)
+}
+
+// validateYouTube checks the YouTube channel reads' settings (BE-262).
+func (g *Ingest) validateYouTube(c Common) []error {
+	var errs []error
+	if err := checkProvider(c, "INGEST_YOUTUBE_PROVIDER", &g.YouTubeProvider, YouTubeProviders()); err != nil {
+		errs = append(errs, err)
+	} else if g.YouTubeProvider == YouTubeProviderFake && c.ProdLike() {
+		errs = append(errs, fmt.Errorf("INGEST_YOUTUBE_PROVIDER=fake is a development provider, which is not allowed in %s", c.Env))
+	}
+	if g.YouTubeDailyQuota < 1 || g.YouTubeDailyQuota > 1_000_000 {
+		errs = append(errs, errors.New("INGEST_YOUTUBE_DAILY_QUOTA must be between 1 and 1000000"))
 	}
 	return errs
 }

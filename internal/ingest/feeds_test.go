@@ -1,7 +1,9 @@
 package ingest_test
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -142,7 +144,8 @@ func TestPipeline_RollingCalendarIsReadAgain(t *testing.T) {
 }
 
 // TestPipeline_YouTubeObeysRobots: YouTube's robots.txt refuses the channel
-// feeds: the source pauses, nothing is fetched. If it ever allowed them, what
+// feeds: without a Data API key the source pauses (youtube_api_off, BE-262),
+// nothing is fetched. If it ever allowed them, what
 // a video announces waits for review and no entry reaches a model.
 func TestPipeline_YouTubeObeysRobots(t *testing.T) {
 	t.Parallel()
@@ -154,6 +157,9 @@ func TestPipeline_YouTubeObeysRobots(t *testing.T) {
 	s, _ := e.store.GetSource(t.Context(), src.ID)
 	if s.Enabled || deref(s.PausedReason) != ingest.PausedRobots || len(e.fetch.Fetched()) != 0 {
 		t.Fatalf("source = %+v fetched %v", s, e.fetch.Fetched())
+	}
+	if r := e.runs(t, src.ID); len(r) != 1 || deref(r[0].ErrorCode) != "youtube_api_off" { // BE-262: no API key
+		t.Fatalf("run = %+v", r)
 	}
 
 	e, uni, club = feedEnv(t)
@@ -257,5 +263,165 @@ func TestPipeline_RefusedSeriesIsCounted(t *testing.T) {
 	e.run(t)
 	if r := e.runs(t, src.ID); r[0].Outcome != ingest.OutcomeOK || r[0].Found != 2 || r[0].Created != 1 || r[0].Rejected != 1 {
 		t.Fatalf("run = %+v", r[0])
+	}
+}
+
+// feedChannel is youtubeFeed's channel.
+const feedChannel = "UCabcdefghijklmnopqrst-_"
+
+// youtubeEnv is a feedEnv whose channels are read through a fake VideoFeed
+// (BE-262) with a daily quota, and a club's channel source.
+func youtubeEnv(t *testing.T, quota int) (*env, ingest.Source, *ingest.FakeVideoFeed) {
+	t.Helper()
+	videos := ingest.NewFakeVideoFeed()
+	videos.SetChannel(feedChannel, "Örnek Robotik Topluluğu",
+		video("ornek000001", time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC), "Robotik Zirvesi 2026 | 12 Aralık 2026 10:00",
+			"Biletler yakında.\n12.12.2026 günü görüşürüz."),
+		video("ornek000002", time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC), "Geçen Haftaki Söyleşinin Kaydı",
+			"5 Kasım 2026 günü yaptığımız söyleşi."))
+	e := newEnv(t, ingest.Config{YouTubeDailyQuota: quota}, func(d *ingest.Deps) { d.Extractor, d.Videos = nil, videos })
+	uni := e.university(t, "ORNEK262", "Örnek Üniversitesi", "ornek262.example.org")
+	club, _, err := e.dir.ImportClub(t.Context(), directory.ImportedClub{UniversityID: uni.ID, Name: "Örnek Robotik Topluluğu",
+		Category: directory.CategoryTechnology, Job: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := e.source(t, rssSource(uni.ID, &club, youtubeFeed))
+	e.fetch.Disallow(youtubeFeed) // robots.txt refuses the feed; the API is another way
+	return e, src, videos
+}
+
+// youtubeCounters returns the youtube_calls and youtube_units counters.
+func youtubeCounters(e *env) map[string]int64 {
+	out := map[string]int64{}
+	for _, c := range e.mod.Counters() {
+		if strings.HasPrefix(c.Name, "youtube_") {
+			out[c.Name+"."+c.Label] = c.Value
+		}
+	}
+	return out
+}
+
+// TestPipeline_YouTubeDataAPI (BE-262, Q-112): with a VideoFeed a club's
+// channel is read through the API, not its feed: robots.txt is not asked and
+// nothing is fetched; the feed's rule reads the videos (one announcement,
+// waiting for review, linked to its video); an unchanged channel is
+// "unchanged" and costs only the call.
+func TestPipeline_YouTubeDataAPI(t *testing.T) {
+	t.Parallel()
+	e, src, videos := youtubeEnv(t, 10000)
+	e.run(t)
+	if r := e.runs(t, src.ID); len(r) != 1 || r[0].Outcome != ingest.OutcomeOK || r[0].Found != 1 || r[0].Created != 1 {
+		t.Fatalf("run = %+v", r)
+	}
+	if len(e.fetch.Fetched()) != 0 {
+		t.Fatalf("fetched %v", e.fetch.Fetched())
+	}
+	ev := e.importedEvents(t)["Robotik Zirvesi 2026"].Event
+	if ev.Status != ingest.StatusPendingReview {
+		t.Fatalf("a video's announcement was public: %+v", ev)
+	}
+	if ev.SourceURL != "https://www.youtube.com/watch?v=ornek000001" {
+		t.Fatalf("source_url = %q", ev.SourceURL)
+	}
+	if req := videos.Requests(); len(req) != 1 || req[0].ChannelID != feedChannel || req[0].Max != 50 {
+		t.Fatalf("requests = %+v", req)
+	}
+	e.clk.Advance(7 * time.Hour)
+	e.run(t)
+	if r := e.runs(t, src.ID); len(r) != 2 || r[0].Outcome != ingest.OutcomeUnchanged {
+		t.Fatalf("runs = %+v", r)
+	}
+	if c := youtubeCounters(e); c["youtube_calls.ok"] != 2 || c["youtube_units.spent"] != 4 {
+		t.Fatalf("counters = %v", c)
+	}
+}
+
+// TestPipeline_YouTubeQuota (BE-262): a read that would go over the day's
+// budget is not made and Google's quotaExceeded spends the day: the source
+// waits for the reset (midnight Pacific time) without a failure, then reads
+// again.
+func TestPipeline_YouTubeQuota(t *testing.T) {
+	t.Parallel()
+	e, src, videos := youtubeEnv(t, 3)
+	ctx := t.Context()
+	e.run(t) // 2 of 3 units
+	e.clk.Advance(7 * time.Hour)
+	e.run(t) // 2 more would be 4: not asked
+	s, _ := e.store.GetSource(ctx, src.ID)
+	reset := time.Date(2026, 11, 12, 8, 5, 0, 0, time.UTC) // 00:05 PST
+	if r := e.runs(t, src.ID); len(r) != 2 || r[0].Outcome != ingest.OutcomeFetchError ||
+		deref(r[0].ErrorCode) != "youtube_quota" || len(videos.Requests()) != 1 {
+		t.Fatalf("runs = %+v requests %d", r, len(videos.Requests()))
+	}
+	if !s.Enabled || s.FailCount != 0 || s.NextRunAt == nil || !s.NextRunAt.Equal(reset) {
+		t.Fatalf("source = %+v next %v", s, s.NextRunAt)
+	}
+	videos.SetUnits(1) // a known channel's read: its playlist only
+	e.clk.Advance(reset.Sub(e.clk.Now()))
+	e.run(t)
+	if r := e.runs(t, src.ID); r[0].Outcome != ingest.OutcomeUnchanged || len(videos.Requests()) != 2 {
+		t.Fatalf("after the reset: %+v", r[0])
+	}
+
+	videos.Fail(ingest.ErrVideoQuota) // Google's count says no
+	e.clk.Advance(7 * time.Hour)
+	e.run(t)
+	s, _ = e.store.GetSource(ctx, src.ID)
+	if r := e.runs(t, src.ID); deref(r[0].ErrorCode) != "youtube_quota" || s.FailCount != 0 || !s.Enabled ||
+		!s.NextRunAt.Equal(reset.Add(24*time.Hour)) {
+		t.Fatalf("quotaExceeded: %+v next %v", r[0], s.NextRunAt)
+	}
+	if c := youtubeCounters(e); c["youtube_calls.ok"] != 2 || c["youtube_calls.budget"] != 1 ||
+		c["youtube_calls.quota"] != 1 || c["youtube_units.spent"] != 4 {
+		t.Fatalf("counters = %v", c)
+	}
+}
+
+// TestPipeline_YouTubeProviderFailures (BE-262): a rate limit and a refused
+// key are Koro's, not the channel's (no failure counted; the key raises an
+// alarm); a channel that is gone is the source's (http_error 404).
+func TestPipeline_YouTubeProviderFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err   error
+		code  string
+		fails int
+	}{
+		{ingest.ErrVideoRateLimited, "youtube_rate_limited", 0},
+		{ingest.ErrVideoAuth, "youtube_key_refused", 0},
+		{ingest.ErrChannelNotFound, "http_error", 1},
+	} {
+		e, src, videos := youtubeEnv(t, 10000)
+		videos.Fail(tc.err)
+		e.run(t)
+		s, _ := e.store.GetSource(t.Context(), src.ID)
+		r := e.runs(t, src.ID)
+		if code := cmp.Or(deref(r[0].ErrorCode), string(r[0].Outcome)); code != tc.code || s.FailCount != tc.fails || !s.Enabled {
+			t.Errorf("%v: run %+v, fail count %d", tc.err, r[0], s.FailCount)
+		}
+		if errors.Is(tc.err, ingest.ErrChannelNotFound) && (r[0].HTTPStatus == nil || *r[0].HTTPStatus != 404) {
+			t.Errorf("not found: %+v", r[0])
+		}
+		if alarm := strings.Contains(e.logs.String(), `"alarm":true`); alarm != errors.Is(tc.err, ingest.ErrVideoAuth) {
+			t.Errorf("%v: alarm %v", tc.err, alarm)
+		}
+	}
+}
+
+// TestPipeline_YouTubeOptOut (BE-262, R-006 §4.8): a channel that opted out
+// is never asked for through the API either.
+func TestPipeline_YouTubeOptOut(t *testing.T) {
+	t.Parallel()
+	e, src, videos := youtubeEnv(t, 10000)
+	out, err := e.svc.AdminOptOutSocialAccount(t.Context(), admin(t), ingest.OptOutInput{Platform: ingest.PlatformYouTube,
+		Handle: feedChannel})
+	if err != nil || out.SourcesPaused != 1 {
+		t.Fatalf("opt-out = %+v %v", out, err)
+	}
+	e.run(t)
+	s, _ := e.store.GetSource(t.Context(), src.ID)
+	if len(videos.Requests()) != 0 || s.Enabled || deref(s.PausedReason) != ingest.PausedOptOut {
+		t.Fatalf("source = %+v requests %v", s, videos.Requests())
 	}
 }

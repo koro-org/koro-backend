@@ -299,3 +299,35 @@ func TestWire_IngestQuickImportUsesTheSharedLimiter(t *testing.T) {
 		t.Fatalf("suggestions after a quick import = %+v %v", page, err)
 	}
 }
+
+// TestWire_IngestVideoFeedSelectedByConfig (BE-262): INGEST_YOUTUBE_PROVIDER
+// picks the VideoFeed; data_api without a key is none (the channels stay
+// paused on robots.txt), with one the Data API adapter; fake the
+// development feed.
+func TestWire_IngestVideoFeedSelectedByConfig(t *testing.T) {
+	t.Parallel()
+	log := obs.Discard()
+	for _, tc := range []struct {
+		name string
+		cfg  config.Ingest
+		pick string
+		want string // the feed's name, "" none
+	}{
+		{"no key", config.Ingest{}, config.YouTubeProviderDataAPI, ""},
+		{"a key", config.Ingest{YouTubeAPIKey: config.NewSecret("test-video-key")}, config.YouTubeProviderDataAPI,
+			ingest.YouTubeDataProvider},
+		{"fake", config.Ingest{}, config.YouTubeProviderFake, ingest.FakeVideoProvider},
+	} {
+		f, err := videoFeeds(tc.cfg, log).pick("INGEST_YOUTUBE_PROVIDER", tc.pick)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := ""
+		if f != nil {
+			got = f.Name()
+		}
+		if got != tc.want {
+			t.Errorf("%s: feed = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

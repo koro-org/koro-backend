@@ -260,10 +260,40 @@ func TestIngest_SocialProviderSettings(t *testing.T) {
 		{"a named user", []string{"INGEST_META_IG_USER_ID", "ornek_kulup"}, "INGEST_META_IG_USER_ID"},
 		{"a bad version", []string{"INGEST_META_GRAPH_VERSION", "latest"}, "INGEST_META_GRAPH_VERSION"},
 		{"an unknown provider", []string{"INGEST_SOCIAL_INSTAGRAM_CHAIN", "graph_discovery,scraper"}, "INGEST_SOCIAL_INSTAGRAM_CHAIN"},
+		{"an unknown video provider", []string{"INGEST_YOUTUBE_PROVIDER", "rss"}, "INGEST_YOUTUBE_PROVIDER"},
+		{"no quota", []string{"INGEST_YOUTUBE_DAILY_QUOTA", "0"}, "INGEST_YOUTUBE_DAILY_QUOTA"},
 	} {
 		_, err := config.Load[ingestOnly](ingestEnv(tc.kv...))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want it to name %s", tc.name, err, tc.want)
 		}
+	}
+}
+
+// TestIngest_YouTubeSettings (BE-262): the Data API is the default provider,
+// without a key and with the free daily quota; the key is a secret; fake is
+// refused in a prod-like environment.
+func TestIngest_YouTubeSettings(t *testing.T) {
+	t.Parallel()
+	c, err := config.Load[ingestOnly](ingestEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; g.YouTubeProvider != config.YouTubeProviderDataAPI || !g.YouTubeAPIKey.IsZero() ||
+		g.YouTubeDailyQuota != 10000 {
+		t.Fatalf("defaults = %+v", g)
+	}
+	c, err = config.Load[ingestOnly](ingestEnv("INGEST_YOUTUBE_PROVIDER", " Data_API ", "INGEST_YOUTUBE_API_KEY",
+		"test-video-key", "INGEST_YOUTUBE_DAILY_QUOTA", "9000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; g.YouTubeProvider != "data_api" || g.YouTubeAPIKey.Reveal() != "test-video-key" ||
+		g.YouTubeDailyQuota != 9000 || strings.Contains(fmt.Sprintf("%v", g), "test-video-key") {
+		t.Fatalf("set = %+v", g)
+	}
+	_, err = config.Load[ingestOnly](ingestEnv("APP_ENV", "staging", "LOG_FORMAT", "json", "INGEST_YOUTUBE_PROVIDER", "fake"))
+	if err == nil || !strings.Contains(err.Error(), "INGEST_YOUTUBE_PROVIDER") {
+		t.Fatalf("fake in staging: %v", err)
 	}
 }

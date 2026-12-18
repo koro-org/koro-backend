@@ -31,6 +31,8 @@ import (
 //	           without a key leaves it nil: no language model, fail closed (BE-216)
 //	social     nil → INGEST_SOCIAL_PROVIDER=on builds each platform's chain from
 //	           INGEST_SOCIAL_<PLATFORM>_CHAIN (socialFeeds; BE-221); tests preset fakes
+//	videos     nil → the INGEST_YOUTUBE_PROVIDER adapter (videoFeeds; BE-262); data_api
+//	           without a key leaves it nil: channels are feeds that robots.txt refuses
 //
 // Consumed: c.directory.svc (universities, clubs, the club import of
 // directory.ClubImports, in ingest's transaction), c.orgs.svc (the club of
@@ -52,6 +54,7 @@ type ingestWiring struct {
 	fetcher   ingest.Fetcher
 	extractor ingest.Extractor
 	social    map[ingest.Platform]ingest.SocialFeed
+	videos    ingest.VideoFeed
 
 	mod ingest.Module
 	svc ingest.Service // set by build
@@ -113,6 +116,28 @@ func socialFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.SocialFeed
 				Token: cfg.ApifyToken.Reveal(), Actor: cfg.ApifyActor, PricePer1000Micros: cfg.ApifyPricePer1000Micros(),
 				Timeout: cfg.ApifyTimeout, Wait: time.Minute,
 			})
+		},
+	}
+}
+
+// videoFeeds is the INGEST_YOUTUBE_PROVIDER selection map (BE-262, Q-112).
+// data_api with a key reads the channels through the YouTube Data API v3;
+// without one there is no feed (nil), said at start: a channel's source is
+// fetched as before and pauses on robots.txt (youtube_api_off). fake is the
+// development provider (no channel known: every channel is not found).
+func videoFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.VideoFeed] {
+	return adapters[ingest.VideoFeed]{
+		config.YouTubeProviderDataAPI: func() (ingest.VideoFeed, error) {
+			if cfg.YouTubeAPIKey.IsZero() {
+				log.Warn("INGEST_YOUTUBE_PROVIDER=data_api without INGEST_YOUTUBE_API_KEY: YouTube channels are not " +
+					"read (their sources pause on robots.txt, run error youtube_api_off)")
+				return nil, nil
+			}
+			return ingest.NewYouTubeDataFeed(ingest.YouTubeDataConfig{APIKey: cfg.YouTubeAPIKey.Reveal()})
+		},
+		config.YouTubeProviderFake: func() (ingest.VideoFeed, error) {
+			log.Warn("INGEST_YOUTUBE_PROVIDER=fake: the development video feed knows no channel")
+			return ingest.NewFakeVideoFeed(), nil
 		},
 	}
 }
@@ -211,6 +236,17 @@ func (w *ingestWiring) build(c *container) error {
 			return err
 		}
 	}
+	videos := w.videos
+	if videos == nil {
+		name := cfg.YouTubeProvider
+		if name == "" {
+			name = config.YouTubeProviderDataAPI // zero configuration (wiring tests): no key, no feed
+		}
+		var err error
+		if videos, err = videoFeeds(cfg, log).pick("INGEST_YOUTUBE_PROVIDER", name); err != nil {
+			return err
+		}
+	}
 	d := ingest.Deps{
 		Store: store, Tx: tx, Directory: c.directory.svc, Orgs: c.orgs.svc, Fetcher: fetcher, Extractor: extractor,
 		Audit: c.audit.svc, Clock: c.infra.clock, Log: log, Idempotency: c.infra.idempotency,
@@ -223,9 +259,10 @@ func (w *ingestWiring) build(c *container) error {
 			QuickImportOrgDaily: cfg.QuickImportOrgDaily, QuickImportDailyBudget: cfg.QuickImportDailyBudget,
 			Prices: ingestPrices(cfg), MonthlySpendCap: cfg.MonthlySpendCapMicros(),
 			SocialEnabled: cfg.SocialEnabled() || w.social != nil, SocialImages: cfg.SocialImagesEnabled(),
-			SocialPoll: cfg.SocialPoll,
+			SocialPoll: cfg.SocialPoll, YouTubeDailyQuota: cfg.YouTubeDailyQuota,
 		},
 		Social:         social,
+		Videos:         videos,
 		EventRetention: c.retention("imported_event", cfg.EventRetention, 7*24*time.Hour),
 	}
 	if c.events.svc != nil {
@@ -268,7 +305,8 @@ func (w *ingestWiring) routes(c *container, api huma.API) { ingest.Register(api,
 // happen there; BE-211). Each process counts its own:
 // koro_ingest_runs_total{outcome}, koro_ingest_tokens_total{kind},
 // koro_ingest_items_total{kind}, koro_ingest_alarms_total{reason} and
-// koro_ingest_quick_imports_total{outcome}. nil m → metrics off.
+// koro_ingest_quick_imports_total{outcome}, koro_ingest_youtube_calls_total{outcome}
+// and koro_ingest_youtube_units_total{kind} (BE-262). nil m → metrics off.
 func (w *ingestWiring) metrics(m *obs.Metrics) error {
 	for _, metric := range []struct{ name, label, help string }{
 		{"runs", "outcome", "Ingest source runs by outcome."},
@@ -279,6 +317,8 @@ func (w *ingestWiring) metrics(m *obs.Metrics) error {
 			"event_withdrawn: cancelled by its source)."},
 		{"alarms", "reason", "Ingest alarms by reason (zero_yield: a source that yielded comes back empty; paused_failures; rejected_entries: more than a tenth of a list refused; spend_cap: the month's spend cap stopped the collection; social_off: a social poll without a publishing extractor)."},
 		{"quick_imports", "outcome", "Quick imports by outcome (ok, empty, unreadable, failed, rate_limited)."},
+		{"youtube_calls", "outcome", "YouTube Data API reads by outcome (ok, not_found, quota: the day's quota spent, rate_limited, auth: the key refused, failed, budget: not called, INGEST_YOUTUBE_DAILY_QUOTA reached)."},
+		{"youtube_units", "kind", "YouTube Data API quota units spent (spent)."},
 		{"social_posts", "outcome", "Social posts by outcome (unchanged, filtered: no event signal, no_event, imported, queued: pending review, merged: a known event, rejected, failed: the extractor did not answer)."},
 	} {
 		name := metric.name

@@ -12,17 +12,20 @@ import (
 )
 
 // providerHTTP is the outbound HTTP of the social providers (BE-222: apify,
-// graph_discovery): JSON in and out, the token in the Authorization header
-// (never in a URL, which ends up in logs and errors), a bounded answer and
-// a few retries on a rate limit (429, Retry-After honoured up to
-// maxRetryWait) and, for a GET, a 5xx or a transport error, with a growing
-// wait.
+// graph_discovery; BE-262's data_api): JSON in and out, the token in the
+// Authorization header or the provider's key header (never in a URL, which
+// ends up in logs and errors), a bounded answer and a few retries on a rate
+// limit (429, Retry-After honoured up to maxRetryWait) and, for a GET, a 5xx
+// or a transport error, with a growing wait.
 type providerHTTP struct {
-	client  *http.Client
-	token   string
-	retries int
-	backoff time.Duration
-	maxBody int64
+	client *http.Client
+	token  string
+	// keyHeader, when set, carries the token in that header instead of
+	// Authorization: Bearer (Google's X-Goog-Api-Key; BE-262).
+	keyHeader string
+	retries   int
+	backoff   time.Duration
+	maxBody   int64
 }
 
 // Provider HTTP defaults.
@@ -90,7 +93,10 @@ func (p providerHTTP) once(ctx context.Context, method, url string, payload []by
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if p.token != "" {
+	switch {
+	case p.token != "" && p.keyHeader != "":
+		req.Header.Set(p.keyHeader, p.token)
+	case p.token != "":
 		req.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	resp, err := p.client.Do(req)

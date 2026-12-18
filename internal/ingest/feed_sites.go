@@ -19,9 +19,10 @@ import (
 // Meetup's personal feeds list what a person attends), and its owner can opt
 // out for good like a social account's (ingest_social_optouts, R-006 §4.8).
 //
-// YouTube's robots.txt refuses /feeds/videos.xml to every robot (2026-12-18),
-// so a channel's source pauses with reason robots on its first run and
-// nothing is fetched. Kommunity is not here: it documents no API to read and
+// YouTube's robots.txt refuses /feeds/videos.xml to every robot (2026-12-18):
+// a channel's source is read through the YouTube Data API instead (BE-262,
+// videos.go), its robots.txt not asked; without an API key it pauses with
+// reason robots on its first run (youtube_api_off) and nothing is fetched. Kommunity is not here: it documents no API to read and
 // is not used without its permission (R-006 §8 K-8).
 
 // Feed platforms: accounts that can opt out, never read by a SocialFeed.

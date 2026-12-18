@@ -8,6 +8,9 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
+
 	"koro/internal/orgs"
 )
 
@@ -27,9 +30,37 @@ func TestSectors_Catalog(t *testing.T) {
 	if len(all) == 0 || all[len(all)-1].Code != orgs.SectorOther {
 		t.Fatalf("catalog = %+v, want %q last", all, orgs.SectorOther)
 	}
+	// Published codes stay for good (BE-243).
+	for _, code := range []string{"software", "finance", "manufacturing", "retail", "consulting", "energy", "logistics", "other"} {
+		if !seen[code] {
+			t.Errorf("published code %q is gone", code)
+		}
+	}
 	all[0].Code = "changed"
 	if orgs.Sectors()[0].Code == "changed" {
 		t.Fatal("Sectors hands out the catalog itself")
+	}
+}
+
+// TestSectors_NamesAndOrder (BE-247): no two entries share a name in either
+// language, and the list reads in the order of the Turkish alphabet up to
+// "other".
+func TestSectors_NamesAndOrder(t *testing.T) {
+	t.Parallel()
+	all := orgs.Sectors()
+	tr, en := map[string]bool{}, map[string]bool{}
+	for _, s := range all {
+		if tr[s.NameTR] || en[s.NameEN] {
+			t.Errorf("name of %+v is taken", s)
+		}
+		tr[s.NameTR], en[s.NameEN] = true, true
+	}
+	col := collate.New(language.Turkish)
+	named := all[:len(all)-1]
+	for i := 1; i < len(named); i++ {
+		if col.CompareString(named[i-1].NameTR, named[i].NameTR) >= 0 {
+			t.Errorf("%q comes before %q", named[i-1].NameTR, named[i].NameTR)
+		}
 	}
 }
 
@@ -112,7 +143,7 @@ func TestHTTP_CompanySectors(t *testing.T) {
 	}
 	var catalog orgs.CompanySectorList
 	if err := json.Unmarshal([]byte(bodies[0]), &catalog); err != nil || bodies[0] != bodies[1] ||
-		len(catalog.Items) != len(orgs.Sectors()) || catalog.Items[0].NameTR != "Bilişim ve yazılım" {
+		len(catalog.Items) != len(orgs.Sectors()) || catalog.Items[0].NameTR != orgs.Sectors()[0].NameTR {
 		t.Fatalf("catalog = %s, %v", bodies[0], err)
 	}
 

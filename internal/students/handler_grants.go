@@ -74,7 +74,7 @@ func registerGrants(api huma.API, h handler) {
 		Description: "The level 3 profile. Without an active grant of this company, or while the student's " +
 			"verification has lapsed, the student is not found (404, as an unknown student). The e-mail only when " +
 			"the student shares it; clubs only when the student shares them (never a sensitive club). Every read " +
-			"is audited.",
+			"is audited. While the company is suspended, 403 orgs.org_suspended for every student (BE-245).",
 	}, org(authz.StudentsProfileReadCompany, ""), h.getCompanyStudent)
 
 	op.Register(api, "students", huma.Operation{
@@ -82,7 +82,8 @@ func registerGrants(api huma.API, h handler) {
 		Summary: "Download a granted student's CV",
 		Description: "A signed URL of the student's current CV, valid for 1 minute. Without an active grant, while " +
 			"the student's verification has lapsed, or without a current CV, 404; 409 files.not_clean while the " +
-			"virus scan is pending. Every call is audited.",
+			"virus scan is pending. Every call is audited. While the company is suspended, 403 orgs.org_suspended " +
+			"for every student (BE-245).",
 	}, org(authz.StudentsCvReadCompany, ""), h.downloadCompanyCV)
 
 	op.Register(api, "students", huma.Operation{
@@ -208,7 +209,7 @@ func (h handler) resumeMyGrant(ctx context.Context, in *resumeMyGrantInput) (*re
 
 // CompanyPath is the {org_id} path parameter of the company views.
 type CompanyPath struct {
-	OrgID string `path:"org_id" doc:"Company org ID"`
+	OrgID string `path:"org_id" doc:"Company org ID. While the company is suspended, 403 orgs.org_suspended: the grants stay and open again when the suspension ends (BE-245)"`
 }
 
 // CompanyStudentPath is {org_id}/students/{user_id}.

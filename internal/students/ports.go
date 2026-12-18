@@ -188,7 +188,8 @@ type Contacts interface {
 
 // OrgNames is orgs' org directory (L5; orgs.OrgDirectory.GetMany): the
 // names of the companies in a student's grant list and of the clubs of a
-// level 3 view.
+// level 3 view, and the status of the company that reads its granted
+// students (BE-245).
 type OrgNames interface {
 	// GetMany returns the summaries of the ids that exist.
 	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error)

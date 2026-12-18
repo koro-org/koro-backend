@@ -75,6 +75,12 @@
 //     contact_requests preference), at most one per unread run, none while
 //     muted. A conversation goes 12 months after it closed or, while open,
 //     after its last message (conversation_closed).
+//   - Suspended company (BE-245, Q-107): it reads nothing that answers
+//     about a student either — its contact requests, its conversations and
+//     their live signal are 403 orgs.org_suspended (orgs.StudentDataAccess).
+//     Nothing is deleted or closed; everything opens again with the
+//     company. The student's side does not change, and a member's own read
+//     marker and mute still work (they answer nothing).
 //   - Personal data: logs carry IDs only; the KVKK provider exports the
 //     requests a user received or sent, the blocks, the student's
 //     conversations (the company's messages without their senders), the

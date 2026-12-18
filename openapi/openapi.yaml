@@ -38075,7 +38075,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/contact-requests:
     get:
-      description: Newest first.
+      description: "Newest first. While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends."
       operationId: listSentContactRequests
       parameters:
         - description: Company org ID (an unknown or malformed ID is 404)
@@ -38196,7 +38196,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/contact-requests/{request_id}:
     get:
-      description: The student appears under the company's pseudonym; once the student accepted, student_user_id links the level 3 profile.
+      description: "The student appears under the company's pseudonym; once the student accepted, student_user_id links the level 3 profile. While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends."
       operationId: getSentContactRequest
       parameters:
         - description: Company org ID (an unknown or malformed ID is 404)
@@ -38297,7 +38297,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/conversations:
     get:
-      description: The conversations of accepted contact requests, last activity first, with the caller's unread count and the newest message.
+      description: "The conversations of accepted contact requests, last activity first, with the caller's unread count and the newest message. While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends."
       operationId: listOrgConversations
       parameters:
         - description: Company org ID (an unknown or malformed ID is 404)
@@ -38361,6 +38361,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/conversations/{conversation_id}:
     get:
+      description: "While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends."
       operationId: getOrgConversation
       parameters:
         - description: Company org ID (an unknown or malformed ID is 404)
@@ -38452,7 +38453,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/orgs/{org_id}/conversations/{conversation_id}/messages:
     get:
-      description: Newest first; next_cursor pages back to older messages.
+      description: "Newest first; next_cursor pages back to older messages. While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends."
       operationId: listOrgConversationMessages
       parameters:
         - description: Company org ID (an unknown or malformed ID is 404)
@@ -42674,12 +42675,12 @@ paths:
       description: "Read-only: the filter is in the body so that it never reaches a URL or an access log (BE-128). Students with an active level 3 grant of this company (they accepted its contact request) and an active student verification, newest grant first; q filters by name or by the e-mail the student shares with this company (contact on getCompanyStudentProfile; BE-241). An e-mail that is not shared matches nothing, as an unknown one. Minors never appear. next_cursor goes back in the body."
       operationId: queryCompanyGrantedStudents
       parameters:
-        - description: Company org ID
+        - description: "Company org ID. While the company is suspended, 403 orgs.org_suspended: the grants stay and open again when the suspension ends (BE-245)"
           in: path
           name: org_id
           required: true
           schema:
-            description: Company org ID
+            description: "Company org ID. While the company is suspended, 403 orgs.org_suspended: the grants stay and open again when the suspension ends (BE-245)"
             format: uuid
             type: string
       requestBody:
@@ -42716,7 +42717,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/orgs/{org_id}/students/{user_id}:
     get:
-      description: The level 3 profile. Without an active grant of this company, or while the student's verification has lapsed, the student is not found (404, as an unknown student). The e-mail only when the student shares it; clubs only when the student shares them (never a sensitive club). Every read is audited.
+      description: The level 3 profile. Without an active grant of this company, or while the student's verification has lapsed, the student is not found (404, as an unknown student). The e-mail only when the student shares it; clubs only when the student shares them (never a sensitive club). Every read is audited. While the company is suspended, 403 orgs.org_suspended for every student (BE-245).
       operationId: getCompanyStudentProfile
       parameters:
         - description: Company org ID
@@ -42818,7 +42819,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/students/{user_id}/cv:
     get:
-      description: A signed URL of the student's current CV, valid for 1 minute. Without an active grant, while the student's verification has lapsed, or without a current CV, 404; 409 files.not_clean while the virus scan is pending. Every call is audited.
+      description: A signed URL of the student's current CV, valid for 1 minute. Without an active grant, while the student's verification has lapsed, or without a current CV, 404; 409 files.not_clean while the virus scan is pending. Every call is audited. While the company is suspended, 403 orgs.org_suspended for every student (BE-245).
       operationId: downloadCompanyStudentCv
       parameters:
         - description: Company org ID

@@ -183,7 +183,7 @@ func (s *service) ListSent(ctx context.Context, a authz.Actor, orgID uuid.UUID, 
 	if err := authz.Can(ctx, a, authz.MessagingContactRequestListSent, companySurface(orgID)); err != nil {
 		return CompanyPage{}, err
 	}
-	if _, err := s.company(ctx, orgID, false, false); err != nil {
+	if err := s.companyOpen(ctx, orgID); err != nil {
 		return CompanyPage{}, err
 	}
 	if q.Status != "" && !q.Status.Valid() {
@@ -216,11 +216,17 @@ func (s *service) ListSent(ctx context.Context, a authz.Actor, orgID uuid.UUID, 
 
 // sent reads a request of the company path: authz on the surface first
 // (403 for staff and members without a company role, 404 for outsiders),
-// then the row of that company (another org's request is 404), then authz
-// on the request itself.
+// then, to read it, the company itself (403 while suspended, BE-245; the
+// withdrawal has its own rule), then the row of that company (another org's
+// request is 404), then authz on the request itself.
 func (s *service) sent(ctx context.Context, a authz.Actor, act authz.Action, orgID, id uuid.UUID) (ContactRequest, error) {
 	if err := authz.Can(ctx, a, act, companySurface(orgID)); err != nil {
 		return ContactRequest{}, err
+	}
+	if act == authz.MessagingContactRequestRead {
+		if err := s.companyOpen(ctx, orgID); err != nil {
+			return ContactRequest{}, err
+		}
 	}
 	r, err := s.requests().Get(ctx, orgID, id)
 	if err != nil {

@@ -157,6 +157,19 @@ func (s *service) company(ctx context.Context, orgID uuid.UUID, send, write bool
 	return o, nil
 }
 
+// companyOpen is the status rule of a company path that answers about
+// students (BE-245, orgs.StudentDataAccess): a suspended company reads no
+// contact request, conversation or live signal (403 orgs.org_suspended).
+// Asked after authz on the path and before any row is read, so that the
+// answer is the same whatever the path names.
+func (s *service) companyOpen(ctx context.Context, orgID uuid.UUID) error {
+	o, err := s.company(ctx, orgID, false, false)
+	if err != nil {
+		return err
+	}
+	return orgs.StudentDataAccess(o)
+}
+
 // requestEvent is the audit record of a request change. org is the scope
 // of audit.event.list_org: the company for its own actions, nil for the
 // student's (the company never sees who declined nor who blocked it). The

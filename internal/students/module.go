@@ -58,6 +58,11 @@
 //     CV by a 1-minute signed URL. The student or the company revokes a
 //     grant; the next read already fails (the grant is checked on every
 //     call). Revoked grants go 6 months later (access_grant_revoked).
+//   - Suspended company (BE-245, Q-107): while the platform has suspended a
+//     company it reads no granted student (the list, the profile, the CV:
+//     403 orgs.org_suspended, one answer for every student;
+//     orgs.StudentDataAccess). The grants are not touched: the student lists
+//     and revokes them as before, and they open again with the company.
 //   - Lapsed verification (BE-077, KVKK md. 11): a company never sees a
 //     student without an active verification (read time), and the lapse
 //     suspends every active grant; a suspended grant never reopens by
@@ -158,12 +163,14 @@ type AccessGrants interface {
 	// that is gone or already revoked is no error.
 	Revoke(ctx context.Context, studentID, companyOrgID uuid.UUID, src GrantSource, srcID uuid.UUID, reason string) error
 	// Has reports whether companyOrgID holds an active (not suspended)
-	// grant on studentID whose verification is active now (BE-077).
+	// grant on studentID whose verification is active now (BE-077); false
+	// while the company itself is suspended (BE-245).
 	Has(ctx context.Context, studentID, companyOrgID uuid.UUID) (bool, error)
 	// LevelThreeNames returns the names companyOrgID sees of the students
 	// among studentIDs: those it holds an active grant on whose student is
 	// verified, adult and active now, exactly where getCompanyStudentProfile
-	// answers (BE-162b: the company's conversation list). The others are
+	// answers (BE-162b: the company's conversation list; nobody while the
+	// company is suspended, BE-245). The others are
 	// absent. Not audited: the names only, of students who accepted the
 	// company's request; the profile read stays getCompanyStudentProfile's.
 	LevelThreeNames(ctx context.Context, companyOrgID uuid.UUID, studentIDs []uuid.UUID) (map[uuid.UUID]GrantedName, error)
@@ -327,8 +334,9 @@ type Deps struct {
 	// Contacts is identity's address lookup of level 3 contact sharing.
 	// nil → no level 3 view carries an e-mail.
 	Contacts Contacts
-	// OrgNames names companies and clubs (orgs). nil → the grant list
-	// carries no company name and no level 3 view lists clubs.
+	// OrgNames names companies and clubs (orgs) and tells the status of a
+	// company that reads its granted students (BE-245). nil → the grant
+	// list carries no company name and the company reads are 503.
 	OrgNames OrgNames
 	// SkillNames names skills (directory.Catalog.SkillNames, BE-084). nil
 	// → the company views carry skill IDs without names.

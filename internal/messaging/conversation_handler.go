@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"net/http"
+	"strings"
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -27,11 +28,12 @@ type conversationSurface struct {
 	surface op.Surface // org or self
 	list    authz.Action
 	whose   string // for the summaries
+	reads   string // ends the descriptions of the reads (the company's: BE-245)
 }
 
 var (
 	orgConversations = conversationSurface{prefix: "/orgs/{org_id}", opName: "Org", surface: op.SurfaceOrg,
-		list: authz.MessagingConversationListOrg, whose: "the company's"}
+		list: authz.MessagingConversationListOrg, whose: "the company's", reads: suspendedCompany}
 	myConversations = conversationSurface{prefix: "/me", opName: "My", surface: op.SurfaceSelf,
 		list: authz.MessagingConversationListOwn, whose: "my"}
 )
@@ -43,14 +45,15 @@ func registerConversations(api huma.API, h handler) {
 		return huma.Operation{OperationID: "list" + s.opName + "Conversations", Method: http.MethodGet,
 			Path: s.prefix + "/conversations", Summary: "List " + s.whose + " conversations",
 			Description: "The conversations of accepted contact requests, last activity first, with the caller's unread " +
-				"count and the newest message."}
+				"count and the newest message." + s.reads}
 	}
 	op.Register(api, "messaging", listOp(o), op.Meta{Action: string(o.list), Surface: o.surface}, h.listOrgConversations)
 	op.Register(api, "messaging", listOp(m), op.Meta{Action: string(m.list), Surface: m.surface}, h.listMyConversations)
 
 	getOp := func(s conversationSurface) huma.Operation {
 		return huma.Operation{OperationID: "get" + s.opName + "Conversation", Method: http.MethodGet,
-			Path: s.prefix + "/conversations/{conversation_id}", Summary: "Get a conversation"}
+			Path: s.prefix + "/conversations/{conversation_id}", Summary: "Get a conversation",
+			Description: strings.TrimSpace(s.reads)}
 	}
 	read := string(authz.MessagingConversationRead)
 	op.Register(api, "messaging", getOp(o), op.Meta{Action: read, Surface: o.surface}, getConversation[orgConversationInput](h))
@@ -59,7 +62,7 @@ func registerConversations(api huma.API, h handler) {
 	messagesOp := func(s conversationSurface) huma.Operation {
 		return huma.Operation{OperationID: "list" + s.opName + "ConversationMessages", Method: http.MethodGet,
 			Path: s.prefix + "/conversations/{conversation_id}/messages", Summary: "List the messages of a conversation",
-			Description: "Newest first; next_cursor pages back to older messages."}
+			Description: "Newest first; next_cursor pages back to older messages." + s.reads}
 	}
 	op.Register(api, "messaging", messagesOp(o), op.Meta{Action: read, Surface: o.surface}, listMessages[orgMessagesInput](h))
 	op.Register(api, "messaging", messagesOp(m), op.Meta{Action: read, Surface: m.surface}, listMessages[myMessagesInput](h))

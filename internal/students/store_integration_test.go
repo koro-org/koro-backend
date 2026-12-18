@@ -161,6 +161,7 @@ func newPgEnv(t *testing.T) *pgEnv {
 		Store: students.NewGormStore(d.ORM), Tx: d.Tx, Outbox: outbox.NewMem(clk), Audit: e.audit, Clock: clk, Log: obs.Discard(),
 		Idempotency: idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: obs.Discard()}),
 		Consent:     cmod.Service, Consents: cmod.Service, Catalog: e.catalog, Orgs: e.orgs, Users: e.users, Verifications: e.users,
+		OrgNames: e.orgNames,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -558,6 +559,7 @@ func TestGrants_Postgres_ConcurrentAndScoped(t *testing.T) {
 	w := pgWorld(e.d)
 	a := e.pgStudent(t)
 	company := w.company(t)
+	e.orgNames.name(company, "Acme") // a known company: Has answers about the grant
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for range 8 {

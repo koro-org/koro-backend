@@ -331,8 +331,9 @@ func TestConversation_BlockClosesConversations(t *testing.T) {
 }
 
 // TestConversation_CompanyStatus: a suspended company neither writes nor
-// receives (403 orgs.org_suspended) and still reads; a closed company's
-// conversation takes no message from the student (409).
+// receives (403 orgs.org_suspended) while the student still reads (the
+// company does not: TestSuspendedCompany_ReadsNoStudent); a closed
+// company's conversation takes no message from the student (409).
 func TestConversation_CompanyStatus(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

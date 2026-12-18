@@ -23,8 +23,10 @@ import (
 // company's recruiters and admins on /orgs/{org_id}/conversations/live
 // (topic org:<id>:conversations, messaging.conversation.list_org; the
 // surface rules of listOrgConversations: 403 for the org's other members
-// and the staff, 404 for everyone else). The hub re-authorises every
-// connection every minute: a member who lost the role is closed (4403).
+// and the staff, 404 for everyone else, 403 orgs.org_suspended while the
+// company is suspended: BE-245). The hub re-authorises every connection
+// every minute: a member who lost the role, or whose company was suspended,
+// is closed (4403).
 //
 // What travels: {"type":"message"|"closed","conversation_id","at"} on both
 // parties' topics after the commit of a message or a closing (a block's
@@ -75,7 +77,7 @@ func (s *service) OpenLive(ctx context.Context, a authz.Actor, p Party) (string,
 		return "", err
 	}
 	if p.Side == SideCompany {
-		if _, err := s.company(ctx, p.OrgID, false, false); err != nil {
+		if err := s.companyOpen(ctx, p.OrgID); err != nil {
 			return "", err
 		}
 		return OrgLiveTopic(p.OrgID), nil

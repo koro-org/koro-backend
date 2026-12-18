@@ -24,6 +24,11 @@ const (
 	sortBlockNewest = "-created_at"
 )
 
+// suspendedCompany ends the description of a company read that answers about
+// students (BE-245).
+const suspendedCompany = " While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens " +
+	"again when the suspension ends."
+
 // Register adds the 29 messaging operations (04 §2.9: the 10 of the contact
 // requests, the 16 of the conversations, BE-162, and the 3 of the message
 // reports, BE-162b) to api. svc may be nil (`koro openapi`): handlers only
@@ -47,14 +52,14 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "messaging", huma.Operation{
 		OperationID: "listSentContactRequests", Method: http.MethodGet, Path: "/orgs/{org_id}/contact-requests",
-		Summary: "List the company's contact requests", Description: "Newest first.",
+		Summary: "List the company's contact requests", Description: "Newest first." + suspendedCompany,
 	}, op.Meta{Action: string(authz.MessagingContactRequestListSent), Surface: op.SurfaceOrg}, h.listSent)
 
 	op.Register(api, "messaging", huma.Operation{
 		OperationID: "getSentContactRequest", Method: http.MethodGet, Path: "/orgs/{org_id}/contact-requests/{request_id}",
 		Summary: "Get a contact request of the company",
 		Description: "The student appears under the company's pseudonym; once the student accepted, student_user_id " +
-			"links the level 3 profile.",
+			"links the level 3 profile." + suspendedCompany,
 	}, op.Meta{Action: string(authz.MessagingContactRequestRead), Surface: op.SurfaceOrg}, h.getSent)
 
 	op.Register(api, "messaging", huma.Operation{

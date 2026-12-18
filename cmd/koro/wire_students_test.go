@@ -14,6 +14,7 @@ import (
 	"koro/internal/consent"
 	"koro/internal/identity"
 	"koro/internal/kvkk"
+	"koro/internal/orgs"
 	"koro/internal/platform/civil"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/db"
@@ -29,6 +30,16 @@ import (
 func (w *studentsWiring) useMemStore() {
 	w.store = students.NewMemStore(clock.Real().Now)
 	w.tx = db.NopTx{}
+}
+
+// storeCompany stores the active company id: the company reads of students
+// ask its status first (BE-245), as the foreign key of a grant guarantees.
+func storeCompany(t *testing.T, c *container, id uuid.UUID) {
+	t.Helper()
+	if _, ok, err := c.orgs.store.InsertOrg(t.Context(), orgs.Org{ID: id, Kind: orgs.KindCompany, Name: "İzinli Şirket",
+		Slug: "izinli-" + id.String(), Status: orgs.StatusActive}); err != nil || !ok {
+		t.Fatalf("InsertOrg: ok=%v err=%v", ok, err)
+	}
 }
 
 // TestWire_StudentsProvidesProviderHooksAndTasks pins what students binds
@@ -238,6 +249,7 @@ func TestWire_StudentsLapseSuspendsGrantsAndNotifies(t *testing.T) {
 		DegreeLevel: students.DegreeBachelor, Status: students.ProfileActive}); err != nil || !ok {
 		t.Fatalf("InsertProfile: ok=%v err=%v", ok, err)
 	}
+	storeCompany(t, c, company)
 	if err := c.students.svc.Grant(ctx, student, company, students.SourceContactRequest, uuid.NewV7()); err != nil {
 		t.Fatal(err)
 	}

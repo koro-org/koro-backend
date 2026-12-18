@@ -136,6 +136,7 @@ func TestWire_DirectoryNamesStudentSkills(t *testing.T) {
 	}
 
 	company := uuid.NewV7()
+	storeCompany(t, c, company)
 	if err := c.students.svc.Grant(ctx, users[0], company, students.SourceContactRequest, uuid.NewV7()); err != nil {
 		t.Fatal(err)
 	}

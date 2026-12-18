@@ -430,8 +430,10 @@ func TestWithdraw_OnlyPending_NoRefund(t *testing.T) {
 	e.orgs.status(e.companyB, orgs.StatusSuspended)
 	_, err = e.svc.Withdraw(ctx, actor(t, "other_company_member"), e.companyB, b.Request.ID)
 	problemtest.WantErr(t, err, orgs.ErrOrgSuspended)
-	if _, err := e.svc.GetSent(ctx, actor(t, "other_company_member"), e.companyB, b.Request.ID); err != nil {
-		t.Fatalf("a suspended company still reads: %v", err)
+	e.orgs.status(e.companyB, orgs.StatusActive)
+	if v, err := e.svc.GetSent(ctx, actor(t, "other_company_member"), e.companyB, b.Request.ID); err != nil ||
+		v.Status != messaging.StatusPending {
+		t.Fatalf("the request after the suspension = %+v, %v; want it pending", v, err)
 	}
 }
 

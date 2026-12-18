@@ -162,11 +162,17 @@ func (p Party) scope(a authz.Actor) ConversationQuery {
 
 // open reads conversation id on p's path for act: authz on the surface
 // (403 for staff and members without a company role, 404 for outsiders),
-// the row of that company or student (another one's conversation is 404),
-// authz on the conversation.
+// the company itself when it reads the conversation or its messages (403
+// while suspended, BE-245), the row of that company or student (another
+// one's conversation is 404), authz on the conversation.
 func (s *service) open(ctx context.Context, a authz.Actor, act authz.Action, p Party, id uuid.UUID) (Conversation, error) {
 	if err := authz.Can(ctx, a, act, p.surface(a)); err != nil {
 		return Conversation{}, err
+	}
+	if p.Side == SideCompany && act == authz.MessagingConversationRead {
+		if err := s.companyOpen(ctx, p.OrgID); err != nil {
+			return Conversation{}, err
+		}
 	}
 	var c Conversation
 	var err error
@@ -194,7 +200,7 @@ func (s *service) ListConversations(ctx context.Context, a authz.Actor, p Party,
 		return ConversationPage{}, err
 	}
 	if p.Side == SideCompany {
-		if _, err := s.company(ctx, p.OrgID, false, false); err != nil {
+		if err := s.companyOpen(ctx, p.OrgID); err != nil {
 			return ConversationPage{}, err
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"koro/internal/directory"
 	"koro/internal/files"
 	"koro/internal/identity"
+	"koro/internal/orgs"
 	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/textx"
@@ -136,6 +137,51 @@ func (s *service) companyTarget(ctx context.Context, orgID, userID uuid.UUID) (c
 		return t, err
 	}
 	return companyTarget{grant: g, profile: p, user: u, visible: true}, nil
+}
+
+// companyOpen is the company's own side of a read about its granted
+// students (BE-245): orgs.StudentDataAccess on its status now, 403
+// orgs.org_suspended while it is suspended. An org the directory does not
+// have is not found; without the directory the read is closed (503).
+func (s *service) companyOpen(ctx context.Context, orgID uuid.UUID) error {
+	if s.d.OrgNames == nil {
+		return errUnavailable
+	}
+	sums, err := s.d.OrgNames.GetMany(ctx, []uuid.UUID{orgID})
+	if err != nil {
+		return err
+	}
+	o, ok := sums[orgID]
+	if !ok {
+		return ErrNotFound
+	}
+	return orgs.StudentDataAccess(o)
+}
+
+// companyRead authorises act, a company's read of one student, and returns
+// what it may see. Order: the path (another company 404; staff and other
+// members 403; MFA), decided as if the grant were there → the company
+// (companyOpen) → the grant and the student's facts → authz on them (404
+// without them). A suspended company thus gets one answer for every
+// student: it cannot learn who revoked meanwhile.
+func (s *service) companyRead(ctx context.Context, a authz.Actor, act authz.Action, typ string, orgID, userID uuid.UUID) (companyTarget, error) {
+	if err := authz.Can(ctx, a, act, companyResource(typ, orgID, userID, companyTarget{visible: true})); err != nil {
+		return companyTarget{}, err
+	}
+	if err := s.companyOpen(ctx, orgID); err != nil {
+		return companyTarget{}, err
+	}
+	t, err := s.companyTarget(ctx, orgID, userID)
+	if err != nil {
+		return companyTarget{}, err
+	}
+	if err := authz.Can(ctx, a, act, companyResource(typ, orgID, userID, t)); err != nil {
+		return companyTarget{}, err
+	}
+	if !t.visible {
+		return companyTarget{}, ErrNotFound
+	}
+	return t, nil
 }
 
 // companyResource is the authz view of a company's request about a student
@@ -316,9 +362,13 @@ func (s *service) Revoke(ctx context.Context, studentID, companyOrgID uuid.UUID,
 }
 
 // Has implements AccessGrants: an active (not suspended) grant of the
-// company and an active student verification now (a lapsed verification
-// ends the access at once, before its grants are suspended; BE-077).
+// company, which is not suspended itself (BE-245), and an active student
+// verification now (a lapsed verification ends the access at once, before
+// its grants are suspended; BE-077).
 func (s *service) Has(ctx context.Context, studentID, companyOrgID uuid.UUID) (bool, error) {
+	if open, err := s.companySees(ctx, companyOrgID); err != nil || !open {
+		return false, err
+	}
 	_, err := s.grants().ActiveGrant(ctx, studentID, companyOrgID)
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -333,14 +383,27 @@ func (s *service) Has(ctx context.Context, studentID, companyOrgID uuid.UUID) (b
 	return verified[studentID], nil
 }
 
-// LevelThreeNames implements AccessGrants: the company's active grants on
-// the students, then the level 3 sources (cardSources: an active, adult,
-// verified account with a profile), as queryCompanyGrantedStudents builds
-// its cards.
+// companySees is companyOpen for the contracts of other modules: a company
+// that may not read (suspended) or does not exist sees nobody.
+func (s *service) companySees(ctx context.Context, orgID uuid.UUID) (bool, error) {
+	err := s.companyOpen(ctx, orgID)
+	if errors.Is(err, orgs.ErrOrgSuspended) || errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// LevelThreeNames implements AccessGrants: nobody for a suspended company
+// (BE-245); else the company's active grants on the students, then the
+// level 3 sources (cardSources: an active, adult, verified account with a
+// profile), as queryCompanyGrantedStudents builds its cards.
 func (s *service) LevelThreeNames(ctx context.Context, companyOrgID uuid.UUID, studentIDs []uuid.UUID) (map[uuid.UUID]GrantedName, error) {
 	out := map[uuid.UUID]GrantedName{}
 	if len(studentIDs) == 0 {
 		return out, nil
+	}
+	if open, err := s.companySees(ctx, companyOrgID); err != nil || !open {
+		return out, err
 	}
 	rows, err := s.grants().ActiveGrantsAmong(ctx, companyOrgID, studentIDs)
 	if err != nil {
@@ -513,6 +576,9 @@ func (s *service) ListCompanyStudents(ctx context.Context, a authz.Actor, orgID 
 		authz.Resource{Type: authz.TypeAccessGrant, OrgID: &org}); err != nil {
 		return CompanyStudentPage{}, err
 	}
+	if err := s.companyOpen(ctx, orgID); err != nil { // 403 while the company is suspended (BE-245)
+		return CompanyStudentPage{}, err
+	}
 	needle, err := cleanLine("body.q", q.Q, maxStudentQuery)
 	if err != nil {
 		return CompanyStudentPage{}, err
@@ -630,22 +696,15 @@ func (s *service) cardSources(ctx context.Context, rows []AccessGrant) (map[uuid
 }
 
 // GetCompanyStudentProfile implements Service (students.profile.read_company;
-// 03 S·G, 04 §V.3). Order: the company's active grant and the student's
-// facts → authz (another company 404; staff 403; a company role without an
+// 03 S·G, 04 §V.3). Order: companyRead (another company 404; staff 403; a
+// suspended company 403 orgs.org_suspended; a company role without an
 // active grant, a minor, an inactive account, a lapsed verification or no
 // profile: 404 — the answer of an unknown student) → the level 3 projection → the audit
 // record (the read fails if the record cannot be written).
 func (s *service) GetCompanyStudentProfile(ctx context.Context, a authz.Actor, orgID, userID uuid.UUID) (StudentProfileL3DTO, error) {
-	t, err := s.companyTarget(ctx, orgID, userID)
+	t, err := s.companyRead(ctx, a, authz.StudentsProfileReadCompany, authz.TypeStudentProfile, orgID, userID)
 	if err != nil {
 		return StudentProfileL3DTO{}, err
-	}
-	if err := authz.Can(ctx, a, authz.StudentsProfileReadCompany,
-		companyResource(authz.TypeStudentProfile, orgID, userID, t)); err != nil {
-		return StudentProfileL3DTO{}, err
-	}
-	if !t.visible {
-		return StudentProfileL3DTO{}, ErrNotFound
 	}
 	src, err := s.companySource(ctx, t)
 	if err != nil {
@@ -803,21 +862,14 @@ func (s *service) clubFacts(ctx context.Context, userID uuid.UUID) ([]ClubFact, 
 }
 
 // DownloadCompanyStudentCV implements Service (students.cv.read_company;
-// 03 S·G, §6.5). Order: the company's active grant and the student's facts
-// → authz (as getCompanyStudentProfile) → files (503 without) → the
-// current CV (none: 404) → a 1-minute signed URL of the clean file (409
-// files.not_clean while the scan is pending) → the audit record of every
-// call (no URL leaves without it).
+// 03 S·G, §6.5). Order: companyRead (as getCompanyStudentProfile) → files
+// (503 without) → the current CV (none: 404) → a 1-minute signed URL of the
+// clean file (409 files.not_clean while the scan is pending) → the audit
+// record of every call (no URL leaves without it).
 func (s *service) DownloadCompanyStudentCV(ctx context.Context, a authz.Actor, orgID, userID uuid.UUID) (files.Download, error) {
-	t, err := s.companyTarget(ctx, orgID, userID)
+	t, err := s.companyRead(ctx, a, authz.StudentsCvReadCompany, authz.TypeStudentCV, orgID, userID)
 	if err != nil {
 		return files.Download{}, err
-	}
-	if err := authz.Can(ctx, a, authz.StudentsCvReadCompany, companyResource(authz.TypeStudentCV, orgID, userID, t)); err != nil {
-		return files.Download{}, err
-	}
-	if !t.visible {
-		return files.Download{}, ErrNotFound
 	}
 	if s.d.Files == nil {
 		return files.Download{}, errUnavailable

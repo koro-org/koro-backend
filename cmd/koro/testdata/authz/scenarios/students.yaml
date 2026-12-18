@@ -140,3 +140,43 @@ scenarios:
       - { persona: club_member, operation: resumeMyAccessGrant, path_params: { grant_id: grant_expired_a }, expect: 409,
           code: students.resume_window_expired }
       - { persona: student, operation: listMyAccessGrants, expect: 200 }
+  suspended_company_sees_no_student:
+    note: >-
+      BE-245 (Q-107, 03 §2.3): while company_a is suspended its recruiter and admin read no granted student —
+      the list, the profile and the CV are 403 orgs.org_suspended, the same for a student who never granted it
+      access; staff still get 403 forbidden and company_b 404. The student lists the grant meanwhile. The
+      reactivation alone opens the access again; the CV is then 404 as before (student_granted has none).
+    steps:
+      - { persona: company_member, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 200 }
+      - { persona: platform_admin, operation: adminSuspendOrg, expect: 200 }
+      - { persona: company_member, operation: queryCompanyGrantedStudents, path_params: { org_id: company_a }, expect: 403,
+          code: orgs.org_suspended }
+      - { persona: company_member, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 403, code: orgs.org_suspended }
+      - { persona: company_admin, operation: downloadCompanyStudentCv, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 403, code: orgs.org_suspended }
+      - { persona: company_admin, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student },
+          expect: 403, code: orgs.org_suspended }
+      - { persona: platform_admin, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 403, code: forbidden }
+      - { persona: other_company_member, operation: getCompanyStudentProfile,
+          path_params: { org_id: company_a, user_id: student_granted }, expect: 404, code: not_found }
+      - { persona: student_granted, operation: listMyAccessGrants, expect: 200 }
+      - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: company_a }, expect: 200 }
+      - { persona: company_member, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 200 }
+      - { persona: company_admin, operation: downloadCompanyStudentCv, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 404, code: not_found }
+  suspended_company_grant_revoked_meanwhile:
+    note: >-
+      BE-245: the student of a suspended company revokes the grant as usual; the reactivated company finds an
+      unknown student (404).
+    steps:
+      - { persona: platform_admin, operation: adminSuspendOrg, expect: 200 }
+      - { persona: student_granted, operation: revokeMyAccessGrant, path_params: { grant_id: grant_granted_a }, expect: 204 }
+      - { persona: company_member, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 403, code: orgs.org_suspended }
+      - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: company_a }, expect: 200 }
+      - { persona: company_member, operation: getCompanyStudentProfile, path_params: { org_id: company_a, user_id: student_granted },
+          expect: 404, code: not_found }

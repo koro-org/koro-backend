@@ -231,8 +231,29 @@ func TestConversation_CompanyAwaitsReply(t *testing.T) {
 	ctx := t.Context()
 	_, c := e.accepted(t, "student")
 	id := c.Conversation.ID
+	remaining := func(persona string, p messaging.Party) *int {
+		t.Helper()
+		v, err := e.svc.GetConversation(ctx, actor(t, persona), p, id)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		return messaging.ToConversationDTO(v, authztest.ID(persona).String()).RemainingUnanswered
+	}
 	for i := range messaging.MaxCompanyUnanswered {
+		if r := remaining("company_member", e.asCompany()); r == nil || *r != messaging.MaxCompanyUnanswered-i {
+			t.Fatalf("before message %d remaining_unanswered = %v, want %d", i+1, r, messaging.MaxCompanyUnanswered-i)
+		}
 		e.say(t, []string{"company_member", "company_admin"}[i%2], e.asCompany(), id, "Mesaj")
+	}
+	if r := remaining("company_member", e.asCompany()); r == nil || *r != 0 {
+		t.Fatalf("at the limit remaining_unanswered = %v, want 0", r)
+	}
+	if page, err := e.svc.ListConversations(ctx, actor(t, "company_member"), e.asCompany(), messaging.ConversationListQuery{Limit: 10}); err != nil ||
+		len(page.Items) != 1 || *messaging.ToConversationDTO(page.Items[0], authztest.ID("company_member").String()).RemainingUnanswered != 0 {
+		t.Fatalf("list disagrees with the detail: %+v %v", page.Items, err)
+	}
+	if r := remaining("student", asStudent); r != nil {
+		t.Fatalf("the student sees remaining_unanswered %d", *r)
 	}
 	_, err := e.svc.SendMessage(ctx, actor(t, "company_admin"), e.asCompany(), id, "Bir daha")
 	problemtest.WantProblem(t, err, 409, "messaging.awaiting_reply")
@@ -243,6 +264,9 @@ func TestConversation_CompanyAwaitsReply(t *testing.T) {
 		t.Fatal("the student may not answer")
 	}
 	e.say(t, "student", asStudent, id, "Merhaba")
+	if r := remaining("company_member", e.asCompany()); r == nil || *r != messaging.MaxCompanyUnanswered {
+		t.Fatalf("after the reply remaining_unanswered = %v, want %d", r, messaging.MaxCompanyUnanswered)
+	}
 	e.say(t, "company_member", e.asCompany(), id, "Teşekkürler")
 }
 

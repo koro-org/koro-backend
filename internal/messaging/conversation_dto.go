@@ -24,23 +24,24 @@ type MessageList struct {
 
 // ConversationDTO is a conversation as its viewer sees it (BE-162).
 type ConversationDTO struct {
-	ConversationID   string             `json:"conversation_id" format:"uuid"`
-	ContactRequestID string             `json:"contact_request_id,omitempty" format:"uuid" doc:"The accepted contact request it started from (absent once that request's retention deleted it)"`
-	Company          *ContactCompanyDTO `json:"company,omitempty" doc:"The student's view: the company"`
-	StudentUserID    string             `json:"student_user_id,omitempty" format:"uuid" doc:"The company's view: the student (getCompanyStudentProfile while the level 3 grant lasts)"`
-	StudentName      *StudentNameDTO    `json:"student_name,omitempty" doc:"The company's view (BE-162b): the student's name while the company sees the student at level 3 (the accepted request's grant, not revoked or suspended); absent otherwise"`
-	Subject          string             `json:"subject,omitempty" doc:"The subject of the contact request it started from (absent once that request's retention deleted it)"`
-	Status           string             `json:"status" enum:"open,closed"`
-	ClosedBy         string             `json:"closed_by,omitempty" enum:"student,company" doc:"Who closed it"`
-	ClosedAt         *time.Time         `json:"closed_at,omitempty"`
-	CanSend          bool               `json:"can_send" doc:"The caller may write now (an open conversation, an active company; on the company's side fewer than 5 messages since the student's last one)"`
-	Muted            bool               `json:"muted" doc:"The caller muted its notices"`
-	UnreadCount      int                `json:"unread_count" doc:"The other side's messages after the caller's read marker"`
-	LastReadID       string             `json:"last_read_message_id,omitempty" format:"uuid" doc:"The caller's read marker (never shown to the other side)"`
-	LastMessage      *MessageDTO        `json:"last_message,omitempty"`
-	LastActivityAt   time.Time          `json:"last_activity_at" doc:"The last message or the closing moment"`
-	CreatedAt        time.Time          `json:"created_at" doc:"When the student accepted the contact request: the conversation starts with it"`
-	ContactSharedAt  *time.Time         `json:"contact_shared_at,omitempty" doc:"The student's view (BE-242): since when this company sees your e-mail; absent while it does not (never shared, or stopped since). May be earlier than created_at (shared in an earlier conversation)"`
+	ConversationID      string             `json:"conversation_id" format:"uuid"`
+	ContactRequestID    string             `json:"contact_request_id,omitempty" format:"uuid" doc:"The accepted contact request it started from (absent once that request's retention deleted it)"`
+	Company             *ContactCompanyDTO `json:"company,omitempty" doc:"The student's view: the company"`
+	StudentUserID       string             `json:"student_user_id,omitempty" format:"uuid" doc:"The company's view: the student (getCompanyStudentProfile while the level 3 grant lasts)"`
+	StudentName         *StudentNameDTO    `json:"student_name,omitempty" doc:"The company's view (BE-162b): the student's name while the company sees the student at level 3 (the accepted request's grant, not revoked or suspended); absent otherwise"`
+	Subject             string             `json:"subject,omitempty" doc:"The subject of the contact request it started from (absent once that request's retention deleted it)"`
+	Status              string             `json:"status" enum:"open,closed"`
+	ClosedBy            string             `json:"closed_by,omitempty" enum:"student,company" doc:"Who closed it"`
+	ClosedAt            *time.Time         `json:"closed_at,omitempty"`
+	CanSend             bool               `json:"can_send" doc:"The caller may write now (an open conversation, an active company; on the company's side fewer than 5 messages since the student's last one)"`
+	RemainingUnanswered *int               `json:"remaining_unanswered,omitempty" minimum:"0" doc:"The company's view only (BE-266): how many more messages the company may send before the student answers (0: it waits for the reply; can_send also weighs the conversation's and the company's status)"`
+	Muted               bool               `json:"muted" doc:"The caller muted its notices"`
+	UnreadCount         int                `json:"unread_count" doc:"The other side's messages after the caller's read marker"`
+	LastReadID          string             `json:"last_read_message_id,omitempty" format:"uuid" doc:"The caller's read marker (never shown to the other side)"`
+	LastMessage         *MessageDTO        `json:"last_message,omitempty"`
+	LastActivityAt      time.Time          `json:"last_activity_at" doc:"The last message or the closing moment"`
+	CreatedAt           time.Time          `json:"created_at" doc:"When the student accepted the contact request: the conversation starts with it"`
+	ContactSharedAt     *time.Time         `json:"contact_shared_at,omitempty" doc:"The student's view (BE-242): since when this company sees your e-mail; absent while it does not (never shared, or stopped since). May be earlier than created_at (shared in an earlier conversation)"`
 }
 
 // StudentNameDTO is a student's name as a company sees it at level 3
@@ -86,6 +87,8 @@ func ToConversationDTO(v ConversationView, callerID string) ConversationDTO {
 	}
 	if v.Side == SideCompany {
 		d.StudentUserID = c.StudentUserID.String()
+		left := c.CompanyRemaining()
+		d.RemainingUnanswered = &left
 		if n := v.StudentName; n != nil {
 			d.StudentName = &StudentNameDTO{FirstName: n.FirstName, LastName: n.LastName}
 		}

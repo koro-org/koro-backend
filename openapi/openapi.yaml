@@ -5032,6 +5032,11 @@ components:
         muted:
           description: The caller muted its notices
           type: boolean
+        remaining_unanswered:
+          description: "The company's view only (BE-266): how many more messages the company may send before the student answers (0: it waits for the reply; can_send also weighs the conversation's and the company's status)"
+          format: int64
+          minimum: 0
+          type: integer
         status:
           enum:
             - open

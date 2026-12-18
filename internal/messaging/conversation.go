@@ -31,6 +31,14 @@ const (
 	MaxCompanyUnanswered = 5
 )
 
+// CompanyRemaining is how many more messages the company may send in c
+// before the student answers (MaxCompanyUnanswered less its unanswered
+// run; never below zero). The one place of the rule: canSend and the
+// company's remaining_unanswered (BE-266) both read it.
+func (c Conversation) CompanyRemaining() int {
+	return max(MaxCompanyUnanswered-c.CompanyUnanswered, 0)
+}
+
 // Party is the side a caller acts on: the company's path names its org
 // (/orgs/{org_id}/conversations…), the student's path is /me.
 type Party struct {
@@ -303,7 +311,7 @@ func canSend(c Conversation, side Side, company orgs.OrgSummary, found bool) err
 	default: // closed (pending_review cannot hold an accepted request)
 		return ErrConversationClosed
 	}
-	if side == SideCompany && c.CompanyUnanswered >= MaxCompanyUnanswered {
+	if side == SideCompany && c.CompanyRemaining() == 0 {
 		return ErrAwaitingReply
 	}
 	return nil

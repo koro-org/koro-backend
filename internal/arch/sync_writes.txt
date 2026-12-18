@@ -21,6 +21,10 @@ events    -> consent.Recorder.Record
 # acceptTerms records a new version's acceptance under the account row lock. Not a consent: the
 # terms_acceptances ledger is separate from consents (Kurul 2026/347).
 identity  -> consent.TermsLedger.RecordTerms
+# BE-267 (T-465; rationale for 01 §6.3 in the BE-267 ticket's doc patch): the unverified account cleanup
+# cancels the İYS submissions that waited for the address in the tombstone's transaction, so an erased
+# account never keeps a submission that could still reach İYS, and a rolled back batch cancels nothing.
+identity  -> consent.IYSHolds.CancelHeldIYS
 
 # Targeted post publication (feed) and dispatch quota (outreach).
 feed      -> entitlements.Entitlements.Consume

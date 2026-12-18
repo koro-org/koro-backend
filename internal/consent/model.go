@@ -255,19 +255,28 @@ func (c Consent) clone() Consent {
 
 // SubmissionStatus is iys_submissions.status.
 //
+//	held ──► pending        the recipient verified the address (released; BE-267)
+//	  ╲
+//	   ► cancelled          the account was erased first, or a later act superseded it (terminal)
 //	pending ──► sent        İYS accepted the record (terminal)
 //	   │   ╲
 //	   │    ► skipped       no real İYS client configured (terminal; dev)
 //	   ▼
 //	failed ──► sent | failed | skipped   (retried by the task and consent.iys_reconcile)
+//
+// A submission of an account whose address nobody has verified yet is
+// written held (and a pending or failed one found so is held again): it
+// never reaches İYS until the address is verified (BE-267, T-465).
 type SubmissionStatus string
 
 // Submission statuses.
 const (
-	SubmissionPending SubmissionStatus = "pending"
-	SubmissionSent    SubmissionStatus = "sent"
-	SubmissionFailed  SubmissionStatus = "failed"
-	SubmissionSkipped SubmissionStatus = "skipped"
+	SubmissionPending   SubmissionStatus = "pending"
+	SubmissionSent      SubmissionStatus = "sent"
+	SubmissionFailed    SubmissionStatus = "failed"
+	SubmissionSkipped   SubmissionStatus = "skipped"
+	SubmissionHeld      SubmissionStatus = "held"
+	SubmissionCancelled SubmissionStatus = "cancelled"
 )
 
 // open reports whether the submission still has to reach İYS.

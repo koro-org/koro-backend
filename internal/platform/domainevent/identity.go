@@ -12,6 +12,7 @@ const (
 	TopicIdentityEmailTokenIssued  = "identity.email_token_issued"
 	TopicIdentityNewSignInDetected = "identity.new_sign_in_detected"
 	TopicUserEduVerified           = "user.edu_verified"
+	TopicUserEmailVerified         = "user.email_verified"
 	TopicUserEduVerificationLapsed = "user.edu_verification_lapsed"
 	TopicUserActiveDay             = "user.active_day"
 )
@@ -20,6 +21,7 @@ var _ = register(
 	spec("identity", Outbox, IdentityEmailTokenIssued{}),
 	spec("identity", Outbox, IdentityNewSignInDetected{}),
 	spec("identity", Outbox, UserEduVerified{}),
+	spec("identity", Outbox, UserEmailVerified{}),
 	spec("identity", Outbox, UserEduVerificationLapsed{}),
 	spec("identity", AfterCommit, UserActiveDay{}),
 )
@@ -58,6 +60,17 @@ type UserEduVerified struct {
 
 // Topic implements Payload.
 func (UserEduVerified) Topic() string { return TopicUserEduVerified }
+
+// UserEmailVerified: the owner of an account proved its e-mail address
+// for the first time (pending_email → active: confirmEmail or a password
+// reset), in that transaction (BE-267). consent sends the İYS submissions
+// that waited for a verified address.
+type UserEmailVerified struct {
+	UserID uuid.UUID `json:"user_id"`
+}
+
+// Topic implements Payload.
+func (UserEmailVerified) Topic() string { return TopicUserEmailVerified }
 
 // UserEduVerificationLapsed: a verification expired (identity.edu_expire).
 type UserEduVerificationLapsed struct {

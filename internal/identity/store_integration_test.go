@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -60,6 +61,7 @@ type pgIdentity struct {
 	cc      consent.Notice
 	der     *crypto.Deriver
 	build   func(t *testing.T, out outbox.Writer, opts ...func(*identity.Deps)) identity.Service
+	mod     identity.Module // the module of the last build
 }
 
 func newPGIdentity(t *testing.T) *pgIdentity {
@@ -119,6 +121,7 @@ func newPGIdentity(t *testing.T) *pgIdentity {
 		if err != nil {
 			t.Fatal(err)
 		}
+		p.mod = m
 		return m.Service
 	}
 	return p
@@ -211,6 +214,75 @@ func TestRegister_Postgres_UserAndConsentCommitTogether(t *testing.T) {
 
 // TestBootstrapAdmin_Postgres: the bootstrap rows pass the 02 §5.7 CHECKs
 // and a re-run changes nothing; the roles are in effect (06 H-33).
+// flakyHolds cancels through consent and then fails when err is set: the
+// cancellation must roll back with the batch.
+type flakyHolds struct {
+	identity.IYSHolds
+	mu  sync.Mutex
+	err error
+}
+
+func (f *flakyHolds) CancelHeldIYS(ctx context.Context, ids []uuid.UUID) (int, error) {
+	n, err := f.IYSHolds.CancelHeldIYS(ctx, ids)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err == nil && f.err != nil {
+		return 0, f.err
+	}
+	return n, err
+}
+
+// TestUnverifiedCleanup_Postgres_CancelsHeldIYSWithTheTombstone (BE-267,
+// T-465): a registration's commercial consent waits for the address
+// (held); the unverified account cleanup cancels it in the tombstone's
+// transaction — a batch that fails after the cancellation rolls back both
+// (the account stays pending, the submission held), the next run erases
+// the account and cancels the submission together. The consent stays.
+func TestUnverifiedCleanup_Postgres_CancelsHeldIYSWithTheTombstone(t *testing.T) {
+	t.Parallel()
+	p := newPGIdentity(t)
+	ctx := t.Context()
+	holds, rec := &flakyHolds{IYSHolds: p.consent, err: errors.New("the batch failed after the cancellation")}, &destructionRec{}
+	svc := p.build(t, nil, func(d *identity.Deps) { d.Destructions, d.IYSHolds = rec, holds })
+	if err := svc.Register(ctx, authz.Anonymous(), p.registration("bot@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	id, found, err := svc.FindByEmail(ctx, "bot@example.com")
+	if err != nil || !found {
+		t.Fatalf("account: %v %v", found, err)
+	}
+	subs := func(status string) int {
+		t.Helper()
+		return p.count(t, `SELECT count(*) FROM iys_submissions s JOIN consents c ON c.id = s.consent_id
+			WHERE c.user_id = $1 AND s.status = $2`, id, status)
+	}
+	if subs("held") != 1 {
+		t.Fatalf("held submissions = %d, want the registration's commercial consent waiting", subs("held"))
+	}
+	job := p.mod.UnverifiedAccountJobs(nil)[0]
+	p.clk.Advance(identity.UnverifiedAccountRetention + time.Hour)
+	if err := job.Handle(ctx); !errors.Is(err, holds.err) {
+		t.Fatalf("cleanup = %v, want the batch's failure", err)
+	}
+	if p.count(t, `SELECT count(*) FROM users WHERE id = $1 AND status = 'pending_email'`, id) != 1 || subs("held") != 1 ||
+		len(rec.all()) != 0 {
+		t.Fatal("a failed batch kept its tombstone, its cancellation or its destruction record")
+	}
+	holds.mu.Lock()
+	holds.err = nil
+	holds.mu.Unlock()
+	if err := job.Handle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p.count(t, `SELECT count(*) FROM users WHERE id = $1 AND status = 'erased'`, id) != 1 || subs("held") != 0 ||
+		subs("cancelled") != 1 || len(rec.all()) != 1 {
+		t.Fatal("the cleanup did not erase the account and cancel its submission together")
+	}
+	if p.count(t, `SELECT count(*) FROM consents WHERE user_id = $1 AND action = 'granted'`, id) != 1 {
+		t.Fatal("the cleanup changed the consent ledger")
+	}
+}
+
 func TestBootstrapAdmin_Postgres(t *testing.T) {
 	t.Parallel()
 	d := testutil.NewDB(t)

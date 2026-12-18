@@ -12,6 +12,8 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
+	"koro/internal/platform/domainevent"
+	"koro/internal/platform/outbox"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/token"
 )
@@ -323,7 +325,9 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 		}
 		now := s.now()
 		if cur.Status == StatusPendingEmail {
-			cur.Status, cur.EmailVerifiedAt = StatusActive, &now
+			if err := s.verifyAddress(ctx, &cur, now); err != nil {
+				return err
+			}
 		}
 		n, err := s.setPassword(ctx, cur, hash, nil, now)
 		if err != nil {
@@ -371,6 +375,16 @@ func (s *service) ConfirmEmail(ctx context.Context, a authz.Actor, raw string) e
 	return nil
 }
 
+// verifyAddress activates the pending_email account u at now: its address
+// is proven (email_verified_at) and user.email_verified is written in the
+// caller's transaction (BE-267: consent then sends the İYS submissions that
+// waited for a verified address). The caller saves u. The operator's
+// bootstrap (CLI, no outbox) is left to consent.iys_reconcile.
+func (s *service) verifyAddress(ctx context.Context, u *User, now time.Time) error {
+	u.Status, u.EmailVerifiedAt = StatusActive, &now
+	return outbox.Emit(ctx, s.d.Outbox, domainevent.UserEmailVerified{UserID: u.ID}, resourceUser, u.ID)
+}
+
 // confirmEmailTx consumes the account_email token t and activates its
 // account with the student verification edu, in one transaction.
 func (s *service) confirmEmailTx(ctx context.Context, t EmailToken, edu signupEdu) (*EduRecord, error) {
@@ -382,8 +396,9 @@ func (s *service) confirmEmailTx(ctx context.Context, t EmailToken, edu signupEd
 		}
 		meta := map[string]any{"token_id": t.ID.String()}
 		if u.Status == StatusPendingEmail {
-			now := s.now()
-			u.Status, u.EmailVerifiedAt = StatusActive, &now
+			if err := s.verifyAddress(ctx, &u, s.now()); err != nil {
+				return err
+			}
 			if err := s.users().UpdateUser(ctx, u); err != nil {
 				return err
 			}

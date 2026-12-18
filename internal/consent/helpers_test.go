@@ -69,26 +69,64 @@ func (a *auditRec) of(action string) []audit.Event {
 	return out
 }
 
+// fakeRecipients is identity's view of the İYS recipients (BE-267): every
+// user's address is verified unless set otherwise.
+type fakeRecipients struct {
+	mu     sync.Mutex
+	states map[uuid.UUID]consent.RecipientState
+	fail   error
+	calls  int
+}
+
+func (f *fakeRecipients) set(id uuid.UUID, st consent.RecipientState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.states == nil {
+		f.states = map[uuid.UUID]consent.RecipientState{}
+	}
+	f.states[id] = st
+}
+
+func (f *fakeRecipients) RecipientStates(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]consent.RecipientState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	out := make(map[uuid.UUID]consent.RecipientState, len(ids))
+	for _, id := range ids {
+		st, ok := f.states[id]
+		if !ok {
+			st = consent.RecipientVerified
+		}
+		out[id] = st
+	}
+	return out, nil
+}
+
 // env is a consent module over in-memory stores (05 §13.2).
 type env struct {
-	clk   *clock.Fake
-	store consent.Store
-	out   *outbox.Mem
-	audit *auditRec
-	iys   *consent.FakeIYS
-	mod   consent.Module
-	svc   consent.Service
+	clk        *clock.Fake
+	store      consent.Store
+	out        *outbox.Mem
+	audit      *auditRec
+	iys        *consent.FakeIYS
+	recipients *fakeRecipients
+	mod        consent.Module
+	svc        consent.Service
 }
 
 func newEnv(t *testing.T, opts ...func(*consent.Deps)) *env {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC))
-	e := &env{clk: clk, store: consent.NewMemStore(clk.Now), out: outbox.NewMem(clk), iys: &consent.FakeIYS{}}
+	e := &env{clk: clk, store: consent.NewMemStore(clk.Now), out: outbox.NewMem(clk), iys: &consent.FakeIYS{},
+		recipients: &fakeRecipients{}}
 	e.audit = &auditRec{svc: audit.New(audit.Deps{Store: audit.NewMemStore(), Tx: db.NopTx{}, Clock: clk, Log: obs.Discard()}).Service}
 	d := consent.Deps{
 		Store: e.store, Tx: db.NopTx{}, Outbox: e.out, Audit: e.audit, Clock: clk, Log: obs.Discard(),
 		Idempotency: idempotency.New(idempotency.Deps{Tx: db.NopTx{}, Store: idempotency.NewMemStore(), Clock: clk, Log: obs.Discard()}),
-		Reauth:      fakeReauth{}, IYS: e.iys,
+		Reauth:      fakeReauth{}, IYS: e.iys, Recipients: e.recipients,
 	}
 	for _, o := range opts {
 		o(&d)

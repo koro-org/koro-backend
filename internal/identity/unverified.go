@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 	"uuid"
 
@@ -25,9 +26,10 @@ import (
 // missing) policy skips the run (ErrRetentionOff).
 //
 // İYS (BE-267): the cleanup neither skips an account with a commercial
-// consent nor withdraws it. With BE-267 an unverified address's İYS
-// submission waits for the verification and is cancelled with the
-// tombstone, so no ONAY went and no RET is due; a withdrawal here would
+// consent nor withdraws it. An unverified address's İYS submission waits
+// for the verification (held) and is cancelled with the tombstone: the
+// batch hands the erased accounts to consent (Deps.IYSHolds) in its own
+// transaction, so no ONAY went and no RET is due; a withdrawal here would
 // queue a RET that cannot be delivered once the address is gone (the
 // same limit as an erasure request, T-159), and skipping would keep the
 // personal data of every bot that ticks the box.
@@ -79,8 +81,9 @@ func (m Module) UnverifiedAccountJobs(retention Retention) []queue.Job {
 }
 
 // eraseUnverified returns the batch step of one cleanup run: the accounts
-// of a batch become tombstones and the run's destruction record row of the
-// batch is written in the same transaction.
+// of a batch become tombstones, consent cancels their waiting İYS
+// submissions (BE-267) and the run's destruction record row of the batch is
+// written, all in the same transaction.
 func (s *service) eraseUnverified() func(ctx context.Context, cutoff time.Time, limit int) (int, error) {
 	run := uuid.NewV7()
 	return func(ctx context.Context, cutoff time.Time, limit int) (int, error) {
@@ -88,9 +91,15 @@ func (s *service) eraseUnverified() func(ctx context.Context, cutoff time.Time, 
 			return 0, errNoDestructions
 		}
 		started := s.now()
-		n, err := s.subjects().EraseUnverified(ctx, cutoff, started, limit)
+		ids, err := s.subjects().EraseUnverified(ctx, cutoff, started, limit)
+		n := len(ids)
 		if err != nil || n == 0 {
 			return n, err
+		}
+		if s.d.IYSHolds != nil {
+			if _, err := s.d.IYSHolds.CancelHeldIYS(ctx, ids); err != nil {
+				return 0, fmt.Errorf("identity: cancel the İYS submissions of erased unverified accounts: %w", err)
+			}
 		}
 		return n, s.d.Destructions.Record(ctx, privacy.Destruction{
 			PolicyCode: PolicyUnverifiedAccount, RunID: run, Module: "identity", Method: privacy.MethodAnonymize, Count: n,

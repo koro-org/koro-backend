@@ -26,6 +26,12 @@
 //     (requires_iys) also get an iys_submissions row; the
 //     consent.submit_iys task delivers it (a no-op for other purposes) and
 //     consent.iys_reconcile (05:30) retries what is still open.
+//   - Only an address its owner verified reaches İYS (iys_hold.go, BE-267,
+//     T-465): the submission of an account still pending_email is written
+//     held; identity's user.email_verified releases it
+//     (consent.submission_released → delivery), an account erased first
+//     cancels it (CancelHeldIYS, or consent.iys_reconcile). The ledger row
+//     itself never waits.
 //   - Every commercial e-mail carries a one-click unsubscribe link
 //     (unsubscribe.go, BE-062, BE-153): an opaque, expiring token per
 //     e-mail whose digest maps to the user and the purpose; following it
@@ -89,6 +95,18 @@ type Checker interface {
 	FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose Purpose) ([]uuid.UUID, error)
 }
 
+// IYSHolds settles the İYS submissions that wait for their recipient to
+// verify the address (BE-267).
+type IYSHolds interface {
+	// CancelHeldIYS cancels the held İYS submissions of userIDs, accounts
+	// erased before their address was verified, in the transaction carried
+	// by ctx (identity's unverified account cleanup). Nothing reached İYS,
+	// so no refusal is sent; the consents stay (proof). It returns how many
+	// it cancelled and is idempotent. consent.iys_reconcile cancels the
+	// rest of any erased account daily.
+	CancelHeldIYS(ctx context.Context, userIDs []uuid.UUID) (int, error)
+}
+
 // Notices returns the texts to show (01 §4.3).
 type Notices interface {
 	// Current returns the published version for key, falling back to
@@ -104,6 +122,7 @@ type Service interface {
 	Checker
 	Notices
 	TermsLedger
+	IYSHolds
 
 	// AdminListNotices is adminListNotices (consent.notice.manage; BE-129):
 	// every version, drafts included, newest first.
@@ -171,6 +190,10 @@ type Deps struct {
 	// IYSRequired is CONSENT_IYS_REQUIRED: refuse to start without a real
 	// İYS client (live operation, H-14).
 	IYSRequired bool
+	// Recipients tells whose address may reach İYS (identity, late bound;
+	// BE-267). nil → no address counts as verified: every commercial
+	// submission waits (held) and New warns when the İYS client is real.
+	Recipients IYSRecipients
 	// IYSFeed and IYSStates read İYS for consent.iys_status_sync (BE-103,
 	// BE-105): the adapter's change feed and its single-state reads. nil →
 	// IYS when it implements the reader (FakeIYS); wire passes the
@@ -264,6 +287,10 @@ func New(d Deps) (Module, error) {
 		d.Log.Warn("iys status reconciliation unavailable: refusals given in İYS do not reach the ledger (T-312)",
 			slog.String("client", d.IYS.Name()))
 	}
+	if d.IYS.Real() && d.Recipients == nil {
+		d.Log.Warn("iys recipients unknown: no address counts as verified, every commercial submission is held (BE-267)",
+			slog.String("client", d.IYS.Name()))
+	}
 	m := Module{Service: s, Privacy: privacyProvider{s: s}, Sweeper: sweeper{retention: d.Store, terms: d.Store, tx: d.Tx}, svc: s}
 	if d.Unsubscribe.enabled() {
 		m.Links = s
@@ -271,10 +298,14 @@ func New(d Deps) (Module, error) {
 	return m, nil
 }
 
-// Subscribe registers the outbox subscription of consent (01 §6.2):
-// consent.recorded → consent.submit_iys on the critical queue (01 §8).
+// Subscribe registers the outbox subscriptions of consent (01 §6.2), all
+// on the critical queue (01 §8): consent.recorded → consent.submit_iys;
+// user.email_verified → consent.release_iys and
+// consent.submission_released → consent.submit_released_iys (BE-267).
 func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(TopicRecorded, SubmitIYSTaskName, m.svc.handleRecorded, outbox.Queue(queue.Critical))
+	r.Subscribe(TopicEmailVerified, ReleaseIYSTaskName, m.svc.handleEmailVerified, outbox.Queue(queue.Critical))
+	r.Subscribe(TopicSubmissionReleased, SubmitReleasedIYSTaskName, m.svc.handleReleased, outbox.Queue(queue.Critical))
 }
 
 // Jobs returns the scheduled jobs of consent (01 §7): consent.iys_reconcile

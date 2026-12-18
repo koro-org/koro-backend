@@ -494,10 +494,65 @@ func (s *memStore) checkSubmission(n Submission) error {
 	}
 	switch n.Status {
 	case SubmissionPending, SubmissionSent, SubmissionFailed, SubmissionSkipped:
+	case SubmissionHeld, SubmissionCancelled: // iys_submissions_held_chk, iys_submissions_cancelled_chk
+		if n.SentAt != nil || n.IYSTransactionID != nil {
+			return errCheck
+		}
 	default:
 		return errCheck
 	}
 	return nil
+}
+
+// userOf returns the user of the consent consentID (the caller holds mu).
+func (s *memStore) userOf(consentID uuid.UUID) (uuid.UUID, bool) {
+	for _, c := range s.consents {
+		if c.ID == consentID {
+			return c.UserID, true
+		}
+	}
+	return uuid.Nil(), false
+}
+
+func (s *memStore) HeldSubmissions(_ context.Context, q HeldQuery) ([]HeldSubmission, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []HeldSubmission
+	for _, id := range slices.SortedFunc(maps.Keys(s.subs), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
+		if q.Limit > 0 && len(out) == q.Limit {
+			break
+		}
+		n := s.subs[id]
+		if n.Status != SubmissionHeld || bytes.Compare(id[:], q.After[:]) <= 0 {
+			continue
+		}
+		user, ok := s.userOf(n.ConsentID)
+		if !ok || (q.UserID != nil && user != *q.UserID) {
+			continue
+		}
+		out = append(out, HeldSubmission{Submission: n, UserID: user})
+	}
+	return out, nil
+}
+
+func (s *memStore) CancelHeld(_ context.Context, userIDs []uuid.UUID, reason string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if utf8.RuneCountInString(reason) > 2000 {
+		return 0, errCheck // iys_submissions_last_error_chk
+	}
+	n := 0
+	for id, sub := range s.subs {
+		user, ok := s.userOf(sub.ConsentID)
+		if sub.Status != SubmissionHeld || !ok || !slices.Contains(userIDs, user) {
+			continue
+		}
+		msg := reason
+		sub.Status, sub.LastError, sub.UpdatedAt = SubmissionCancelled, &msg, s.now()
+		s.subs[id] = sub
+		n++
+	}
+	return n, nil
 }
 
 func (s *memStore) InsertSubmission(_ context.Context, n Submission) error {

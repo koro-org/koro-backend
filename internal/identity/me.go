@@ -300,7 +300,8 @@ func (u User) contact() (c UserContact, ok bool) {
 	if u.Status == StatusErased || u.Email == "" {
 		return UserContact{}, false
 	}
-	return UserContact{ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale}, true
+	return UserContact{ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale,
+		Verified: u.EmailVerifiedAt != nil}, true
 }
 
 // FindByEmail implements Users.

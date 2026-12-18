@@ -538,6 +538,62 @@ func (s gormStore) DueSubmissions(ctx context.Context, before time.Time, after u
 	return out, nil
 }
 
+// heldRow is a held submission with the user of its consent.
+type heldRow struct {
+	Submission `gorm:"embedded"`
+	UserID     uuid.UUID `gorm:"column:user_id"`
+}
+
+// heldCols are the iys_submissions columns of heldRow and the consent's user.
+const heldCols = `s.id, s.consent_id, s.channel, s.status, s.iys_transaction_id, s.attempts, s.last_error, s.sent_at,
+	s.created_at, s.updated_at, c.user_id`
+
+// HeldSubmissions implements Store (index iys_submissions_held_idx; one
+// user's through consents_current_idx).
+//
+// cross-org: delivery rows of the personal ledger (a platform job over
+// every user, or one user's).
+func (s gormStore) HeldSubmissions(ctx context.Context, q HeldQuery) ([]HeldSubmission, error) {
+	tx := db.Conn(ctx, s.orm).Table("iys_submissions s").Select(heldCols).
+		Joins("JOIN consents c ON c.id = s.consent_id").
+		Where("s.status = 'held' AND s.id > ?", q.After)
+	if q.UserID != nil {
+		tx = tx.Where("c.user_id = ?", *q.UserID)
+	}
+	if q.Limit > 0 {
+		tx = tx.Limit(q.Limit)
+	}
+	var rows []heldRow
+	if err := tx.Order("s.id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("consent: held iys submissions: %w", err)
+	}
+	out := make([]HeldSubmission, len(rows))
+	for i, r := range rows {
+		n := r.Submission
+		n.CreatedAt, n.UpdatedAt, n.SentAt = n.CreatedAt.UTC(), n.UpdatedAt.UTC(), db.UTCPtr(n.SentAt)
+		out[i] = HeldSubmission{Submission: n, UserID: r.UserID}
+	}
+	return out, nil
+}
+
+// CancelHeld implements Store, in batches of grantedBatch users.
+//
+// cross-org: delivery rows of the personal ledger addressed by user.
+func (s gormStore) CancelHeld(ctx context.Context, userIDs []uuid.UUID, reason string) (int, error) {
+	ids := sortedIDs(userIDs)
+	n := 0
+	for start := 0; start < len(ids); start += grantedBatch {
+		batch := ids[start:min(start+grantedBatch, len(ids))]
+		res := db.Conn(ctx, s.orm).Exec(`UPDATE iys_submissions SET status = 'cancelled', last_error = ?
+			WHERE status = 'held' AND consent_id IN (SELECT id FROM consents WHERE user_id IN ?)`, reason, batch)
+		if res.Error != nil {
+			return n, fmt.Errorf("consent: cancel held iys submissions: %w", db.Translate(res.Error))
+		}
+		n += int(res.RowsAffected)
+	}
+	return n, nil
+}
+
 // IYSSync implements Store.
 //
 // cross-org: platform state of an İYS channel (no org, no user).

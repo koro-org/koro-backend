@@ -749,12 +749,12 @@ func unverifiedContract(t *testing.T, s identity.Store) {
 	if u, _ := s.User(ctx, unsuspended.ID); u.UnsuspendedAt == nil || !u.UnsuspendedAt.Equal(cutoff) {
 		t.Fatalf("unsuspended_at = %v, want %s", u.UnsuspendedAt, cutoff)
 	}
-	if n, err := s.EraseUnverified(ctx, first.Add(-time.Second), cutoff, 10); err != nil || n != 0 {
-		t.Fatalf("EraseUnverified before every registration = %d, %v", n, err)
+	if ids, err := s.EraseUnverified(ctx, first.Add(-time.Second), cutoff, 10); err != nil || len(ids) != 0 {
+		t.Fatalf("EraseUnverified before every registration = %v, %v", ids, err)
 	}
 	at := cutoff.Add(time.Hour).UTC().Truncate(time.Microsecond)
-	if n, err := s.EraseUnverified(ctx, cutoff, at, 1); err != nil || n != 1 {
-		t.Fatalf("EraseUnverified limit 1 = %d, %v", n, err)
+	if ids, err := s.EraseUnverified(ctx, cutoff, at, 1); err != nil || len(ids) != 1 || ids[0] != oldest.ID {
+		t.Fatalf("EraseUnverified limit 1 = %v, %v; want the oldest account", ids, err)
 	}
 	if u, _ := s.User(ctx, oldest.ID); u.Status != identity.StatusErased || u.Email != "" || u.EmailNormalized != "" ||
 		u.PasswordHash != "" || u.FirstName != "" || u.BirthDate != nil || u.ErasedAt == nil || !u.ErasedAt.Equal(at) {
@@ -763,8 +763,8 @@ func unverifiedContract(t *testing.T, s identity.Store) {
 	if _, err := s.EmailToken(ctx, gone.ID); !errors.Is(err, identity.ErrNotFound) {
 		t.Fatalf("the erased account's token: %v", err)
 	}
-	if n, err := s.EraseUnverified(ctx, cutoff, at, 10); err != nil || n != 1 {
-		t.Fatalf("EraseUnverified = %d, %v; want the second unverified account only", n, err)
+	if ids, err := s.EraseUnverified(ctx, cutoff, at, 10); err != nil || len(ids) != 1 || ids[0] != second.ID {
+		t.Fatalf("EraseUnverified = %v, %v; want the second unverified account only", ids, err)
 	}
 	for id, want := range map[uuid.UUID]identity.Status{second.ID: identity.StatusErased, kept.ID: identity.StatusPendingEmail,
 		unsuspended.ID: identity.StatusPendingEmail, active.ID: identity.StatusActive} {

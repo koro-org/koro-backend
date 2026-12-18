@@ -55,25 +55,26 @@ func TestStore_Contract_Gorm(t *testing.T) {
 // pgEnv is the consent module over PostgreSQL: GORM stores of consent,
 // outbox, audit and idempotency, real transactions.
 type pgEnv struct {
-	d     *db.DB
-	clk   *clock.Fake
-	store consent.Store
-	iys   *consent.FakeIYS
-	mod   consent.Module
-	svc   consent.Service
+	d          *db.DB
+	clk        *clock.Fake
+	store      consent.Store
+	iys        *consent.FakeIYS
+	recipients *fakeRecipients
+	mod        consent.Module
+	svc        consent.Service
 }
 
 func newPGEnv(t *testing.T, opts ...func(*consent.Deps)) *pgEnv {
 	t.Helper()
 	d := testutil.NewDB(t)
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
-	e := &pgEnv{d: d, clk: clk, store: consent.NewGormStore(d.ORM), iys: &consent.FakeIYS{}}
+	e := &pgEnv{d: d, clk: clk, store: consent.NewGormStore(d.ORM), iys: &consent.FakeIYS{}, recipients: &fakeRecipients{}}
 	ob := outbox.New(outbox.Deps{Store: outbox.NewGormStore(d.ORM), Tx: d.Tx, Subs: outbox.NewRegistry(), Queue: queue.NewMem(), Clock: clk, Log: obs.Discard()})
 	deps := consent.Deps{
 		Store: e.store, Tx: d.Tx, Outbox: ob, Clock: clk, Log: obs.Discard(),
 		Audit:       audit.New(audit.Deps{Store: audit.NewGormStore(d.ORM), Tx: d.Tx, Clock: clk, Log: obs.Discard()}).Service,
 		Idempotency: idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: obs.Discard()}),
-		Reauth:      fakeReauth{}, IYS: e.iys,
+		Reauth:      fakeReauth{}, IYS: e.iys, Recipients: e.recipients,
 	}
 	for _, o := range opts {
 		o(&deps)
@@ -278,6 +279,84 @@ func TestIYS_Gorm_DeliverAndReconcile(t *testing.T) {
 	sub, _ = e.store.SubmissionOf(ctx, id)
 	if sub.Status != consent.SubmissionSent || sub.Attempts != 2 || sub.SentAt == nil || sub.LastError != nil {
 		t.Fatalf("after reconcile = %+v", sub)
+	}
+}
+
+// TestIYSHold_Gorm_ReleaseOnceAndCancel (BE-267) runs the hold over
+// PostgreSQL: an unverified recipient's submission is written held in the
+// recording transaction; user.email_verified releases it once (one
+// consent.submission_released outbox row however often the event comes) and it is
+// delivered once; CancelHeldIYS cancels another account's in the caller's
+// transaction (a rollback keeps it held).
+func TestIYSHold_Gorm_ReleaseOnceAndCancel(t *testing.T) {
+	t.Parallel()
+	e := newPGEnv(t)
+	ctx := t.Context()
+	user, bot := insertUser(t, e.d, uuid.NewV7()), insertUser(t, e.d, uuid.NewV7())
+	e.recipients.set(user, consent.RecipientUnverified)
+	e.recipients.set(bot, consent.RecipientUnverified)
+	text := e.consentText(t, consent.PurposeCommercialEmail)
+	id, err := e.svc.Record(ctx, grant(user, text, consent.ChannelWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	botID, err := e.svc.Record(ctx, grant(bot, text, consent.ChannelWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM iys_submissions WHERE consent_id IN ($1, $2) AND status = 'held'`, id, botID); n != 2 {
+		t.Fatalf("held submissions = %d, want 2", n)
+	}
+
+	r := outbox.NewRegistry()
+	e.mod.Subscribe(r)
+	handle := func(topic, name string, ev domainevent.Envelope) {
+		t.Helper()
+		for _, s := range r.For(topic) {
+			if s.Name == name {
+				if err := s.Handle(ctx, ev); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				return
+			}
+		}
+		t.Fatalf("no %s", name)
+	}
+	e.recipients.set(user, consent.RecipientVerified)
+	verified, _ := domainevent.New(domainevent.UserEmailVerified{UserID: user}, "user", user)
+	for range 2 {
+		handle(consent.TopicEmailVerified, consent.ReleaseIYSTaskName, verified)
+	}
+	sub, _ := e.store.SubmissionOf(ctx, id)
+	if sub.Status != consent.SubmissionPending ||
+		e.count(t, `SELECT count(*) FROM outbox WHERE topic = 'consent.submission_released' AND aggregate_id = $1`, sub.ID) != 1 {
+		t.Fatalf("released = %+v, want pending with one consent.submission_released row", sub)
+	}
+	released, _ := domainevent.New(domainevent.ConsentSubmissionReleased{SubmissionID: sub.ID, ConsentID: id}, "iys_submission", sub.ID)
+	for range 2 {
+		handle(consent.TopicSubmissionReleased, consent.SubmitReleasedIYSTaskName, released)
+	}
+	if sub, _ = e.store.SubmissionOf(ctx, id); sub.Status != consent.SubmissionSent || sub.Attempts != 1 || len(e.iys.Sent()) != 1 {
+		t.Fatalf("delivered = %+v, %d records; want sent once", sub, len(e.iys.Sent()))
+	}
+
+	rollback := errors.New("the cleanup batch failed")
+	err = e.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := e.svc.CancelHeldIYS(ctx, []uuid.UUID{bot}); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) || e.count(t, `SELECT count(*) FROM iys_submissions WHERE consent_id = $1 AND status = 'held'`, botID) != 1 {
+		t.Fatalf("a rolled back cancellation = %v; the submission must stay held", err)
+	}
+	if n, err := e.svc.CancelHeldIYS(ctx, []uuid.UUID{bot}); err != nil || n != 1 ||
+		e.count(t, `SELECT count(*) FROM iys_submissions WHERE consent_id = $1 AND status = 'cancelled' AND last_error IS NOT NULL
+			AND sent_at IS NULL`, botID) != 1 {
+		t.Fatalf("CancelHeldIYS = %d, %v", n, err)
+	}
+	if len(e.iys.Sent()) != 1 {
+		t.Fatalf("İYS got %+v", e.iys.Sent())
 	}
 }
 

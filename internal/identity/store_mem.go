@@ -248,7 +248,7 @@ func (m *MemStore) tombstone(u User, at time.Time) {
 }
 
 // EraseUnverified implements Store (BE-265; no row locks to skip in memory).
-func (m *MemStore) EraseUnverified(_ context.Context, cutoff, at time.Time, limit int) (int, error) {
+func (m *MemStore) EraseUnverified(_ context.Context, cutoff, at time.Time, limit int) ([]uuid.UUID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	recent := map[uuid.UUID]bool{}
@@ -266,6 +266,7 @@ func (m *MemStore) EraseUnverified(_ context.Context, cutoff, at time.Time, limi
 	}
 	oldestFirst(due)
 	due = due[:min(len(due), max(limit, 0))]
+	ids := make([]uuid.UUID, 0, len(due))
 	for _, d := range due {
 		for tid, t := range m.tokens {
 			if t.UserID == d.id {
@@ -273,8 +274,9 @@ func (m *MemStore) EraseUnverified(_ context.Context, cutoff, at time.Time, limi
 			}
 		}
 		m.tombstone(m.users[d.id], at)
+		ids = append(ids, d.id)
 	}
-	return len(due), nil
+	return ids, nil
 }
 
 // InsertSession implements Store.

@@ -196,17 +196,20 @@ const eraseUnverifiedSQL = `WITH due AS (
 	), tokens AS (
 		DELETE FROM email_tokens t USING due WHERE t.user_id = due.id
 	)
-	UPDATE users SET ` + tombstoneSet + ` FROM due WHERE users.id = due.id AND users.status = 'pending_email'`
+	UPDATE users SET ` + tombstoneSet + ` FROM due WHERE users.id = due.id AND users.status = 'pending_email'
+	RETURNING users.id`
 
 // EraseUnverified implements Store.
 //
 // cross-org: accounts belong to no org.
-func (s gormStore) EraseUnverified(ctx context.Context, cutoff, at time.Time, limit int) (int, error) {
-	res := db.Conn(ctx, s.orm).Exec(eraseUnverifiedSQL, map[string]any{"cutoff": cutoff, "at": at, "limit": max(limit, 0)})
-	if res.Error != nil {
-		return 0, fmt.Errorf("identity: erase unverified accounts: %w", db.Translate(res.Error))
+func (s gormStore) EraseUnverified(ctx context.Context, cutoff, at time.Time, limit int) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := db.Conn(ctx, s.orm).Raw(eraseUnverifiedSQL, map[string]any{"cutoff": cutoff, "at": at, "limit": max(limit, 0)}).
+		Scan(&ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("identity: erase unverified accounts: %w", db.Translate(err))
 	}
-	return int(res.RowsAffected), nil
+	return ids, nil
 }
 
 // sessionCols are the selected sessions columns; ip is read as host text.

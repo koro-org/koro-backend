@@ -164,8 +164,8 @@ func snake(field string) string {
 func TestDomainevent_NamesFollowTheTopic(t *testing.T) {
 	t.Parallel()
 	cat := domainevent.Catalog()
-	if len(cat) != 74 {
-		t.Fatalf("catalog has %d topics, want the 74 of 01 §6.2", len(cat))
+	if len(cat) != 76 {
+		t.Fatalf("catalog has %d topics, want the 76 of 01 §6.2", len(cat))
 	}
 	for _, s := range cat {
 		typ := reflect.TypeOf(s.Payload)

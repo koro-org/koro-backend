@@ -75,7 +75,10 @@ func (s *service) noSubmission(ctx context.Context, p domainevent.ConsentRecorde
 // no external I/O in a transaction) and records the outcome on the locked
 // row. It is idempotent: a submission that is no longer open is left alone.
 // A failed delivery returns the error so the task is retried with back-off;
-// consent.iys_reconcile picks up whatever stays open.
+// consent.iys_reconcile picks up whatever stays open. A submission whose
+// recipient has not verified the address is held instead and nothing is
+// sent (BE-267; the hold of the recording transaction is the rule, this is
+// its second line).
 func (s *service) deliver(ctx context.Context, sub Submission) error {
 	if !sub.Status.open() {
 		return nil
@@ -83,6 +86,13 @@ func (s *service) deliver(ctx context.Context, sub Submission) error {
 	c, err := s.consentOf(ctx, sub.ConsentID)
 	if err != nil {
 		return err
+	}
+	st, err := s.recipientState(ctx, c.UserID)
+	if err != nil {
+		return err
+	}
+	if st == RecipientUnverified {
+		return s.hold(ctx, sub, c)
 	}
 	var (
 		receipt IYSReceipt
@@ -160,7 +170,9 @@ func (s *service) consentOf(ctx context.Context, id uuid.UUID) (Consent, error) 
 }
 
 // reconcileJob is consent.iys_reconcile (01 §7): every pending or failed
-// submission untouched for ReconcileGrace is delivered again.
+// submission untouched for ReconcileGrace is delivered again, and every
+// held one is settled by its recipient's state (BE-267: verified →
+// released, erased → cancelled, unverified → still held).
 func (s *service) reconcileJob() queue.Job {
 	return queue.Job{
 		Name: ReconcileJobName, Cron: reconcileCron, Queue: queue.Default, Unique: reconcileUnique,
@@ -191,10 +203,12 @@ func (s *service) reconcile(ctx context.Context) error {
 			break
 		}
 	}
+	held, err := s.settleHeld(ctx, nil)
 	level := slog.LevelInfo
-	if failed > 0 {
+	if failed > 0 || err != nil {
 		level = slog.LevelWarn
 	}
-	s.d.Log.LogAttrs(ctx, level, "iys reconcile done", slog.Int("delivered", sent), slog.Int("failed", failed))
-	return nil
+	s.d.Log.LogAttrs(ctx, level, "iys reconcile done", slog.Int("delivered", sent), slog.Int("failed", failed),
+		slog.Int("released", held.released), slog.Int("cancelled", held.cancelled), slog.Int("held", held.kept))
+	return err
 }

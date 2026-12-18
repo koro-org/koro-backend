@@ -69,7 +69,9 @@ import (
 // identity (L4, built after consent) in both directions (delivery and
 // status reads: user → address; the change feed: address → user):
 // iysRecipients reads c.identity.svc when called, so no identity code is
-// touched here.
+// touched here. It also tells consent whose address is verified
+// (consent.IYSRecipients, BE-267): an address nobody proved never reaches
+// İYS, neither as a delivery nor as a status read.
 //
 // Consumers adapt svc to their own ports: consent.Recorder (identity
 // registration, students privacy settings, events form consent fields:
@@ -119,25 +121,37 @@ func (l lateTermsWatcher) TermsPublished(ctx context.Context, noticeID uuid.UUID
 }
 
 // iysRecipients resolves İYS recipients for the adapters (their
-// Recipients interfaces) over identity's Users (Contact, FindByEmail) at
-// call time (worker only). identity holds e-mail addresses only, so the
-// MESAJ and ARAMA types have no recipient.
+// Recipients interfaces) over identity's Users (Contact, ContactMany,
+// FindByEmail) at call time, and tells consent whose address is verified
+// (consent.IYSRecipients; BE-267). identity holds e-mail addresses only,
+// so the MESAJ and ARAMA types have no recipient.
 type iysRecipients struct{ c *container }
 
 var (
-	_ official.Recipients = iysRecipients{}
-	_ iysfake.Recipients  = iysRecipients{}
-	_ netgsm.Recipients   = iysRecipients{}
+	_ official.Recipients   = iysRecipients{}
+	_ iysfake.Recipients    = iysRecipients{}
+	_ netgsm.Recipients     = iysRecipients{}
+	_ consent.IYSRecipients = iysRecipients{}
 )
 
-// Recipient returns the e-mail address of a live user.
+// users is identity's user directory, read at call time.
+func (r iysRecipients) users() (identity.Users, error) {
+	if r.c.identity.svc == nil {
+		return nil, errors.New("consent: identity is not wired (İYS recipient)")
+	}
+	return r.c.identity.svc, nil
+}
+
+// Recipient returns the e-mail address of a live user whose owner verified
+// it; an address nobody proved yet is no recipient (BE-267: consent holds
+// such a submission, so this is the last line).
 func (r iysRecipients) Recipient(ctx context.Context, userID uuid.UUID, t iys.Type) (string, error) {
 	if t != iys.Email {
 		return "", fmt.Errorf("%w: identity holds no phone numbers (type %s)", iys.ErrRecipientGone, t)
 	}
-	users := r.c.identity.svc
-	if users == nil {
-		return "", errors.New("consent: identity is not wired (İYS recipient)")
+	users, err := r.users()
+	if err != nil {
+		return "", err
 	}
 	contact, err := users.Contact(ctx, userID)
 	switch {
@@ -145,19 +159,49 @@ func (r iysRecipients) Recipient(ctx context.Context, userID uuid.UUID, t iys.Ty
 		return "", iys.ErrRecipientGone // erased before the delivery (T-159)
 	case err != nil:
 		return "", err
+	case !contact.Verified:
+		return "", fmt.Errorf("%w: the address is not verified yet", iys.ErrRecipientGone)
 	}
 	return contact.Email, nil
 }
 
+// RecipientStates implements consent.IYSRecipients: identity's live
+// accounts are verified or not by email_verified_at; an unknown or erased
+// one is gone. It reads in the transaction ctx carries (the registration
+// records its consents in the account's transaction).
+func (r iysRecipients) RecipientStates(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]consent.RecipientState, error) {
+	users, err := r.users()
+	if err != nil {
+		return nil, err
+	}
+	contacts, err := users.ContactMany(ctx, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]consent.RecipientState, len(userIDs))
+	for _, id := range userIDs {
+		switch c, ok := contacts[id]; {
+		case !ok:
+			out[id] = consent.RecipientGone
+		case c.Verified:
+			out[id] = consent.RecipientVerified
+		default:
+			out[id] = consent.RecipientUnverified
+		}
+	}
+	return out, nil
+}
+
 // User returns the live account of an address (an erased account is no
-// user any more).
+// user any more). An unverified account's address maps too: a refusal
+// given in İYS only withdraws (BE-267).
 func (r iysRecipients) User(ctx context.Context, t iys.Type, address string) (uuid.UUID, error) {
 	if t != iys.Email {
 		return uuid.Nil(), iys.ErrRecipientGone
 	}
-	users := r.c.identity.svc
-	if users == nil {
-		return uuid.Nil(), errors.New("consent: identity is not wired (İYS recipient)")
+	users, err := r.users()
+	if err != nil {
+		return uuid.Nil(), err
 	}
 	id, found, err := users.FindByEmail(ctx, address)
 	switch {
@@ -351,6 +395,7 @@ func (w *consentWiring) build(c *container) error {
 		Store: store, Tx: tx, Outbox: c.infra.outbox, Audit: c.audit.svc, Idempotency: c.infra.idempotency,
 		Clock: c.infra.clock, Log: c.infra.log.With("module", "consent"),
 		Reauth: lateReauth{w: w}, IYS: client, IYSFeed: feed, IYSStates: states, IYSPush: push, IYSRequired: cfg.IYSRequired,
+		Recipients:    iysRecipients{c: c},
 		IYSSyncMaxAge: cfg.IYSSyncMaxAge,
 		Unsubscribe:   consent.UnsubscribeConfig{BaseURL: cfg.UnsubscribeBaseURL, TTL: cfg.UnsubscribeTTL, Deriver: deriver},
 		TermsWatch:    lateTermsWatcher{w: w},
@@ -368,7 +413,9 @@ func (w *consentWiring) build(c *container) error {
 	return nil
 }
 
-// tasks: consent.recorded → consent.submit_iys (critical); the
+// tasks: consent.recorded → consent.submit_iys (critical); BE-267:
+// user.email_verified → consent.release_iys and
+// consent.submission_released → consent.submit_released_iys (critical); the
 // consent.iys_reconcile job (05:30, default), with an İYS client that
 // reads İYS consent.iys_status_sync (hourly :20, default; BE-103, BE-105),
 // with the Netgsm adapter its backup check consent.iys_netgsm_recheck

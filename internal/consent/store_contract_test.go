@@ -741,6 +741,95 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 			t.Fatalf("DueSubmissions before any update = %+v", early)
 		}
 	})
+
+	// BE-267: held submissions wait for a verified address; they are paged
+	// with their consent's user, released through Lock/Update and
+	// cancelled per user. Neither held nor cancelled carries İYS's answer.
+	t.Run("held iys submissions", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		ctx := t.Context()
+		u1, u2 := w.user(t), w.user(t)
+		held := func(u uuid.UUID, status consent.SubmissionStatus) consent.Submission {
+			t.Helper()
+			c := consent.Consent{ID: uuid.NewV7(), UserID: u, PurposeCode: email, Action: consent.Withdrawn,
+				ScopeType: consent.ScopeNone, Channel: consent.ChannelEmailLink, OccurredAt: base}
+			if err := w.s.InsertConsent(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			n := consent.Submission{ID: uuid.NewV7(), ConsentID: c.ID, Channel: consent.IYSEmail, Status: status}
+			if err := w.s.InsertSubmission(ctx, n); err != nil {
+				t.Fatalf("insert %s: %v", status, err)
+			}
+			return n
+		}
+		a, b, c, open := held(u1, consent.SubmissionHeld), held(u2, consent.SubmissionHeld), held(u1, consent.SubmissionHeld),
+			held(u1, consent.SubmissionPending)
+
+		all, err := w.s.HeldSubmissions(ctx, consent.HeldQuery{Limit: 10})
+		if err != nil || len(all) != 3 || all[0].ID != a.ID || all[1].ID != b.ID || all[2].ID != c.ID ||
+			all[0].UserID != u1 || all[1].UserID != u2 || all[0].Status != consent.SubmissionHeld || all[0].CreatedAt.IsZero() {
+			t.Fatalf("HeldSubmissions = %+v, %v", all, err)
+		}
+		page, _ := w.s.HeldSubmissions(ctx, consent.HeldQuery{After: a.ID, Limit: 1})
+		if len(page) != 1 || page[0].ID != b.ID {
+			t.Fatalf("HeldSubmissions after the first, limit 1 = %+v", page)
+		}
+		mine, _ := w.s.HeldSubmissions(ctx, consent.HeldQuery{UserID: &u1, Limit: 10})
+		if len(mine) != 2 || mine[0].ID != a.ID || mine[1].ID != c.ID {
+			t.Fatalf("HeldSubmissions of one user = %+v", mine)
+		}
+		if due, _ := w.s.DueSubmissions(ctx, time.Now().Add(time.Hour), uuid.Nil(), 10); len(due) != 1 || due[0].ID != open.ID {
+			t.Fatalf("DueSubmissions = %+v: a held submission is never due", due)
+		}
+
+		// Release: held → pending under the row lock.
+		err = w.tx.WithTx(ctx, func(ctx context.Context) error {
+			n, err := w.s.LockSubmission(ctx, c.ID)
+			if err != nil {
+				return err
+			}
+			n.Status = consent.SubmissionPending
+			return w.s.UpdateSubmission(ctx, n)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, sentAt := "iys-tx-9", base
+		for name, bad := range map[string]consent.Submission{
+			"held with a transaction":  {ID: a.ID, ConsentID: a.ConsentID, Channel: consent.IYSEmail, Status: consent.SubmissionHeld, IYSTransactionID: &tx},
+			"held with sent_at":        {ID: a.ID, ConsentID: a.ConsentID, Channel: consent.IYSEmail, Status: consent.SubmissionHeld, SentAt: &sentAt},
+			"cancelled with sent_at":   {ID: a.ID, ConsentID: a.ConsentID, Channel: consent.IYSEmail, Status: consent.SubmissionCancelled, SentAt: &sentAt},
+			"cancelled with a receipt": {ID: a.ID, ConsentID: a.ConsentID, Channel: consent.IYSEmail, Status: consent.SubmissionCancelled, IYSTransactionID: &tx},
+		} {
+			if err := w.s.UpdateSubmission(ctx, bad); !errors.Is(err, problem.ErrValidation) {
+				t.Errorf("%s = %v, want 422 (iys_submissions_held_chk / iys_submissions_cancelled_chk)", name, err)
+			}
+		}
+
+		n, err := w.s.CancelHeld(ctx, []uuid.UUID{u1, u1, uuid.NewV7()}, "cancelled: test")
+		if err != nil || n != 1 {
+			t.Fatalf("CancelHeld = %d, %v; want u1's one held submission", n, err)
+		}
+		got, _ := w.s.SubmissionOf(ctx, a.ConsentID)
+		if got.Status != consent.SubmissionCancelled || got.LastError == nil || *got.LastError != "cancelled: test" ||
+			got.UpdatedAt.Before(got.CreatedAt) {
+			t.Fatalf("cancelled = %+v", got)
+		}
+		for _, n := range []consent.Submission{b, c, open} {
+			cur, _ := w.s.SubmissionOf(ctx, n.ConsentID)
+			if want := map[uuid.UUID]consent.SubmissionStatus{b.ID: consent.SubmissionHeld, c.ID: consent.SubmissionPending,
+				open.ID: consent.SubmissionPending}[n.ID]; cur.Status != want {
+				t.Fatalf("submission %s = %s, want %s", n.ID, cur.Status, want)
+			}
+		}
+		if n, err := w.s.CancelHeld(ctx, []uuid.UUID{u1}, "cancelled: test"); err != nil || n != 0 {
+			t.Fatalf("second CancelHeld = %d, %v", n, err)
+		}
+		if rest, _ := w.s.HeldSubmissions(ctx, consent.HeldQuery{Limit: 10}); len(rest) != 1 || rest[0].ID != b.ID {
+			t.Fatalf("held after the cancellation = %+v", rest)
+		}
+	})
 }
 
 func TestStore_Contract_Mem(t *testing.T) {

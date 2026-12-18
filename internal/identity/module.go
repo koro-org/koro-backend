@@ -90,13 +90,16 @@ type UserSummary struct {
 }
 
 // UserContact is the address of a user, for the worker/notification path
-// only (01 §5.3).
+// only (01 §5.3). Verified: the owner proved the address (email_verified_at
+// is set); an account still pending_email has an address nobody proved
+// (BE-267: İYS gets only a verified one).
 type UserContact struct {
 	ID        uuid.UUID
 	Email     string
 	FirstName string
 	LastName  string
 	Locale    string
+	Verified  bool
 }
 
 // Users is the user directory of other modules (01 §4.6).
@@ -409,6 +412,12 @@ type Deps struct {
 	// hooks.destruction). nil → the cleanup refuses to run: no destruction
 	// goes unrecorded.
 	Destructions privacy.DestructionRecorder
+	// IYSHolds cancels the waiting İYS submissions of the accounts the
+	// unverified account cleanup erases, with the tombstone (consent;
+	// BE-267). nil → they stay held until consent.iys_reconcile cancels
+	// them (05:30): nothing is sent for an address nobody verified either
+	// way.
+	IYSHolds IYSHolds
 
 	// Pace holds the answers of the operations that look an account up by
 	// an address until AnswerFloor has passed (BE-195, BE-200; pace.go).

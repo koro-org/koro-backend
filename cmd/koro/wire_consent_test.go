@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"koro/internal/authz/authztest"
 	"koro/internal/consent"
 	"koro/internal/identity"
+	"koro/internal/kvkk"
 	"koro/internal/notify"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/config"
@@ -33,6 +35,7 @@ import (
 	"koro/internal/platform/privacy"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/queue"
+	"koro/internal/platform/token"
 )
 
 // testUnsubscribeBase is CONSENT_UNSUBSCRIBE_BASE_URL of wiring and matrix
@@ -914,5 +917,148 @@ func TestWire_ConsentNetgsmForgedSuccessIsNotSent(t *testing.T) {
 	}
 	if _, _, _, held := srv.Held(address, "EPOSTA"); held {
 		t.Fatal("the double holds a record: the test premise is wrong")
+	}
+}
+
+// TestWire_ConsentIYSHoldsUnverifiedAddress (BE-267, T-465) runs the hold
+// end to end with the in-memory İYS adapter over identity's addresses: the
+// registration page's commercial consent is recorded at once, but its İYS
+// submission waits while the address is unproven (the recipient resolver
+// refuses it too); confirmEmail's user.email_verified releases it and the
+// worker delivers it once. identity.unverified_accounts_cleanup (BE-265)
+// cancels a bot's waiting submission with the tombstone, in the batch's
+// transaction; an account erased otherwise (a KVKK erasure) has it
+// cancelled by consent.iys_reconcile. Nothing is ever sent for either.
+func TestWire_ConsentIYSHoldsUnverifiedAddress(t *testing.T) {
+	t.Parallel()
+	c := newTestContainer(t)
+	c.identity.store = identity.NewMemStore(c.infra.clock.Now) // the cleanup reads created_at against the test clock
+	c.consent.iys = nil
+	c.consent.cfg = &config.Consent{UnsubscribeBaseURL: testUnsubscribeBase, IYSProvider: config.IYSProviderFake,
+		IYSRecipientType: "BIREYSEL", IYSTimeout: 5 * time.Second}
+	if err := c.build(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	purpose := consent.PurposeCommercialEmail
+	text := publishNotice(t, c, consent.KindConsentText, &purpose, "Ticari elektronik ileti izni\n")
+	privacyNotice := publishNotice(t, c, consent.KindPrivacyNotice, nil, "Aydınlatma metni\n")
+	terms := publishNotice(t, c, consent.KindTermsOfUse, nil, "Kullanım koşulları\n")
+	register := func(address string) (uuid.UUID, consent.Submission) {
+		t.Helper()
+		if err := c.identity.svc.Register(ctx, authz.Anonymous(), identity.Registration{
+			Email: address, Password: "Uzun-ve-tahmin-edilmez-parola-2026", FirstName: "Bea", LastName: "Kaya",
+			Persona: identity.PersonaCompany, Locale: identity.LocaleTR, PrivacyNoticeID: privacyNotice.ID, TermsNoticeID: terms.ID,
+			Consents: []identity.ConsentGrant{{Purpose: purpose, NoticeVersionID: text.ID, TextSHA256: text.BodySHA256}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		id, found, err := c.identity.svc.FindByEmail(ctx, address)
+		if err != nil || !found {
+			t.Fatalf("account of %s: %v", address, err)
+		}
+		rows, err := c.consent.store.AllOf(ctx, id)
+		if err != nil || len(rows) != 1 || rows[0].Action != consent.Granted {
+			t.Fatalf("consents = %+v, %v; want the registration's grant", rows, err)
+		}
+		sub, err := c.consent.store.SubmissionOf(ctx, rows[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, sub
+	}
+	submission := func(sub consent.Submission) consent.Submission {
+		t.Helper()
+		got, err := c.consent.store.SubmissionOf(ctx, sub.ConsentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	uid, sub := register("bea.bekler@sirket.example.test")
+	if sub.Status != consent.SubmissionHeld {
+		t.Fatalf("submission of an unverified address = %+v, want held", sub)
+	}
+	r := iysRecipients{c: c}
+	if _, err := r.Recipient(ctx, uid, iys.Email); !errors.Is(err, iys.ErrRecipientGone) {
+		t.Fatalf("recipient of an unverified address = %v, want none", err)
+	}
+	nobody := uuid.NewV7()
+	if st, err := r.RecipientStates(ctx, []uuid.UUID{uid, nobody}); err != nil || len(st) != 2 ||
+		st[uid] != consent.RecipientUnverified || st[nobody] != consent.RecipientGone {
+		t.Fatalf("recipient states = %+v, %v", st, err)
+	}
+	drain(t, c)
+	if got := submission(sub); got.Status != consent.SubmissionHeld || got.Attempts != 0 {
+		t.Fatalf("after the worker = %+v, want still held", got)
+	}
+
+	// The owner proves the address (confirmEmail with an account_email token).
+	tokenID := uuid.NewV7()
+	b, err := testDeriver().DerivedToken("identity.email_token", "test1", tokenID[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)
+	now := c.infra.clock.Now().UTC().Truncate(time.Microsecond)
+	if err := c.identity.store.InsertEmailToken(ctx, identity.EmailToken{ID: tokenID, UserID: uid, Purpose: identity.PurposeAccountEmail,
+		KeyID: "test1", TokenHash: token.Hash(raw), ExpiresAt: now.Add(time.Hour), CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.identity.svc.ConfirmEmail(ctx, authz.Anonymous(), raw); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, c)
+	if got := submission(sub); got.Status != consent.SubmissionSent || got.Attempts != 1 || got.IYSTransactionID == nil {
+		t.Fatalf("after the verification = %+v, want sent once", got)
+	}
+	if st, err := r.RecipientStates(ctx, []uuid.UUID{uid}); err != nil || st[uid] != consent.RecipientVerified {
+		t.Fatalf("recipient state after the verification = %+v, %v", st, err)
+	}
+	drain(t, c)
+	reconcile := scheduledJob(t, c, consent.ReconcileJobName)
+	if err := reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := submission(sub); got.Attempts != 1 {
+		t.Fatalf("delivered again: %+v", got)
+	}
+
+	// A bot's account nobody verifies, and one erased on a request before
+	// its address was verified.
+	botID, botSub := register("kimse.dogrulamadi@sirket.example.test")
+	erasedID, erasedSub := register("silme.istedi@sirket.example.test")
+	if _, err := c.identity.store.EraseUser(ctx, erasedID, now); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := seedPolicies(t)[identity.PolicyUnverifiedAccount]
+	if !ok {
+		t.Fatal("no unverified_account policy")
+	}
+	c.kvkk.records.(*kvkk.MemRecords).PutPolicy(p)
+	c.infra.clock.(*clock.Fake).Advance(identity.UnverifiedAccountRetention + time.Hour)
+	if err := scheduledJob(t, c, identity.UnverifiedAccountsCleanupJobName)(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := c.identity.store.User(ctx, botID); err != nil || u.Status != identity.StatusErased {
+		t.Fatalf("the bot's account = %+v, %v; want a tombstone", u, err)
+	}
+	// Cancelled with the tombstone, before any reconciliation.
+	if got := submission(botSub); got.Status != consent.SubmissionCancelled || got.SentAt != nil || got.Attempts != 0 {
+		t.Fatalf("submission of the cleaned up account = %+v, want cancelled with the tombstone", got)
+	}
+	if got := submission(erasedSub); got.Status != consent.SubmissionHeld {
+		t.Fatalf("submission of the account erased on request = %+v, want held until the reconciliation", got)
+	}
+	if err := reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, c)
+	if got := submission(erasedSub); got.Status != consent.SubmissionCancelled || got.SentAt != nil || got.Attempts != 0 {
+		t.Fatalf("submission of the erased account = %+v, want cancelled", got)
+	}
+	if got := submission(sub); got.Attempts != 1 {
+		t.Fatalf("the verified account's submission = %+v, want delivered once", got)
 	}
 }

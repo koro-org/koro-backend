@@ -17,12 +17,14 @@ type subjectStore interface {
 	EraseUser(ctx context.Context, id uuid.UUID, at time.Time) (erased bool, err error)
 	// EraseUnverified turns up to limit unverified accounts into EraseUser's
 	// tombstone (erased_at = at), deletes their e-mail tokens and returns
-	// how many it erased, oldest registration first (BE-265): pending_email
+	// the IDs it erased (BE-267: consent cancels their waiting İYS
+	// submissions in the same transaction), oldest registration first
+	// (BE-265): pending_email
 	// accounts registered and last unsuspended before cutoff that hold no
 	// open verification link (account_email token) issued at or after
 	// cutoff. Accounts locked elsewhere (a registration, a resend) are
 	// skipped.
-	EraseUnverified(ctx context.Context, cutoff, at time.Time, limit int) (int, error)
+	EraseUnverified(ctx context.Context, cutoff, at time.Time, limit int) ([]uuid.UUID, error)
 	// SessionsOf returns every session row of userID, oldest first (KVKK export).
 	SessionsOf(ctx context.Context, userID uuid.UUID) ([]Session, error)
 	// DeleteUserSessions deletes every session of userID (erasure).

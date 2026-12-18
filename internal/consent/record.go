@@ -298,14 +298,24 @@ func recordEvent(c Consent, by authz.Actor) audit.Event {
 // submission of a requires_iys purpose and does nothing for the others,
 // students.clear_contact_shares acts on a withdrawal of contact_info_share,
 // the shares and the setting, or of discovery_profile, the setting; BE-246).
-// A requires_iys purpose also gets its pending İYS submission, in the
-// same transaction.
+// A requires_iys purpose also gets its İYS submission, in the same
+// transaction: pending when the subject's address is verified, held
+// otherwise (BE-267: a registration records its consents before anyone
+// proved the address; user.email_verified releases them).
 func (s *service) emitRecorded(ctx context.Context, p PurposeDef, c Consent) error {
 	if p.RequiresIYS {
 		if p.IYSChannel == nil {
 			return fmt.Errorf("consent: purpose %s requires İYS without a channel", p.Code)
 		}
-		sub := Submission{ID: uuid.NewV7(), ConsentID: c.ID, Channel: *p.IYSChannel, Status: SubmissionPending}
+		st, err := s.recipientState(ctx, c.UserID)
+		if err != nil {
+			return err
+		}
+		status := SubmissionPending
+		if st != RecipientVerified {
+			status = SubmissionHeld
+		}
+		sub := Submission{ID: uuid.NewV7(), ConsentID: c.ID, Channel: *p.IYSChannel, Status: status}
 		if err := s.submissions().InsertSubmission(ctx, sub); err != nil {
 			return err
 		}

@@ -31,6 +31,19 @@ type ConsentRecorder interface {
 	Record(ctx context.Context, in consent.RecordInput) (uuid.UUID, error)
 }
 
+// IYSHolds is consent's side of an account erased before anyone verified
+// its address (BE-267, T-465): the İYS submissions of its consents waited
+// for the verification (never sent), and the unverified account cleanup
+// cancels them with the tombstone, in the batch's transaction (01 §6.3
+// "identity temizlik → consent.IYSHolds.CancelHeldIYS"). No ONAY went, so
+// no RET is due.
+type IYSHolds interface {
+	// CancelHeldIYS cancels the held İYS submissions of userIDs in the
+	// transaction carried by ctx and returns how many.
+	// sync-write: consent.IYSHolds.CancelHeldIYS
+	CancelHeldIYS(ctx context.Context, userIDs []uuid.UUID) (int, error)
+}
+
 // TermsLedger is consent's terms of use acceptance ledger (BE-118, Q-17):
 // registration and acceptTerms record the acceptance in identity's
 // transaction; getMe reads whether the current terms are accepted.

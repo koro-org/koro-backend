@@ -199,6 +199,10 @@ func (w *identityWiring) build(c *container) error {
 		// the unverified account cleanup (kvkk, read at call time).
 		SignupEmailBudget: identity.Budget{PerHour: cfg.SignupEmailBudgetPerHour, PerDay: cfg.SignupEmailBudgetPerDay},
 		Destructions:      identityDestructions{c: c},
+		// BE-267: the cleanup cancels the waiting İYS submissions of the
+		// accounts it erases, in the batch's transaction (consent is L2,
+		// built before identity).
+		IYSHolds: c.consent.svc,
 		Domains: func(ctx context.Context, domain string) (uuid.UUID, bool, error) {
 			if w.domains != nil {
 				return w.domains(ctx, domain)

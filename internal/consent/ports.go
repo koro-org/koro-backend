@@ -54,3 +54,33 @@ type TermsWatcher interface {
 	// db.AfterCommit): a publication that rolls back tells nobody.
 	TermsPublished(ctx context.Context, noticeID uuid.UUID)
 }
+
+// RecipientState is what identity knows of the address of a user for
+// İYS (BE-267, T-465).
+type RecipientState string
+
+// Recipient states.
+const (
+	// RecipientVerified: the owner proved the address; İYS may get it.
+	RecipientVerified RecipientState = "verified"
+	// RecipientUnverified: nobody has proved the address yet (an account
+	// still pending_email): its İYS submissions wait (held).
+	RecipientUnverified RecipientState = "unverified"
+	// RecipientGone: no account or an erased one: a held submission is
+	// cancelled (nothing reached İYS, so no refusal is owed).
+	RecipientGone RecipientState = "gone"
+)
+
+// IYSRecipients tells consent whose address may reach İYS (BE-267, T-465):
+// a registration's commercial consent is given before anyone proves the
+// address, so a bot could register a stranger's address with the box
+// ticked. Only a verified address goes to İYS. identity is L4, above
+// consent: the composition root binds it at call time
+// (cmd/koro/wire_consent.go).
+type IYSRecipients interface {
+	// RecipientStates returns the state of the address of each of userIDs
+	// (every one is in the map), in the transaction carried by ctx if any:
+	// the registration records its consents in the account's own
+	// transaction.
+	RecipientStates(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]RecipientState, error)
+}

@@ -83,7 +83,7 @@ func registerRefundRequests(api huma.API, h handler) {
 		Description: "A URL valid for 5 minutes of the buyer's evidence file, for the parties only: the buying " +
 			"company's admins, the seller's club admins and university representatives, finance and platform admins. A " +
 			"request without evidence is 404; 409 files.not_clean until the virus scan clears the file. Every download " +
-			"is audited.",
+			"is audited. " + moneyParty,
 	}, op.Meta{Action: string(authz.PaymentsRefundRequestReadEvidence), Surface: op.SurfaceResource}, h.refundRequestEvidence)
 
 	op.Register(api, tag, huma.Operation{

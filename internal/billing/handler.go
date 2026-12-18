@@ -43,7 +43,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Get a download URL of an invoice's PDF",
 		Description: "A URL valid for 5 minutes. Only an issued invoice (409 billing.invalid_state); an uploaded PDF " +
 			"waiting for verification only for its uploader side and finance. 409 files.not_clean until the virus scan " +
-			"clears the file.",
+			"clears the file. " +
+			audit.PartyNote("the issuing or the receiving organization of the invoice, or to one that is its legal party,"),
 	}, op.Meta{Action: string(authz.BillingInvoiceRead), Surface: op.SurfaceResource}, h.pdf)
 
 	op.Register(api, "billing", huma.Operation{

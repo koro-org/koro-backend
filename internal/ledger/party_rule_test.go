@@ -2,6 +2,7 @@ package ledger_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"uuid"
 
@@ -97,11 +98,7 @@ func TestPayout_PartyOfTheMoneysDestination(t *testing.T) {
 	t.Parallel()
 	e := newPayoutEnv(t)
 	uni, payee := authztest.ID("uni_a"), e.seller(t, "club_a")
-	e.payees.mu.Lock()
-	lp := e.payees.parties[e.payees.payees[payee].LegalPartyID]
-	lp.OrgID = &uni
-	e.payees.parties[lp.ID] = lp
-	e.payees.mu.Unlock()
+	e.payees.payInto(payee, uni)
 	e.payable(t, payee)
 
 	party := authztest.Join(actor(t, "finance_admin"), "uni_a", authz.MemberCareerStaff)
@@ -135,12 +132,8 @@ func TestPayout_PartyOfTheMoneysDestination(t *testing.T) {
 func TestAdminGetPayout_PartyReadsNoReceipt(t *testing.T) {
 	t.Parallel()
 	e := newPayoutEnv(t)
-	uni, payee := authztest.ID("uni_a"), e.seller(t, "club_a")
-	e.payees.mu.Lock()
-	lp := e.payees.parties[e.payees.payees[payee].LegalPartyID]
-	lp.OrgID = &uni
-	e.payees.parties[lp.ID] = lp
-	e.payees.mu.Unlock()
+	payee := e.seller(t, "club_a")
+	e.payees.payInto(payee, authztest.ID("uni_a"))
 	e.payable(t, payee)
 	p := e.create(t, "finance_admin_2", payee)
 	e.approve(t, "finance_admin", p.ID)
@@ -175,5 +168,101 @@ func TestAdminGetPayout_PartyReadsNoReceipt(t *testing.T) {
 	club := actor(t, "club_admin")
 	if v, err := e.svc.GetOrgPayout(ctxOf(t, club), club, authztest.ID("club_a"), p.ID); err != nil || v.ReceiptURL == "" {
 		t.Fatalf("the club's admin on the org surface = %+v, %v", v, err)
+	}
+}
+
+// TestOrgPayoutReceipt_PartyOfTheMoney (BE-254): the club's own surface
+// opens no back door to the receipt of money that lands in another org's
+// account. A finance or platform admin who works at the university a club is
+// paid through reads the payout there without the link (no 403, no denied
+// record, as on the admin surface: BE-248) and downloads no receipt: 403
+// forbidden, recorded as denied under the university. The club's admin, also
+// one who is staff too, and the staff of neither org keep both; a plain
+// member of the club who is staff has the membership's answer (BE-214: 403).
+func TestOrgPayoutReceipt_PartyOfTheMoney(t *testing.T) {
+	t.Parallel()
+	e := newPayoutEnv(t)
+	club, uni, payee := authztest.ID("club_a"), authztest.ID("uni_a"), e.seller(t, "club_a")
+	e.payees.payInto(payee, uni)
+	e.payable(t, payee)
+	p := e.create(t, "finance_admin_2", payee)
+	fin, pad := actor(t, "finance_admin"), actor(t, "platform_admin")
+	denied := audit.Event{OrgID: &uni, ResourceType: authz.TypePayout, ResourceID: &p.ID, Metadata: map[string]any{"operation": "download_receipt"}}
+	receipt := func(ctx context.Context, a authz.Actor) error {
+		d, err := e.svc.OrgPayoutReceipt(ctx, a, club, p.ID)
+		if err != nil && d.URL != "" {
+			t.Errorf("the refused download left a URL: %q", d.URL)
+		}
+		return err
+	}
+	// The party is refused whatever the payout's state (403 before 409).
+	audittest.RefusesParty(t, e.audit, authz.LedgerPayoutRead, authztest.Join(fin, "uni_a", authz.MemberCareerStaff), denied, receipt)
+	e.approve(t, "finance_admin", p.ID)
+	e.markPaid(t, "finance_admin", p.ID)
+
+	for _, tc := range []struct {
+		name string
+		a    authz.Actor
+	}{
+		{"finance admin, career staff of the university paid", authztest.Join(fin, "uni_a", authz.MemberCareerStaff)},
+		{"platform admin, rep of the university paid", authztest.Join(pad, "uni_a", authz.MemberUniversityRep)},
+	} {
+		records := len(e.audit.All())
+		v, err := e.svc.GetOrgPayout(ctxOf(t, tc.a), tc.a, club, p.ID)
+		if err != nil || v.Status != ledger.StatusPaid || len(v.Items) == 0 || v.ReceiptState != files.StateClean {
+			t.Fatalf("%s: payout = %+v, %v", tc.name, v, err)
+		}
+		if v.ReceiptURL != "" || v.ReceiptExp != nil {
+			t.Errorf("%s: receipt link = %q until %v, want none", tc.name, v.ReceiptURL, v.ReceiptExp)
+		}
+		if n := len(e.audit.All()); n != records {
+			t.Errorf("%s: the read wrote %d audit records", tc.name, n-records)
+		}
+		audittest.RefusesParty(t, e.audit, authz.LedgerPayoutRead, tc.a, denied, receipt)
+	}
+	for _, tc := range []struct {
+		name string
+		a    authz.Actor
+	}{
+		{"the club's admin", actor(t, "club_admin")},
+		{"the club's admin, finance too", authztest.Join(fin, "club_a", authz.MemberClubAdmin)},
+		{"the club's admin at the university too", authztest.Join(authztest.Join(fin, "club_a", authz.MemberClubAdmin), "uni_a", authz.MemberCareerStaff)},
+		{"finance admin of no org", fin},
+		{"platform admin of no org", pad},
+		{"finance admin of another university", authztest.Join(fin, "uni_b", authz.MemberCareerStaff)},
+		{"platform admin of the platform org", authztest.Join(pad, "platform_org", authz.MemberStaff)},
+	} {
+		if v, err := e.svc.GetOrgPayout(ctxOf(t, tc.a), tc.a, club, p.ID); err != nil || v.ReceiptURL == "" || v.ReceiptExp == nil {
+			t.Errorf("%s: payout = %+v, %v; want the receipt link", tc.name, v, err)
+		}
+		if d, err := e.svc.OrgPayoutReceipt(ctxOf(t, tc.a), tc.a, club, p.ID); err != nil || d.URL == "" {
+			t.Errorf("%s: receipt = %+v, %v", tc.name, d, err)
+		}
+	}
+	member, before := authztest.Join(fin, "club_a", authz.MemberMember), len(e.audit.All())
+	if _, err := e.svc.GetOrgPayout(ctxOf(t, member), member, club, p.ID); !errors.Is(err, authz.ErrForbidden) {
+		t.Errorf("a member of the club who is staff reads the payout: %v", err)
+	}
+	if err := receipt(ctxOf(t, member), member); !errors.Is(err, authz.ErrForbidden) || len(e.audit.All()) != before {
+		t.Errorf("a member of the club who is staff downloads: %v, %d records", err, len(e.audit.All())-before)
+	}
+
+	// The question is the staff's alone: the club's own people never depend on
+	// the payee's legal side being read, the staff are refused without it.
+	e.payees.mu.Lock()
+	clear(e.payees.parties)
+	e.payees.mu.Unlock()
+	admin := actor(t, "club_admin")
+	if v, err := e.svc.GetOrgPayout(ctxOf(t, admin), admin, club, p.ID); err != nil || v.ReceiptURL == "" {
+		t.Errorf("the club's admin without the legal side = %+v, %v", v, err)
+	}
+	if err := receipt(ctxOf(t, admin), admin); err != nil {
+		t.Errorf("the club's admin downloads without the legal side: %v", err)
+	}
+	if v, err := e.svc.GetOrgPayout(ctxOf(t, fin), fin, club, p.ID); err == nil || v.ReceiptURL != "" {
+		t.Errorf("staff without the legal side = %+v, %v; want an error", v, err)
+	}
+	if err := receipt(ctxOf(t, fin), fin); err == nil {
+		t.Error("staff download without the legal side")
 	}
 }

@@ -562,7 +562,9 @@ func (s *service) WithdrawRefundRequest(ctx context.Context, a authz.Actor, id u
 }
 
 // RefundRequestEvidence implements Service: the request (404) → authz (the
-// parties: 404/403) → its evidence (404 without one) → a 5-minute URL of
+// parties: 404/403; staff who belong to one of them open it with that
+// membership or not at all, recorded as denied, BE-254) → its evidence (404
+// without one) → a 5-minute URL of
 // the clean file (409 files.not_clean) → audit (every download) before
 // the URL leaves.
 func (s *service) RefundRequestEvidence(ctx context.Context, a authz.Actor, id uuid.UUID) (files.Download, error) {
@@ -570,7 +572,8 @@ func (s *service) RefundRequestEvidence(ctx context.Context, a authz.Actor, id u
 	if err != nil {
 		return files.Download{}, err
 	}
-	if err := authz.Can(ctx, a, authz.PaymentsRefundRequestReadEvidence, requestResource(r)); err != nil {
+	if err := s.canDecide(ctx, a, authz.PaymentsRefundRequestReadEvidence, requestResource(r),
+		denied(authz.PaymentsRefundRequestReadEvidence, authz.TypeRefundRequest, &r.ID, &r.OrgID, operation("download_evidence"))); err != nil {
 		return files.Download{}, err
 	}
 	if r.EvidenceFileID == nil {

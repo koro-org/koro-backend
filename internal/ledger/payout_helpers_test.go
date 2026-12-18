@@ -214,6 +214,16 @@ func (f *fakePayees) approve(payee uuid.UUID, ibanNo, holder string) parties.Ban
 	return b
 }
 
+// payInto makes org the legal side of a payee: the money it is paid lands in
+// that org's account (a club paid through its university).
+func (f *fakePayees) payInto(payee, org uuid.UUID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lp := f.parties[f.payees[payee].LegalPartyID]
+	lp.OrgID = &org
+	f.parties[lp.ID] = lp
+}
+
 // fakeParties reads the parties of fakePayees.
 type fakeParties struct{ p *fakePayees }
 

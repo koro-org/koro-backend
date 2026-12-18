@@ -217,6 +217,10 @@ type Payees interface {
 	// IsActive reports whether the payee may be paid now (status active
 	// within its validity); ErrNotFound for an unknown payee.
 	IsActive(ctx context.Context, payeeID uuid.UUID) (bool, error)
+	// StakeholderOrgs returns the orgs with a stake in the payee's money
+	// (StakeholderOrgs) for the party rule of the staff (BE-229, BE-254);
+	// ErrNotFound for an unknown payee.
+	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // Deps are the dependencies of the parties module. Store, Tx, Audit,

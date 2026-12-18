@@ -99,7 +99,7 @@ func Register(api huma.API, svc Service) {
 		Summary: "Reveal a full IBAN of an incoming transfer",
 		Description: "field sender is sender_iban_masked's full form (the sender's account, maybe a natural person's), " +
 			"return_target the return's target (return.target_iban_masked), for the return EFT. An IBAN the transfer " +
-			"does not hold is 404. " + parties.RevealNote + " " + moneyParty,
+			"does not hold is 404. " + parties.RevealNote + " " + transferParty,
 	}, op.Meta{Action: string(authz.PaymentsIbanReveal), Surface: op.SurfaceAdmin, RateLimit: op.RateBreakGlass, AccessReasonRequired: true}, h.revealTransfer)
 
 	op.Register(api, "payments", huma.Operation{
@@ -109,7 +109,7 @@ func Register(api huma.API, svc Service) {
 		Description: "BE-129: the receipt recorded with the transfer (receipt_file_id; a transfer_receipt upload), for the " +
 			"check of a receivable collection or a refund: a URL valid for 5 minutes, every download audited. A transfer " +
 			"without a receipt is 404; 409 files.not_clean until the virus scan clears the file. " +
-			moneyParty,
+			transferParty,
 	}, op.Meta{Action: string(authz.PaymentsTransferRead), Surface: op.SurfaceAdmin}, h.transferReceipt)
 
 	op.Register(api, "payments", huma.Operation{

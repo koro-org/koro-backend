@@ -224,7 +224,8 @@ func PartyOf(a Actor, r Resource) (uuid.UUID, bool) {
 // impartial is the party rule of the staff decisions on money, ownership
 // and rights (BE-229, Q-77; T-445): a platform staff member who belongs to
 // an org the decided record names (PartyOf) decides nothing about it, as
-// the first or the second eye, and reveals none of its IBANs. The staff
+// the first or the second eye, reveals none of its IBANs and opens none of
+// the bank's and the parties' documents that may show one (BE-254). The staff
 // paths are dropped from gs; a membership's own grants stay (a buyer's
 // admin who is staff too still cancels the order as the buyer). A resource
 // that names no org (the admin surface before anything is read) is nobody's.

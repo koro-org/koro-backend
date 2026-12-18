@@ -32,7 +32,9 @@ package authz
 // creates nor approves a payout of it (no eye), records nothing on it
 // (mark_paid, mark_failed, cancel) and does not see its IBAN (403
 // forbidden). The service asks a second time, on the payout or on the
-// admin surface naming those orgs (DecisionResource).
+// admin surface naming those orgs (DecisionResource). The receipt of a paid
+// payout, which may show that IBAN, follows the same rule on both surfaces
+// (BE-248, BE-254): ledger.payout.read on the payout naming those orgs.
 //
 // Org surface (03 §3.6 "Payee, banka hesabı, payout, hakediş bakiyesi"):
 // visible to the org's active members (403 without a role) and to every
@@ -82,7 +84,8 @@ func ledgerPolicy() Policy {
 					// The eyes: the core table refuses the payout's creator.
 					return impartial(a, r, fin)
 				case LedgerPayoutList, LedgerPayoutRead:
-					return asMember(a, r, orgSellerGrants(a, r, staff))
+					// BE-214: a member as a member; BE-254: the other orgs r may name.
+					return impartial(a, r, asMember(a, r, orgSellerGrants(a, r, staff)))
 				}
 			}
 			return nil

@@ -109,6 +109,15 @@ type Parties interface {
 	Platform(ctx context.Context) (parties.LegalParty, error)
 }
 
+// Payees is what payments needs of the payees (parties L7). It is
+// parties.Payees.
+type Payees interface {
+	// StakeholderOrgs returns the orgs with a stake in a payee's money: the
+	// seller and the org whose account it lands in, and comes back from when
+	// the payee pays a debt (the party rule, BE-254).
+	StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error)
+}
+
 // Files is what payments needs from files (L2): the transfer receipt of a
 // recorded transfer and of a direct payment (purpose transfer_receipt) and
 // the EFT receipt of a return or of a refund (purpose refund_receipt).

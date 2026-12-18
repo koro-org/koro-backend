@@ -3,6 +3,7 @@ package payments
 import (
 	"context"
 	"errors"
+	"fmt"
 	"uuid"
 
 	"koro/internal/audit"
@@ -20,11 +21,15 @@ import (
 //
 //	a refund, a payment, a matched transfer   the buyer and the sellers (orderOrgs)
 //	a refund request                          the buyer and the line's seller (requestResource)
-//	a receivable collection, its transfer     the seller whose payee owes the money
+//	a receivable collection                   the seller whose payee owes the money
+//	its transfer                              that seller, and the org whose account paid it
+//	                                          (parties.StakeholderOrgs; BE-254)
 //	any other transfer, Koro's own accounts   none
 //
-// Every decision asks it once the row is read and before any proof. The
-// queues and the details stay readable (BE-208).
+// Every decision asks it once the row is read and before any proof, and so
+// do the downloads of the money's documents: a transfer's receipt and a
+// refund request's evidence (BE-254). The queues and the details stay
+// readable (BE-208).
 
 // orderOrgs are the orgs on both sides of an order's money: the buyer, and
 // the sellers of its lines (of line alone when it is one of them).
@@ -93,8 +98,10 @@ func (s *service) decidesRefund(ctx context.Context, a authz.Actor, act authz.Ac
 }
 
 // decidesTransfer asks the party rule of act on a transfer: the parties of
-// the order it paid, or the seller whose debt it was claimed for. A
-// transfer that pays nothing yet (or goes back to its sender) names no org.
+// the order it paid, or those of the debt it was claimed for: the seller and
+// the org whose account the payee paid it from, whose IBAN the transfer and
+// its receipt show (BE-254). A transfer that pays nothing yet (or goes back
+// to its sender) names no org.
 func (s *service) decidesTransfer(ctx context.Context, a authz.Actor, act authz.Action, t IncomingTransfer, op string) error {
 	ev := denied(act, authz.TypeIncomingTransfer, &t.ID, nil, operation(op))
 	if t.MatchedOrderID != nil {
@@ -104,7 +111,14 @@ func (s *service) decidesTransfer(ctx context.Context, a authz.Actor, act authz.
 	if err != nil || !found {
 		return err
 	}
-	return s.canDecide(ctx, a, act, authz.DecisionResource(t.ID, c.OrgID), ev)
+	if s.d.Payees == nil {
+		return ErrUnavailable
+	}
+	orgs, err := s.d.Payees.StakeholderOrgs(ctx, c.PayeeID)
+	if err != nil {
+		return fmt.Errorf("payments: payee of receivable collection %s: %w", c.ID, err)
+	}
+	return s.canDecide(ctx, a, act, authz.DecisionResource(t.ID, append(orgs, c.OrgID)...), ev)
 }
 
 // operation is the metadata of a denied record that names op.
@@ -119,4 +133,7 @@ func operation(op string) map[string]any {
 var (
 	moneyParty = audit.PartyNote("the buying or the selling organization of the money")
 	debtParty  = audit.PartyNote("the organization whose payee owes the money")
+	// transferParty: the transfer that pays an order or a payee's debt.
+	transferParty = audit.PartyNote("the buying or the selling organization of the money (of a payee's debt: the selling " +
+		"organization, or the one whose account the payee is paid in)")
 )

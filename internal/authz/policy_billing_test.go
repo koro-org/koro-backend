@@ -160,3 +160,52 @@ func TestBillingPolicy_EdgeCases(t *testing.T) {
 	wantErr(t, authz.Can(ctx, sys, authz.BillingInvoiceCancel, adminSurface), authz.ErrForbidden, false)
 	wantErr(t, authz.Can(ctx, persona(t, "finance_admin"), authz.BillingInvoicePlan, adminSurface), authz.ErrForbidden, false)
 }
+
+// TestBillingPolicy_PDFParty (BE-254): the PDF of an invoice (the resource
+// invoice_document) opens to staff who belong to its issuing, its receiving
+// or a legal party's org with that membership's cell only, the invoice
+// itself to them as to any staff (BE-208); the staff of neither org, the
+// members and the platform org's staff read both. Without the orgs of its
+// legal parties the question is refused (fail closed).
+func TestBillingPolicy_PDFParty(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	inv := invoiceOf("club_a", "company_a", "seller_uploaded", "")
+	pdf := invoiceOf("club_a", "company_a", "seller_uploaded", "")
+	pdf.Type = authz.TypeInvoiceDocument
+	pdf.Attrs[authz.AttrPartyOrgIDs] = authztest.ID("uni_a").String()
+	fin, pad := persona(t, "finance_admin"), persona(t, "platform_admin")
+	for _, tc := range []struct {
+		name  string
+		a     authz.Actor
+		party bool // refused the PDF by the party rule
+	}{
+		{"finance of no org", fin, false},
+		{"finance of another club", authztest.Join(fin, "club_b", authz.MemberClubAdmin), false},
+		{"the platform org's staff", authztest.Join(pad, "platform_org", authz.MemberStaff), false},
+		{"finance, a member of the issuer", authztest.Join(fin, "club_a", authz.MemberMember), true},
+		{"finance, at the issuer's legal party", authztest.Join(fin, "uni_a", authz.MemberUniversityRep), true},
+		{"platform admin, at the issuer's legal party", authztest.Join(pad, "uni_a", authz.MemberCareerStaff), true},
+		{"finance, the issuer's admin", authztest.Join(fin, "club_a", authz.MemberClubAdmin), false},
+		{"finance, the recipient's recruiter", authztest.Join(fin, "company_a", authz.MemberRecruiter), false},
+		{"the issuer's admin", persona(t, "club_admin"), false},
+		{"the recipient's recruiter", persona(t, "company_member"), false},
+	} {
+		if err := authz.Can(ctx, tc.a, authz.BillingInvoiceRead, inv); err != nil {
+			t.Errorf("%s reads the invoice: %v", tc.name, err)
+		}
+		err := authz.Can(ctx, tc.a, authz.BillingInvoiceRead, pdf)
+		if tc.party {
+			wantErr(t, err, authz.ErrForbidden, false)
+		} else if err != nil {
+			t.Errorf("%s opens the PDF: %v", tc.name, err)
+		}
+		if got := authz.PartyRefused(ctx, tc.a, authz.BillingInvoiceRead, pdf, err); got != tc.party {
+			t.Errorf("%s: PartyRefused = %v, want %v", tc.name, got, tc.party)
+		}
+	}
+	wantErr(t, authz.Can(ctx, persona(t, "other_club_admin"), authz.BillingInvoiceRead, pdf), authz.ErrNotFound, false)
+	wantErr(t, authz.Can(ctx, fin, authz.BillingInvoiceVerify, pdf), authz.ErrNotFound, false)
+	delete(pdf.Attrs, authz.AttrPartyOrgIDs)
+	wantErr(t, authz.Can(ctx, fin, authz.BillingInvoiceRead, pdf), authz.ErrForbidden, true)
+}

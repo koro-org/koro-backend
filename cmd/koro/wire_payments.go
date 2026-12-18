@@ -85,7 +85,7 @@ func (w *paymentsWiring) build(c *container) error {
 		Sender: paymentsSender{c: c}, Staff: paymentsStaff{c: c}, LedgerLines: ledgerLines,
 	}
 	if c.parties.svc != nil {
-		d.Parties = c.parties.svc
+		d.Parties, d.Payees = c.parties.svc, c.parties.payees
 	}
 	if c.files.svc != nil {
 		d.Files = c.files.svc

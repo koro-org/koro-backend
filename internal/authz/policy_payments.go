@@ -76,7 +76,10 @@ package authz
 // direct payment of it, no claim on a payee's debt, and no IBAN of it
 // revealed (403 forbidden). The service asks every one of them a second
 // time, on the request, the refund or the collection, or on the admin
-// surface naming those orgs (DecisionResource). Koro's own collection
+// surface naming those orgs (DecisionResource). The documents of that money
+// follow the same rule: the receipt of a transfer and the evidence of a
+// refund request (BE-254); the request itself stays readable (BE-208).
+// Koro's own collection
 // accounts and a transfer that pays no order yet (its entry, the ignore,
 // the return to its sender) name no org: the rule has nothing to bind.
 //
@@ -234,7 +237,7 @@ func refundRequestGrants(a Actor, act Action, r Resource, pad, fin Grant) []Gran
 			add(a.HasOrgRole(s, MemberClubAdmin), Grant{Role: RoleClubAdmin})
 			add(a.HasOrgRole(s, MemberUniversityRep), Grant{Role: RoleUniversityRep}) // k-cs: never career_staff
 		}
-		gs = append(gs, pad, fin)
+		gs = impartial(a, r, append(gs, pad, fin)) // BE-254: a party opens it as a member only
 	case PaymentsRefundRequestReview, PaymentsRefundRequestAccept, PaymentsRefundRequestReject:
 		// The requester is never the decider, also once they left the buying
 		// company; while they belong to it the party rule refuses them first.

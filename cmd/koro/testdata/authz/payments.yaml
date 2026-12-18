@@ -20,6 +20,7 @@
 # refunds (both eyes), matches and collections, and on their IBANs and receipts (before the proof; denied
 # audit org_member). No persona is both staff and a member: the cells do not change; the policy and service
 # tests pin the rule (TestDecisionParty_*, *_Party*).
+# BE-254: and on downloadRefundRequestEvidence; a debt's transfer names the org whose account paid it too.
 version: 1
 groups:
   # signed-in users without a platform role.

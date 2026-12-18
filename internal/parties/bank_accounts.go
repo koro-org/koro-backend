@@ -361,7 +361,7 @@ func (s *service) adminAccount(ctx context.Context, a authz.Actor, act authz.Act
 	if err != nil {
 		return BankAccount{}, err
 	}
-	orgs, err := s.accountOrgs(ctx, b)
+	orgs, err := s.payeeOrgs(ctx, b.PayeeID)
 	if err != nil {
 		return BankAccount{}, err
 	}

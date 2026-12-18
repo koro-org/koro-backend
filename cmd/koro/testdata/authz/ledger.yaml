@@ -12,6 +12,7 @@
 # creating, approving, marking paid, failing and cancelling a payout, and on its IBAN (before the proof;
 # denied audit org_member). No persona is both staff and a member: the cells do not change; the policy and
 # service tests pin the rule (TestDecisionParty_*, *_Party*).
+# BE-254: the same staff on the seller's own surface: getOrgPayout without the receipt link, downloadOrgPayoutReceipt 403.
 version: 1
 config:
   ledger_seed: false

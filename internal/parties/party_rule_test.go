@@ -2,6 +2,7 @@ package parties_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"uuid"
@@ -59,6 +60,13 @@ func TestBankAccount_PartyIsNoEye(t *testing.T) {
 	}
 	payee := py.Payee.ID
 	waiting := e.orgSubmit(t, payee, ibanA).Account.ID
+	// The contract of the other modules' party rules (BE-254): both orgs.
+	if orgs, err := e.payees().StakeholderOrgs(t.Context(), payee); err != nil || !slices.Equal(orgs, []uuid.UUID{org("club_a"), org("uni_a")}) {
+		t.Fatalf("StakeholderOrgs = %v, %v; want the club and the university", orgs, err)
+	}
+	if _, err := e.payees().StakeholderOrgs(t.Context(), uuid.NewV7()); !errors.Is(err, parties.ErrNotFound) {
+		t.Fatalf("StakeholderOrgs of an unknown payee: %v", err)
+	}
 
 	for _, side := range []struct {
 		org  string

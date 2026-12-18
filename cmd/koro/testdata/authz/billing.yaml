@@ -9,6 +9,7 @@
 # finance, verifying and cancelling an invoice (before the proof; denied audit org_member). No persona is both
 # staff and a member: the cells do not change; the policy and service tests pin the rule (TestDecisionParty_*,
 # *_Party*).
+# BE-254: the same staff (the orgs of the legal parties included) get 403 on downloadInvoicePdf unless the membership reads it.
 version: 1
 groups:
   # signed-in users without a platform role.

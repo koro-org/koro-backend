@@ -81,6 +81,11 @@ func (p payees) IsActive(ctx context.Context, payeeID uuid.UUID) (bool, error) {
 	return py.ActiveAt(p.s.now()), nil
 }
 
+// StakeholderOrgs implements Payees.
+func (p payees) StakeholderOrgs(ctx context.Context, payeeID uuid.UUID) ([]uuid.UUID, error) {
+	return p.s.payeeOrgs(ctx, payeeID)
+}
+
 // ---- org surface
 
 // orgPayee resolves a payee of an org-surface request: the org (404) →

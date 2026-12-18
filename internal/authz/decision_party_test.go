@@ -19,6 +19,8 @@ var boundDecisions = []authz.Action{
 	// payouts: the first eye, the second, what records the transfer, the IBAN
 	authz.LedgerPayoutCreate, authz.LedgerPayoutApprove, authz.LedgerPayoutMarkPaid, authz.LedgerPayoutMarkFailed,
 	authz.LedgerPayoutCancel, authz.LedgerIbanReveal,
+	// the receipt of a payout on the seller's own surface (BE-254)
+	authz.LedgerPayoutRead,
 	// bank accounts: the first eye (an admin's submission, the verification),
 	// the second, the IBAN and the evidence that shows it (bank_account.list)
 	authz.PartiesBankAccountSubmit, authz.PartiesBankAccountVerify, authz.PartiesBankAccountApprove,
@@ -30,6 +32,8 @@ var boundDecisions = []authz.Action{
 	authz.PaymentsRefundRequestReview, authz.PaymentsRefundRequestAccept, authz.PaymentsRefundRequestReject,
 	authz.PaymentsRefundCreate, authz.PaymentsRefundApprove, authz.PaymentsRefundReject, authz.PaymentsRefundComplete,
 	authz.PaymentsRefundCancel, authz.PaymentsRefundMarkFailed,
+	// the evidence of a refund request (BE-254)
+	authz.PaymentsRefundRequestReadEvidence,
 	// money of an order or a debt; the receipt of a transfer that paid one
 	authz.PaymentsTransferMatch, authz.PaymentsTransferCreate, authz.PaymentsTransferRead, authz.PaymentsIbanReveal,
 	authz.PaymentsReceivableCreate, authz.PaymentsReceivableApprove, authz.PaymentsReceivableReject,
@@ -91,10 +95,14 @@ var unboundWrites = func() map[authz.Action]string {
 	}
 }()
 
-// ibanReads are the operations that read an IBAN in full, with the actions
-// that gate them: no writes, but bound like them.
+// ibanReads are the operations that read an IBAN in full, or download a
+// document of the money that may show one: no writes, but the actions that
+// gate them are bound like them. downloadInvoicePdf (BE-254) shares its
+// action with the invoice, which stays readable: its resource is bound
+// instead (TestBillingPolicy_PDFParty).
 var ibanReads = []string{"adminRevealPayoutIban", "adminRevealBankAccountIban", "adminDownloadBankAccountEvidence",
-	"adminRevealRefundIban", "adminRevealIncomingTransferIban", "adminDownloadIncomingTransferReceipt"}
+	"adminRevealRefundIban", "adminRevealIncomingTransferIban", "adminDownloadIncomingTransferReceipt",
+	"downloadOrgPayoutReceipt", "downloadRefundRequestEvidence"}
 
 // partySides are the ways a resource names a party of a decision: as its
 // org, or as the org of its other side.
@@ -260,6 +268,9 @@ func TestDecisionParty_Answers(t *testing.T) {
 		Attrs: map[string]string{authz.AttrStatus: "disputed", authz.AttrOrderLineSellerOrgID: seller.String()}}
 	order := authz.Resource{Type: authz.TypeOrder, ID: authztest.ID("order"), OrgID: &buyer,
 		Attrs: map[string]string{authz.AttrStatus: "awaiting_payment", authz.AttrOrderSellerOrgIDs: uni.String() + "," + seller.String()}}
+	// A payout of the club whose money lands in the university's account.
+	payout := payoutOf("paid", "finance_admin_2")
+	payout.Attrs[authz.AttrPartyOrgIDs] = authz.PartyOrgIDs(seller, uni)
 	offering := authz.Resource{Type: authz.TypeOffering, ID: authztest.ID("offering"), OrgID: &seller, Attrs: map[string]string{
 		authz.AttrStatus: "pending_approval", "university_id": uni.String(), "seller_kind": "club", authz.AttrOfferingPublished: "false",
 		authz.AttrOfferingUniversityOrg: uni.String(), authz.AttrOfferingUniversityReview: "false", authz.AttrCreatedBy: first.String()}}
@@ -294,6 +305,17 @@ func TestDecisionParty_Answers(t *testing.T) {
 			authz.CatalogOfferingDecide, offering, nil, false},
 		{"iban: a party named by the admin surface", sellerFin, authz.LedgerIbanReveal,
 			authz.DecisionResource(authztest.ID("payout"), seller), authz.ErrForbidden, true},
+		{"receipt: the career staff of the org the money lands in", in(fin, uni, authz.OrgUniversity, authz.MemberCareerStaff),
+			authz.LedgerPayoutRead, payout, authz.ErrForbidden, true},
+		{"receipt: the rep of the org the money lands in", in(pad, uni, authz.OrgUniversity, authz.MemberUniversityRep),
+			authz.LedgerPayoutRead, payout, authz.ErrForbidden, true},
+		{"receipt: the seller's admin, as the seller", in(fin, seller, authz.OrgClub, authz.MemberClubAdmin),
+			authz.LedgerPayoutRead, payout, nil, false},
+		{"receipt: outsider", fin, authz.LedgerPayoutRead, payout, nil, false},
+		{"evidence: the buyer's recruiter", buyerFin, authz.PaymentsRefundRequestReadEvidence, request, authz.ErrForbidden, true},
+		{"evidence: the seller's admin, as the seller", in(fin, seller, authz.OrgClub, authz.MemberClubAdmin),
+			authz.PaymentsRefundRequestReadEvidence, request, nil, false},
+		{"refund request: a party still reads it", sellerFin, authz.PaymentsRefundRequestRead, request, nil, false},
 		{"iban: the gate names nobody", sellerFin, authz.LedgerIbanReveal, adminSurface, nil, false},
 	}
 	for _, tc := range cases {

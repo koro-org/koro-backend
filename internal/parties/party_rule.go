@@ -27,7 +27,7 @@ import (
 // StakeholderOrgs returns the orgs with a stake in payee p, whose legal side
 // is lp: the seller org whose money it receives and the org whose account
 // the money lands in, when the legal side is an org of its own. The ledger
-// asks the payouts' party rule with it.
+// asks the payouts' party rule with it, payments that of a debt's transfer.
 func StakeholderOrgs(p Payee, lp LegalParty) []uuid.UUID {
 	out := []uuid.UUID{p.OrgID}
 	if lp.OrgID != nil && *lp.OrgID != p.OrgID {
@@ -36,9 +36,9 @@ func StakeholderOrgs(p Payee, lp LegalParty) []uuid.UUID {
 	return out
 }
 
-// accountOrgs is StakeholderOrgs of a bank account's payee.
-func (s *service) accountOrgs(ctx context.Context, b BankAccount) ([]uuid.UUID, error) {
-	p, err := s.d.Store.GetPayee(ctx, b.PayeeID, false)
+// payeeOrgs is StakeholderOrgs of the payee id.
+func (s *service) payeeOrgs(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	p, err := s.d.Store.GetPayee(ctx, id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (s *service) canDecide(ctx context.Context, a authz.Actor, act authz.Action
 
 // decidesAccount asks the party rule of act on bank account b.
 func (s *service) decidesAccount(ctx context.Context, a authz.Actor, act authz.Action, b BankAccount) error {
-	orgs, err := s.accountOrgs(ctx, b)
+	orgs, err := s.payeeOrgs(ctx, b.PayeeID)
 	if err != nil {
 		return err
 	}

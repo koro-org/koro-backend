@@ -256,13 +256,44 @@ func (s *service) GetInvoice(ctx context.Context, a authz.Actor, id uuid.UUID) (
 	return s.view(ctx, inv)
 }
 
-// InvoicePDF implements Service: an issued invoice's PDF for every reader
-// (04 §2.18 "Yalnız issued"); before the issue only the uploader side and
+// opensPDF asks the party rule of the PDF of inv (BE-254): staff who belong
+// to its issuing or receiving org, or to the org that is one of its legal
+// sides (a payee paid through its university: the IBAN on the PDF is the
+// university's), open it with a membership's right or not at all (403
+// forbidden, recorded as denied). Without a platform role the membership
+// was the right load asked for.
+func (s *service) opensPDF(ctx context.Context, a authz.Actor, inv Invoice) error {
+	if !a.HasAnyPlatformRole() {
+		return nil
+	}
+	orgs := invoiceOrgs(inv)
+	for _, id := range []uuid.UUID{inv.IssuerPartyID, inv.RecipientPartyID} {
+		lp, err := s.d.Parties.Get(ctx, id)
+		if err != nil {
+			return fmt.Errorf("billing: legal party of invoice %s: %w", inv.ID, err)
+		}
+		if lp.OrgID != nil {
+			orgs = append(orgs, *lp.OrgID)
+		}
+	}
+	r := invoiceResource(inv)
+	r.Type, r.Attrs[authz.AttrPartyOrgIDs] = authz.TypeInvoiceDocument, authz.PartyOrgIDs(orgs...)
+	denied := invoiceDenied(inv)
+	denied.Metadata = map[string]any{"operation": "download_pdf"}
+	return audit.CanDecide(ctx, s.d.Audit, a, authz.BillingInvoiceRead, r, denied)
+}
+
+// InvoicePDF implements Service: the invoice (404) → authz (404/403) → the
+// party rule of staff (403, opensPDF) → an issued invoice's PDF for every
+// reader (04 §2.18 "Yalnız issued"); before the issue only the uploader side and
 // finance (billing.invoice.upload on it) see the uploaded PDF, which the
 // verifier must read (409 billing.invalid_state for anyone else).
 func (s *service) InvoicePDF(ctx context.Context, a authz.Actor, id uuid.UUID) (files.Download, error) {
 	inv, err := s.load(ctx, a, authz.BillingInvoiceRead, id)
 	if err != nil {
+		return files.Download{}, err
+	}
+	if err := s.opensPDF(ctx, a, inv); err != nil {
 		return files.Download{}, err
 	}
 	if inv.PDFFileID == nil {

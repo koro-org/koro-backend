@@ -269,7 +269,9 @@ func (s *service) ListOrgPayouts(ctx context.Context, a authz.Actor, orgID uuid.
 	return s.listPayouts(ctx, PayoutFilter{OrgID: &org}, q)
 }
 
-// GetOrgPayout implements PayoutService.
+// GetOrgPayout implements PayoutService. Staff who belong to the org the
+// money lands in read it without the link to its receipt, as on the admin
+// surface (AdminGetPayout): no 403 and no denied record (BE-254).
 func (s *service) GetOrgPayout(ctx context.Context, a authz.Actor, orgID, payoutID uuid.UUID) (PayoutView, error) {
 	if err := s.orgSurface(ctx, a, authz.LedgerPayoutRead, orgID, orgPayouts(orgID)); err != nil {
 		return PayoutView{}, err
@@ -281,12 +283,41 @@ func (s *service) GetOrgPayout(ctx context.Context, a authz.Actor, orgID, payout
 	if p.OrgID != orgID {
 		return PayoutView{}, ErrNotFound // another org's payout (06 H-38)
 	}
-	return s.view(ctx, p)
+	v, err := s.detail(ctx, p)
+	if err != nil || !hasReceipt(p) {
+		return v, err
+	}
+	r, err := s.receiptResource(ctx, a, p)
+	if err != nil {
+		return PayoutView{}, err
+	}
+	if opens := authz.Can(ctx, a, authz.LedgerPayoutRead, r) == nil; !opens {
+		return v, nil
+	}
+	return s.withReceipt(ctx, v)
+}
+
+// receiptResource is payout p as the org surface asks for its bank receipt
+// (BE-254): for staff, who do not belong to the org of the path (a member of
+// it acts as a member, BE-214), it names every org with a stake in p, so
+// that nobody opens the receipt of money landing in an org of their own by
+// way of the seller's surface. Anyone else was authorised by a membership.
+func (s *service) receiptResource(ctx context.Context, a authz.Actor, p Payout) (authz.Resource, error) {
+	if !authz.ActsAsStaff(a, p.OrgID) {
+		return payoutResource(p), nil
+	}
+	orgs, err := s.payoutOrgs(ctx, p)
+	if err != nil {
+		return authz.Resource{}, err
+	}
+	return payoutResource(p, orgs...), nil
 }
 
 // OrgPayoutReceipt implements PayoutService: the same people and the same
-// org check as getOrgPayout → only a paid payout has a receipt (409
-// ledger.invalid_state) → a clean file (409 files.not_clean) → the audit
+// org check as getOrgPayout → the party rule of staff (403 forbidden,
+// recorded as denied: they belong to the org the money lands in, BE-254) →
+// only a paid payout has a receipt (409 ledger.invalid_state) → a clean
+// file (409 files.not_clean) → the audit
 // record of the download (IDs only) before the URL is handed out.
 func (s *service) OrgPayoutReceipt(ctx context.Context, a authz.Actor, orgID, payoutID uuid.UUID) (files.Download, error) {
 	if err := s.orgSurface(ctx, a, authz.LedgerPayoutRead, orgID, orgPayouts(orgID)); err != nil {
@@ -298,6 +329,13 @@ func (s *service) OrgPayoutReceipt(ctx context.Context, a authz.Actor, orgID, pa
 	}
 	if p.OrgID != orgID {
 		return files.Download{}, ErrNotFound // another org's payout (06 H-38)
+	}
+	r, err := s.receiptResource(ctx, a, p)
+	if err != nil {
+		return files.Download{}, err
+	}
+	if err := audit.CanDecide(ctx, s.d.Audit, a, authz.LedgerPayoutRead, r, payoutDenied(authz.LedgerPayoutRead, p, "download_receipt")); err != nil {
+		return files.Download{}, err
 	}
 	if p.Status != StatusPaid {
 		return files.Download{}, ErrInvalidState

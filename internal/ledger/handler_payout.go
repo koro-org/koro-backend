@@ -44,7 +44,10 @@ func registerPayouts(api huma.API, h handler) {
 		OperationID: "getOrgPayout", Method: http.MethodGet, Path: "/orgs/{org_id}/payouts/{payout_id}",
 		Summary: "Get a payout of an organization",
 		Description: "The payout with the order lines it pays and, once paid, a download URL of the bank receipt valid " +
-			"for 5 minutes. The IBAN is masked. A payout of another organization is 404.",
+			"for 5 minutes. The IBAN is masked. A payout of another organization is 404. Finance and platform admins who " +
+			"belong to the organization the money is paid to (the platform organization aside) read it without " +
+			"receipt_url and receipt_url_expires_at, as with adminGetPayout (BE-254); a member of this organization " +
+			"reads it with that membership only.",
 	}, op.Meta{Action: string(authz.LedgerPayoutRead), Surface: op.SurfaceOrg}, h.getOrg)
 
 	op.Register(api, "ledger", huma.Operation{
@@ -52,7 +55,9 @@ func registerPayouts(api huma.API, h handler) {
 		Summary: "Get a download URL of a payout's bank receipt",
 		Description: "For the same people as getOrgPayout: a URL of the bank receipt (dekont) valid for 5 minutes. " +
 			"Only a paid payout has one (409 ledger.invalid_state); 409 files.not_clean until the virus scan clears " +
-			"the file. A payout of another organization is 404. Every download is audited.",
+			"the file. A payout of another organization is 404. Every download is audited. A finance or platform admin " +
+			"who belongs to this organization downloads it with that membership only. " +
+			audit.PartyNote("the organization the money is paid to"),
 	}, op.Meta{Action: string(authz.LedgerPayoutRead), Surface: op.SurfaceOrg}, h.orgReceipt)
 
 	op.Register(api, "ledger", huma.Operation{

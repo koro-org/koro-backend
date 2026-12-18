@@ -276,6 +276,100 @@ func TestCollection_PartyIsNoEye(t *testing.T) {
 	}
 }
 
+// TestCollection_TransferOfTheMoneysAccount (BE-254): the transfer that pays
+// a debt of a club paid through its university came from the university's
+// account, so its sender IBAN and its receipt show the university's: a
+// finance admin who works there neither reveals the one nor downloads (or
+// replaces) the other, recorded as denied; the detail stays readable, and a
+// finance admin of another university opens them.
+func TestCollection_TransferOfTheMoneysAccount(t *testing.T) {
+	t.Parallel()
+	w := &collectionLine{}
+	e := newEnv(t, withOrders(func(o payments.Orders) payments.Orders { w.Orders = o; return w }))
+	uni := id("uni_a")
+	e.payees.paidInto = &uni
+	_, acct := collectionDebt(t, e, w)
+	tr := e.collectionSource(t, acct, 540_000)
+	fin := actor(t, "finance_admin")
+	if _, err := e.svc.CreateCollection(ctxOf(t, fin), fin, payments.CollectionInput{IncomingTransferID: tr.ID, OrderLineID: w.line}); err != nil {
+		t.Fatal(err)
+	}
+	on := func(op string) audit.Event {
+		ev := audit.Event{ResourceType: authz.TypeIncomingTransfer, ResourceID: &tr.ID}
+		if op != "" {
+			ev.Metadata = opMeta(op)
+		}
+		return ev
+	}
+	party := authztest.Join(fin, "uni_a", authz.MemberCareerStaff)
+	e.refuses(t, party, authz.PaymentsIbanReveal, on(""), func(ctx context.Context, a authz.Actor) error {
+		number, err := e.svc.RevealTransferIBAN(ctx, a, tr.ID, payments.TransferIBANSender, "Alacak hesabı kontrolü")
+		if number != "" {
+			t.Errorf("the IBAN left: %q", number)
+		}
+		return err
+	})
+	e.refuses(t, party, authz.PaymentsTransferRead, on("download_receipt"), func(ctx context.Context, a authz.Actor) error {
+		d, err := e.svc.TransferReceipt(ctx, a, tr.ID)
+		if d.URL != "" {
+			t.Errorf("the receipt left: %q", d.URL)
+		}
+		return err
+	})
+	e.refuses(t, party, authz.PaymentsTransferCreate, on("replace_receipt"), func(ctx context.Context, a authz.Actor) error {
+		_, err := e.svc.AdminReplaceTransferReceipt(ctx, a, tr.ID, e.files.add(files.PurposeTransferReceipt))
+		return err
+	})
+	if _, err := e.svc.GetTransfer(ctxOf(t, party), party, tr.ID); err != nil {
+		t.Fatalf("the detail stays readable: %v", err)
+	}
+	elsewhere := authztest.Join(fin, "uni_b", authz.MemberCareerStaff)
+	if d, err := e.svc.TransferReceipt(ctxOf(t, elsewhere), elsewhere, tr.ID); err != nil || d.URL == "" {
+		t.Fatalf("a finance admin of another university = %+v, %v", d, err)
+	}
+}
+
+// TestRefundRequest_PartyOpensNoEvidence (BE-254): a finance or platform
+// admin who belongs to the buying or the selling org of a refund request
+// without a role that opens its evidence is refused the download (403,
+// recorded as denied under their org) and still reads the request; the
+// seller's club_admin and the buyer's admin who are finance too open it with
+// the membership.
+func TestRefundRequest_PartyOpensNoEvidence(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	po := e.paid(t, e.activeAccount(t, ibanKoro, true), orderSpec{}, 0)
+	ev := e.files.addOrg(files.PurposeRefundRequestEvidence, id("company_a"))
+	v, err := e.askRefund(t, "company_admin", po.order.ID, po.lines[0].ID, 1_000, func(in *payments.RefundRequestInput) { in.EvidenceFileID = &ev })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, party := range moneySides(t) {
+		scope := id(name)
+		e.refuses(t, party, authz.PaymentsRefundRequestReadEvidence, audit.Event{OrgID: &scope, ResourceType: authz.TypeRefundRequest,
+			ResourceID: &v.Request.ID, Metadata: opMeta("download_evidence")}, func(ctx context.Context, a authz.Actor) error {
+			d, err := e.svc.RefundRequestEvidence(ctx, a, v.Request.ID)
+			if d.URL != "" {
+				t.Errorf("%s: the evidence left: %q", name, d.URL)
+			}
+			return err
+		})
+		if _, err := e.svc.GetRefundRequest(ctxOf(t, party), party, v.Request.ID); err != nil {
+			t.Errorf("%s: the request stays readable: %v", name, err)
+		}
+	}
+	fin := actor(t, "finance_admin")
+	for name, a := range map[string]authz.Actor{
+		"the seller's admin":      authztest.Join(fin, "club_a", authz.MemberClubAdmin),
+		"the buyer's admin":       authztest.Join(fin, "company_a", authz.MemberCompanyAdmin),
+		"finance of another club": authztest.Join(fin, "club_b", authz.MemberClubAdmin),
+	} {
+		if d, err := e.svc.RefundRequestEvidence(ctxOf(t, a), a, v.Request.ID); err != nil || d.URL == "" {
+			t.Errorf("%s: evidence = %+v, %v", name, d, err)
+		}
+	}
+}
+
 // TestRefund_PartyRefusalMustBeRecorded (BE-229): a refusal that cannot be
 // written down fails the request with the audit's error, not a bare 403.
 func TestRefund_PartyRefusalMustBeRecorded(t *testing.T) {

@@ -2,13 +2,22 @@ package authz
 
 import "uuid"
 
+// TypeInvoiceDocument is the PDF of an invoice (downloadInvoicePdf, BE-254):
+// billing.invoice.read on it is bound by the party rule, the invoice itself
+// (TypeInvoice) stays readable to staff who are a party (BE-208). OrgID and
+// recipient_org_id are the invoice's; party_org_ids, mandatory, adds the
+// orgs of its two legal parties. Declared by the billing policy
+// (Policy.Types).
+const TypeInvoiceDocument = "invoice_document"
+
 // billingPolicy is the policy of the billing module (03 §5.18). Only tickets of
 // the billing module edit this file (BE-001 R5). Written by BE-042:
 //
 //	billing.invoice.list        invoice collection of the org (/orgs/{org_id}/invoices):
 //	                              cla S, uni S, cmm S, cma S; pad, fin
 //	billing.invoice.read        invoice: the issuer's or the recipient's cla S, uni S,
-//	                              cmm S, cma S; pad, fin
+//	                              cmm S, cma S; pad, fin; the same cells on its PDF
+//	                              (invoice_document), where the party rule binds pad, fin
 //	billing.invoice.upload      invoice: the issuer's cla S·k29, uni S·k29 (only a
 //	                              seller_uploaded invoice: the payee's own service
 //	                              invoice); fin
@@ -30,7 +39,8 @@ import "uuid"
 // the issuing or the receiving org neither uploads as finance (the first
 // eye; a club_admin of the issuer still uploads as the seller), verifies
 // nor cancels the invoice. The service asks cancel a second time on the
-// admin surface naming both orgs (DecisionResource).
+// admin surface naming both orgs (DecisionResource). Its PDF, which may show
+// the IBAN money goes to, opens to a party as a member only (BE-254).
 //
 // Visibility (03 §3.6): an invoice is visible to the active members of its
 // issuing and receiving orgs and to every platform role; anyone else gets
@@ -39,8 +49,11 @@ import "uuid"
 // (k-mfa: uni, cma, pad, fin; not cla, cmm).
 func billingPolicy() Policy {
 	return Policy{
+		Types: map[string][]string{TypeInvoiceDocument: {AttrPartyOrgIDs}},
 		Visible: func(a Actor, act Action, r Resource) bool {
 			switch r.Type {
+			case TypeInvoiceDocument:
+				return act == BillingInvoiceRead && invoiceVisible(a, r)
 			case TypeAdminSurface:
 				switch act {
 				case BillingInvoiceListAdmin, BillingInvoiceCancel, BillingIntegrationManage:
@@ -59,6 +72,10 @@ func billingPolicy() Policy {
 		Grants: func(a Actor, act Action, r Resource) []Grant {
 			pad, fin := Grant{Role: RolePlatformAdmin}, Grant{Role: RoleFinanceAdmin}
 			switch r.Type {
+			case TypeInvoiceDocument: // the IBAN money goes to may stand on it
+				if act == BillingInvoiceRead {
+					return impartial(a, r, append(invoiceOrgGrants(a, r), pad, fin))
+				}
 			case TypeAdminSurface:
 				switch act {
 				case BillingInvoiceListAdmin, BillingIntegrationManage:

@@ -89,6 +89,21 @@ func (f fakeParties) Platform(context.Context) (parties.LegalParty, error) {
 	return parties.LegalParty{ID: f.platform, Kind: parties.KindPlatform, Title: "Koro Teknoloji A.Ş."}, nil
 }
 
+// fakePayees answers the orgs with a stake in a payee's money: club_a, and
+// the org of paidInto when the club is paid through it (BE-254).
+type fakePayees struct{ paidInto *uuid.UUID }
+
+func (f *fakePayees) StakeholderOrgs(_ context.Context, payeeID uuid.UUID) ([]uuid.UUID, error) {
+	if payeeID != id("payee_club_a") {
+		return nil, parties.ErrNotFound
+	}
+	out := []uuid.UUID{id("club_a")}
+	if f.paidInto != nil {
+		out = append(out, *f.paidInto)
+	}
+	return out, nil
+}
+
 // fakeFiles holds uploads and their owners.
 type fakeFiles struct {
 	mu    sync.Mutex
@@ -406,6 +421,7 @@ type env struct {
 	outbox   *outbox.Mem
 	queue    *queue.Mem
 	files    *fakeFiles
+	payees   *fakePayees
 	sender   *fakeSender
 	keeper   *idempotency.Keeper
 	platform uuid.UUID
@@ -444,7 +460,7 @@ func newEnv(t *testing.T, opts ...envOption) *env {
 func newEnvOn(t *testing.T, clk *clock.Fake, b backend, platform uuid.UUID, opts ...envOption) *env {
 	t.Helper()
 	e := &env{clk: clk, b: b, store: b.store, ordStore: b.ordStore, entStore: b.entStore, ledStore: b.ledStore, audit: &audittest.Recorder{},
-		outbox: outbox.NewMem(clk), queue: queue.NewMem(), files: &fakeFiles{m: map[uuid.UUID]files.FileMeta{}}, sender: &fakeSender{},
+		outbox: outbox.NewMem(clk), queue: queue.NewMem(), files: &fakeFiles{m: map[uuid.UUID]files.FileMeta{}}, payees: &fakePayees{}, sender: &fakeSender{},
 		platform: platform}
 	e.mem, _ = b.store.(*payments.MemStore)
 	if b.fileAdded != nil {
@@ -470,7 +486,7 @@ func newEnvOn(t *testing.T, clk *clock.Fake, b backend, platform uuid.UUID, opts
 	e.ledger, e.ledMod = led.Service, led
 	d := payments.Deps{
 		Store: e.store, Tx: b.tx, Audit: e.audit, Idempotency: e.keeper, Orders: e.ordersM.Orders, Ledger: e.ledger, Outbox: e.outbox,
-		Queue: e.queue, Clock: clk, Log: discardLog(), Parties: fakeParties{platform: e.platform}, Files: e.files, Reauth: fakeReauth{},
+		Queue: e.queue, Clock: clk, Log: discardLog(), Parties: fakeParties{platform: e.platform}, Payees: e.payees, Files: e.files, Reauth: fakeReauth{},
 		Orgs: fakeOrgs{}, Sender: e.sender, Users: fakeUsers{}, Staff: fakeStaff{}, LedgerLines: led,
 	}
 	for _, o := range opts {

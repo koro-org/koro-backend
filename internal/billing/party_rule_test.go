@@ -66,3 +66,64 @@ func TestInvoice_PartyIsNoEye(t *testing.T) {
 		t.Fatalf("finance of neither org verifies: %v", err)
 	}
 }
+
+// TestInvoicePDF_PartyOpensNothing (BE-254): a finance or platform admin who
+// is a plain member of the issuing club, or works at the university that is
+// the issuer's legal side (its IBAN stands on the document), opens no PDF of
+// the invoice, uploaded or issued: 403 forbidden, recorded as denied under
+// their org; the invoice itself stays readable. The issuer's club_admin and
+// the recipient's recruiter who are finance too open it with the membership;
+// the staff of neither org as before.
+func TestInvoicePDF_PartyOpensNothing(t *testing.T) {
+	t.Parallel()
+	e, uni := newEnv(t), authztest.ID("uni_a")
+	e.parties.mu.Lock()
+	lp := e.parties.parties[e.payeeParty]
+	lp.OrgID = &uni // club_a is paid through its university
+	e.parties.parties[e.payeeParty] = lp
+	e.parties.mu.Unlock()
+	inv := e.planned(t)
+	fin, pad := actor(t, "finance_admin"), actor(t, "platform_admin")
+	pdf := func(ctx context.Context, a authz.Actor) error {
+		d, err := e.svc.InvoicePDF(ctx, a, inv.ID)
+		if err != nil && d.URL != "" {
+			t.Errorf("the refused PDF left a URL: %q", d.URL)
+		}
+		return err
+	}
+	parties := []struct {
+		org string
+		a   authz.Actor
+	}{
+		{"club_a", authztest.Join(fin, "club_a", authz.MemberMember)},
+		{"uni_a", authztest.Join(fin, "uni_a", authz.MemberUniversityRep)},
+		{"uni_a", authztest.Join(pad, "uni_a", authz.MemberCareerStaff)},
+	}
+	refused := func() {
+		t.Helper()
+		for _, p := range parties {
+			scope := authztest.ID(p.org)
+			audittest.RefusesParty(t, e.audit, authz.BillingInvoiceRead, p.a, audit.Event{OrgID: &scope, ResourceType: authz.TypeInvoice,
+				ResourceID: &inv.ID, Metadata: map[string]any{"operation": "download_pdf"}}, pdf)
+			if _, err := e.svc.GetInvoice(ctxOf(t, p.a), p.a, inv.ID); err != nil {
+				t.Errorf("%s: the invoice stays readable: %v", p.org, err)
+			}
+		}
+	}
+	e.mustUpload(t, "club_admin", inv.ID, "VKF2026000000780")
+	refused()
+	if _, err := e.verify(t, "finance_admin_2", inv.ID, billing.StatusIssued, ""); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	for name, a := range map[string]authz.Actor{
+		"the issuer's admin":                authztest.Join(fin, "club_a", authz.MemberClubAdmin),
+		"the recipient's recruiter":         authztest.Join(fin, "company_a", authz.MemberRecruiter),
+		"finance of another university":     authztest.Join(fin, "uni_b", authz.MemberCareerStaff),
+		"the platform org's platform admin": authztest.Join(pad, "platform_org", authz.MemberStaff),
+	} {
+		if err := pdf(ctxOf(t, a), a); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -263,17 +263,25 @@ func TestConfirmEmail_EduSignup_ReissuedTokenVerifiesAccountOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			second := e.lastToken(t, "identity.verify_email")
 			problemtest.WantErr(t, e.svc.ConfirmEmail(ctx, authz.Anonymous(), first), identity.ErrInvalidToken) // closed
-			if err := e.svc.ConfirmEmail(ctx, authz.Anonymous(), second); err != nil {
-				t.Fatal(err)
+			if reissue == "resend" {
+				if err := e.svc.ConfirmEmail(ctx, authz.Anonymous(), e.lastToken(t, "identity.verify_email")); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := e.lastAudit(t, authz.IdentityEmailVerify)["edu"]; ok {
+					t.Fatal("a re-issued token carried the student verification")
+				}
+			} else {
+				// BE-268: the second registration's account sets its
+				// password through its link, which carries no student
+				// verification.
+				if err := e.svc.ConfirmPasswordReset(ctx, authz.Anonymous(), e.lastToken(t, "identity.signup_password"), goodPassword); err != nil {
+					t.Fatal(err)
+				}
 			}
 			u := e.signupUser(t, address)
 			if u.Status != identity.StatusActive || len(e.eduRows(t, u.ID)) != 0 {
 				t.Fatalf("status %s, rows %d: a re-issued token must prove the account address only", u.Status, len(e.eduRows(t, u.ID)))
-			}
-			if _, ok := e.lastAudit(t, authz.IdentityEmailVerify)["edu"]; ok {
-				t.Fatal("a re-issued token carried the student verification")
 			}
 			// The normal path stays open.
 			_, a := e.login(t, address, identity.ClientMobile)

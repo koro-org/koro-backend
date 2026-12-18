@@ -86,6 +86,18 @@ const (
 	ttlPasswordReset = 30 * time.Minute
 )
 
+// linkTTL is the lifetime of a token of purpose p for u: the link that
+// finishes a sign-up by setting the password lives as long as the
+// verification link (BE-268), which it stands in for and whose e-mail
+// budget it shares (the wait in the queue, BE-265, may outlast a reset
+// link's lifetime).
+func linkTTL(p TokenPurpose, u User) time.Duration {
+	if signupLink(p, u) {
+		return ttlAccountEmail
+	}
+	return tokenTTL(p)
+}
+
 func tokenTTL(p TokenPurpose) time.Duration {
 	if p == PurposePasswordReset {
 		return ttlPasswordReset

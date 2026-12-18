@@ -413,10 +413,10 @@ type Deps struct {
 	// goes unrecorded.
 	Destructions privacy.DestructionRecorder
 	// IYSHolds cancels the waiting İYS submissions of the accounts the
-	// unverified account cleanup erases, with the tombstone (consent;
-	// BE-267). nil → they stay held until consent.iys_reconcile cancels
-	// them (05:30): nothing is sent for an address nobody verified either
-	// way.
+	// unverified account cleanup erases or a new registration supersedes,
+	// with the tombstone (consent; BE-267, BE-268). nil → they stay held
+	// until consent.iys_reconcile cancels them (05:30): nothing is sent
+	// for an address nobody verified either way.
 	IYSHolds IYSHolds
 
 	// Pace holds the answers of the operations that look an account up by

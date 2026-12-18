@@ -21,11 +21,10 @@ import (
 //     the token's target_email holds the address the token proves for the
 //     student verification (02 §5.3 allows it for account_email). Only the
 //     token issued with a new student account carries it. A token re-issued
-//     for the pending account (resendEmailVerification, or another
-//     registration with the same address) closes it and proves the account
-//     address only: after a second registration the password may not be
-//     the clicker's, and the student role must not ride on such a click
-//     (account pre-hijacking). The student then uses the normal path.
+//     for the pending account (resendEmailVerification) closes it and
+//     proves the account address only; the link of an account that another
+//     registration of the address opened sets its password and carries no
+//     address either (BE-268). The student then uses the normal path.
 //   - The university is resolved when the token is confirmed (the directory
 //     list of the moment, like confirmEduVerification); registration does
 //     no lookup, so its answer and cost stay the same for every address.

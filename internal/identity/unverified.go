@@ -20,7 +20,11 @@ import (
 // last unsuspension by a platform admin and its last verification link
 // (anchor last_seen_at). What an anonymous party does without the account's
 // own link (a failed sign-in, a password reset request) does not move it.
-// The period never goes below a link's lifetime. The policy is a job
+// The account a registration opened in place of an unverified one has no
+// verification link (its links set a password, and anyone may ask for one
+// by a password reset request; BE-268): its period runs from its own
+// registration or unsuspension. The period
+// never goes below a link's lifetime. The policy is a job
 // policy like sms_code: data minimisation, never deferred to the legal
 // approval; the DPO changes the period in the table, and a disabled (or
 // missing) policy skips the run (ErrRetentionOff).
@@ -96,10 +100,8 @@ func (s *service) eraseUnverified() func(ctx context.Context, cutoff time.Time, 
 		if err != nil || n == 0 {
 			return n, err
 		}
-		if s.d.IYSHolds != nil {
-			if _, err := s.d.IYSHolds.CancelHeldIYS(ctx, ids); err != nil {
-				return 0, fmt.Errorf("identity: cancel the İYS submissions of erased unverified accounts: %w", err)
-			}
+		if err := s.cancelHeldIYS(ctx, ids...); err != nil {
+			return 0, err
 		}
 		return n, s.d.Destructions.Record(ctx, privacy.Destruction{
 			PolicyCode: PolicyUnverifiedAccount, RunID: run, Module: "identity", Method: privacy.MethodAnonymize, Count: n,
@@ -107,4 +109,19 @@ func (s *service) eraseUnverified() func(ctx context.Context, cutoff time.Time, 
 			Details: map[string]any{"job": UnverifiedAccountsCleanupJobName},
 		})
 	}
+}
+
+// cancelHeldIYS cancels the waiting İYS submissions of ids, unverified
+// accounts that became tombstones in the transaction carried by ctx (the
+// cleanup, a registration that superseded one: BE-267, BE-268), in that
+// transaction. Without the port consent.iys_reconcile cancels them
+// (Deps.IYSHolds).
+func (s *service) cancelHeldIYS(ctx context.Context, ids ...uuid.UUID) error {
+	if s.d.IYSHolds == nil {
+		return nil
+	}
+	if _, err := s.d.IYSHolds.CancelHeldIYS(ctx, ids); err != nil {
+		return fmt.Errorf("identity: cancel the İYS submissions of erased unverified accounts: %w", err)
+	}
+	return nil
 }

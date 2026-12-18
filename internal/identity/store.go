@@ -59,8 +59,9 @@ func (s *service) edu() EduStore { return s.d.Store }
 func (s *service) stats() StatsStore { return s.d.Store }
 
 // subjects is the data subject view of the store: the tombstones of the
-// unverified account cleanup (BE-265; the KVKK provider holds the whole
-// Store).
+// unverified account cleanup (BE-265) and of an unverified account a new
+// registration superseded (BE-268). The KVKK provider holds the whole
+// Store.
 func (s *service) subjects() subjectStore { return s.d.Store }
 
 // users is the account view of the bootstrap's store.

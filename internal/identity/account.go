@@ -258,9 +258,10 @@ func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *
 // its e-mail tokens, then its SMS codes. Every transaction that opens,
 // spends or deletes a reset proof follows it (issueToken, consumeToken,
 // RequestPasswordResetSMS, VerifyPasswordResetSMS, setPasswordBySMS, the
-// erasure), so a reset and a password change of one account wait for each
-// other instead of deadlocking, and a proof opened while the password
-// changes is either closed by the change or newer than it.
+// erasure, a superseded registration: supersedePending), so a reset and a
+// password change of one account wait for each other instead of
+// deadlocking, and a proof opened while the password changes is either
+// closed by the change or newer than it.
 func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
 	if err := s.emailTokens().CloseOpenTokens(ctx, userID, PurposePasswordReset, at); err != nil {
 		return err
@@ -270,8 +271,9 @@ func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at tim
 
 // RequestPasswordReset implements Service (requestPasswordReset): 202 for
 // any well-formed address; a token goes only to an active or unverified
-// account (02 §5.3: 30 minutes). From the lookup on, the answer waits for
-// AnswerFloor (pace.go).
+// account (02 §5.3: 30 minutes; linkTTL for one that has no password yet).
+// It spends no share of the sign-up e-mails (signupLink). From the lookup
+// on, the answer waits for AnswerFloor (pace.go).
 func (s *service) RequestPasswordReset(ctx context.Context, a authz.Actor, email string) error {
 	if err := authz.Can(ctx, a, authz.IdentityPasswordResetRequest, publicUser); err != nil {
 		return err
@@ -344,7 +346,9 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 }
 
 // ConfirmEmail implements Service (confirmEmail): the account_email token
-// activates a pending_email account (a verified one just consumes it). The
+// activates a pending_email account (a verified one just consumes it); one
+// whose password was voided meanwhile (voidPassword, BE-268) is active
+// without a password until a password reset sets it. The
 // first token of a student's registration also verifies the
 // student in the same transaction (BE-097, edu_signup.go).
 func (s *service) ConfirmEmail(ctx context.Context, a authz.Actor, raw string) error {
@@ -421,8 +425,11 @@ func (s *service) confirmEmailTx(ctx context.Context, t EmailToken, edu signupEd
 
 // ResendVerification implements Service (resendEmailVerification): 202
 // for any well-formed address; only an unverified account gets a new
-// token (the previous one closes). From the lookup on, the answer waits
-// for AnswerFloor (pace.go; BE-200).
+// token (the previous one closes): the link that sets the password for an
+// account that has none (setsPasswordByLink, BE-268), the verification
+// link otherwise. Past the source's share of the sign-up e-mails (BE-265)
+// there is none, and the link sent before stays alive. From the lookup on,
+// the answer waits for AnswerFloor (pace.go; BE-200).
 func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email string) error {
 	if err := authz.Can(ctx, a, authz.IdentityEmailResendVerification, publicUser); err != nil {
 		return err
@@ -441,7 +448,14 @@ func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email s
 		if err != nil || !found || u.Status != StatusPendingEmail {
 			return err
 		}
-		_, err = s.issueToken(ctx, u, PurposeAccountEmail, "")
+		if !s.signupSourceAllows(ctx, SignupEmailVerify) {
+			return nil
+		}
+		purpose := PurposeAccountEmail
+		if u.setsPasswordByLink() {
+			purpose = PurposePasswordReset
+		}
+		_, err = s.issueToken(ctx, u, purpose, "")
 		return err
 	})
 }

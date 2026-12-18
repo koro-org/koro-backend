@@ -6,9 +6,10 @@ import (
 	"uuid"
 )
 
-// subjectStore is what only the KVKK provider (privacy.go) and the
-// unverified account cleanup (unverified.go, BE-265) do to the rows of a
-// data subject: the session export, the deletion of sessions and e-mail
+// subjectStore is what only the KVKK provider (privacy.go), the unverified
+// account cleanup (unverified.go, BE-265) and a registration that
+// supersedes an unverified account (register.go, BE-268) do to the rows of
+// a data subject: the session export, the deletion of sessions and e-mail
 // tokens and the tombstone of the account (01 §3.3). No other service file
 // holds it.
 type subjectStore interface {

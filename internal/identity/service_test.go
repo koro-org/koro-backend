@@ -57,7 +57,8 @@ func TestRegister_ExistingEmail_Returns202NoLeak(t *testing.T) {
 	problemtest.WantErr(t, errTaken, consent.ErrTextMismatch)
 	problemtest.WantErr(t, errNew, consent.ErrTextMismatch)
 
-	// An unverified owner gets a fresh verification e-mail.
+	// An unverified address gets a new account in place of the old one,
+	// set up by a link that sets its password (BE-268; reregister_test.go).
 	if err := e.svc.Register(ctx, authz.Anonymous(), e.registration("pending@example.com")); err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +66,10 @@ func TestRegister_ExistingEmail_Returns202NoLeak(t *testing.T) {
 	if err := e.svc.Register(ctx, authz.Anonymous(), e.registration("pending@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	second := e.lastToken(t, "identity.verify_email")
-	if first == second {
-		t.Fatal("no new verification token for an unverified owner")
+	if e.lastToken(t, "identity.signup_password") == "" {
+		t.Fatal("no link for the new registration of an unverified address")
 	}
-	problemtest.WantErr(t, e.svc.ConfirmEmail(ctx, authz.Anonymous(), first), identity.ErrInvalidToken) // replaced
+	problemtest.WantErr(t, e.svc.ConfirmEmail(ctx, authz.Anonymous(), first), identity.ErrInvalidToken) // superseded
 }
 
 func TestRegister_StudentWithoutBirthDate_422(t *testing.T) {

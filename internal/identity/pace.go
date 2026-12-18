@@ -21,7 +21,9 @@ import (
 // out of the floor: a refusal there (a malformed body, an unknown
 // university domain, the rate limits) answers at once, and the argon2id
 // hash every registration pays before its lookup is not counted in the
-// floor (it need not outlast a hash).
+// floor (it need not outlast a hash). The exception is registerAccount past
+// its address limit: it looks the address up even when it is refused
+// (voidPendingPassword, BE-268), so its 429 waits for the floor too.
 //
 // The value sits well above that work on a loaded server; the routes'
 // latency (koro_http_request_duration_seconds) shows whether it still does.

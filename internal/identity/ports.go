@@ -33,10 +33,10 @@ type ConsentRecorder interface {
 
 // IYSHolds is consent's side of an account erased before anyone verified
 // its address (BE-267, T-465): the İYS submissions of its consents waited
-// for the verification (never sent), and the unverified account cleanup
-// cancels them with the tombstone, in the batch's transaction (01 §6.3
-// "identity temizlik → consent.IYSHolds.CancelHeldIYS"). No ONAY went, so
-// no RET is due.
+// for the verification (never sent), and what made it a tombstone (the
+// unverified account cleanup, a registration that superseded it: BE-268)
+// cancels them in the tombstone's transaction (01 §6.3 "identity temizlik →
+// consent.IYSHolds.CancelHeldIYS"). No ONAY went, so no RET is due.
 type IYSHolds interface {
 	// CancelHeldIYS cancels the held İYS submissions of userIDs in the
 	// transaction carried by ctx and returns how many.

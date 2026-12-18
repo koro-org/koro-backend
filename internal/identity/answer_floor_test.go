@@ -181,8 +181,9 @@ func (h slowHasher) Hash(ctx context.Context, pw string) (string, error) {
 // floor holds the answer the path's work is done (rows, audit records,
 // queued notice) and nothing has been handed to a provider. A
 // registration hashes once on every path, before its floor: it answers
-// after the hash plus the floor. A refusal before the lookup (malformed
-// address, unknown university domain, rate limit) answers at once.
+// after the hash plus the floor, and past the address's limit after the
+// floor alone (BE-268). A refusal before the lookup (malformed address,
+// unknown university domain, rate limit) answers at once.
 func TestAnswerFloor_RegisterResendAndEduStart(t *testing.T) {
 	t.Parallel()
 	sharedHasher() // outside the bubble: the shared hasher's semaphore must not belong to it
@@ -246,8 +247,28 @@ func TestAnswerFloor_RegisterResendAndEduStart(t *testing.T) {
 
 		register("new address", "new@example.com", answerTrace{events: 1, audits: 2})      // the account and the notice shown
 		register("active account", "active@example.com", answerTrace{tasks: 1, audits: 1}) // the security notice
-		register("unverified account", "pending@example.com", answerTrace{events: 1, audits: 1})
+		// BE-268: the superseded account's record, the new account's and the notice shown.
+		register("unverified account", "pending@example.com", answerTrace{events: 1, audits: 3})
+		register("unverified account without a password", "pending@example.com", answerTrace{events: 1, audits: 1})
 		register("suspended account", "suspended@example.com", answerTrace{audits: 1})
+
+		// BE-268: past the address's limit, refused after the floor whatever
+		// the address, without a hash.
+		for _, a := range []string{"new@example.com", "active@example.com", "pending@example.com", "suspended@example.com"} {
+			for range 5 { // spends the limit; some of it is spent above
+				if err := e.svc.Register(ctx, anon, e.registration(a)); err != nil {
+					wantStatus(t, err, http.StatusTooManyRequests)
+				}
+			}
+		}
+		for _, a := range []string{"new@example.com", "active@example.com", "pending@example.com", "suspended@example.com"} {
+			hashes := e.hasher.hash.Load()
+			got, took, err := heldAnswer(t, e.env, nil, 0, func(ctx context.Context) error { return e.svc.Register(ctx, anon, e.registration(a)) })
+			wantStatus(t, err, http.StatusTooManyRequests)
+			if n := e.hasher.hash.Load() - hashes; took != identity.AnswerFloor || got != (answerTrace{}) || n != 0 {
+				t.Errorf("refused registration of %s: after %v, left %+v, %d hashes", a, took, got, n)
+			}
+		}
 
 		eduStart("free address", ada, "ada@uni.edu.tr", answerTrace{events: 1, audits: 1})
 		if err := e.svc.ConfirmEduVerification(ctx, anon, e.lastToken(t, "identity.edu_verify")); err != nil {

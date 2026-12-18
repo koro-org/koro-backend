@@ -24,6 +24,8 @@ identity  -> consent.TermsLedger.RecordTerms
 # BE-267 (T-465; rationale for 01 §6.3 in the BE-267 ticket's doc patch): the unverified account cleanup
 # cancels the İYS submissions that waited for the address in the tombstone's transaction, so an erased
 # account never keeps a submission that could still reach İYS, and a rolled back batch cancels nothing.
+# BE-268 (rationale for 01 §6.3 in the BE-268 ticket's doc patch): a registration that supersedes an unverified
+# account does the same in its own transaction, for the account it turns into a tombstone.
 identity  -> consent.IYSHolds.CancelHeldIYS
 
 # Targeted post publication (feed) and dispatch quota (outreach).

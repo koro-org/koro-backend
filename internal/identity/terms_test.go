@@ -70,7 +70,12 @@ func TestRegister_RecordsTermsInSameTx(t *testing.T) {
 		c.Channel != consent.ChannelMobile {
 		t.Fatalf("terms input = %+v", c)
 	}
-	// The taken address: 202, nothing recorded for the existing account.
+	// The taken address (verified; an unverified one gets a new account
+	// with its own acceptance, BE-268): 202, nothing recorded for the
+	// existing account.
+	if err := e.svc.ConfirmEmail(t.Context(), authz.Anonymous(), e.lastToken(t, "identity.verify_email")); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.svc.Register(t.Context(), authz.Anonymous(), e.registration("terms@example.com")); err != nil {
 		t.Fatal(err)
 	}

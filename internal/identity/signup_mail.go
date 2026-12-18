@@ -16,10 +16,10 @@ import (
 // The sign-up e-mail budget (BE-265, T-462). Since BE-263 (Q-115) a campus
 // network shares no per-IP sign-up limit: one IP may register 120 times a
 // minute (write_default), and every accepted registration mails an
-// address: a verification link to a new or still unverified account, a
-// sign-up attempt notice to an active one. Those e-mails, and only those
-// (an anonymous party can cause them in bulk; resending a link is the same
-// verification e-mail), are held to a platform budget in three steps:
+// address: a link to an unverified account (signupLink), a sign-up attempt
+// notice to an active one. Those e-mails, and only those (an anonymous
+// party can cause them in bulk; resending a link is the same e-mail), are
+// held to a platform budget in three steps:
 //
 //   - the source's share (API, when the e-mail is caused): one client IP,
 //     an IPv6 address by its /64, may cause at most
@@ -75,8 +75,9 @@ var errSignupBudgetSpent = errors.New("identity: sign-up e-mail budget spent")
 // Kinds and outcomes of koro_signup_emails_total{kind, outcome}. Both
 // labels come from fixed sets; the metric carries no address and no ID.
 const (
-	// SignupEmailVerify is the verification link of an unverified account:
-	// a registration, a second registration of its address, a resend.
+	// SignupEmailVerify is the link of an unverified account (signupLink):
+	// a registration, another registration of its address, a resend, a
+	// password reset request of an account without a password.
 	SignupEmailVerify = "verify"
 	// SignupEmailAttempt is the notice to an active account that someone
 	// registered with its address.
@@ -92,9 +93,24 @@ const (
 // Results of koro_signups_total{persona, result} (API): accepted
 // registrations, by signup persona.
 const (
-	SignupCreated  = "created"  // a new unverified account
-	SignupExisting = "existing" // the address had an account: nothing was created
+	SignupCreated  = "created"  // a new unverified account, in place of an unverified one too (BE-268)
+	SignupExisting = "existing" // the address had an account: none was opened
 )
+
+// signupLink reports whether the e-mail of a token of purpose p for u is a
+// sign-up's, held to the platform budget: the verification link, or the
+// link that sets the password of an unverified account without one
+// (BE-268), whoever asked for it. A password reset of an account that has a
+// password is none.
+//
+// A registration and a resend spend the source's share before they issue
+// the link. A password reset request does not: it has a limit of its own
+// per network address (auth_password_reset, 5 an hour), so it adds that
+// many e-mails to a source's share at most, and the owner of an address
+// behind a network that spent its share still gets a link.
+func signupLink(p TokenPurpose, u User) bool {
+	return p == PurposeAccountEmail || p == PurposePasswordReset && u.setsPasswordByLink()
+}
 
 // signupRules are the limiter rules of the sign-up e-mail budget.
 type signupRules struct {

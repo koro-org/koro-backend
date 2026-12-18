@@ -42,12 +42,14 @@ func Register(api huma.API, svc Service) {
 		OperationID: "registerAccount", Method: http.MethodPost, Path: "/auth/register", DefaultStatus: http.StatusAccepted,
 		Summary: "Register an account",
 		Description: "Always 202 for a valid request, whether the address is new or already registered (no account " +
-			"enumeration); a verification e-mail follows. birth_date is required for students (age gate). The privacy " +
+			"enumeration); a verification e-mail follows. An address whose account is still unverified gets a new account in " +
+			"its place: its e-mail carries a link that sets the password (confirmPasswordReset, 24 hours; the password sent here " +
+			"is not used, and signing in answers 401 until the link is used; BE-268). birth_date is required for students (age gate). The privacy " +
 			"notice shown on the page is recorded as shown, never as consent; terms_notice_version_id is the current terms of " +
 			"use the user accepted with the mandatory box (422 consent.terms_not_current otherwise); consents are optional, one " +
 			"per purpose. No sign-up limit per network address, only the general ones of every anonymous request (BE-263); " +
 			"past the request checks, at most 5 registrations per hour per e-mail address, new or taken alike (429 with " +
-			"Retry-After). Past the request checks and the rate limit, every answer takes at least 0.5 s (BE-200).",
+			"Retry-After). Past the request checks, every answer takes at least 0.5 s, the 429 included (BE-200, BE-268).",
 	}, op.Meta{Action: string(authz.IdentityAccountRegister), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.register)
 
@@ -90,7 +92,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Send the verification e-mail again",
 		Description: "Always 202 (no account enumeration). No limit of its own per network address, only the general ones of " +
 			"every anonymous request (BE-263); at most 3 per hour per e-mail address, known or not (429 with Retry-After). " +
-			"Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).",
+			"An account that registerAccount opened in place of an unverified one gets the link that sets its password " +
+			"instead (BE-268). Past the address check and the rate limits, every answer takes at least 0.5 s (BE-200).",
 	}, op.Meta{Action: string(authz.IdentityEmailResendVerification), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.resend)
 
@@ -109,9 +112,12 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "confirmPasswordReset", Method: http.MethodPost, Path: "/auth/password-resets/confirm", DefaultStatus: http.StatusNoContent,
-		Summary:     "Set a new password with a reset token",
-		Description: "Every session of the account is closed. " + resetProofsClose,
-	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic, RateLimit: op.RateAuthPasswordReset,
+		Summary: "Set a new password with a reset token",
+		Description: "Every session of the account is closed. " + resetProofsClose + " It also finishes a sign-up whose address " +
+			"was registered more than once (registerAccount). Single use; an unknown, used or expired token is 422 " +
+			"identity.invalid_token. Only the general limits of every anonymous request apply (BE-268): the token's 256 " +
+			"random bits are the guard against guessing.",
+	}, op.Meta{Action: string(authz.IdentityPasswordReset), Surface: op.SurfacePublic,
 		Idempotency: op.IdempotencyOptional}, h.resetConfirm)
 
 	op.Register(api, "identity", huma.Operation{

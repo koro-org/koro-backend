@@ -183,8 +183,11 @@ func TestSignup_PerAddressLimitsStay(t *testing.T) {
 		e.deliver(t)
 	}
 	wantRateLimited(t, "6th registration of a new address", signupPost(t, h, "/auth/register", ipOf(5), registerBody(e, "TARGET@example.com")))
-	if got := mailsTo("target@example.com", "identity.verify_email"); got != 5 {
-		t.Fatalf("%d verification e-mails to the address, want 5", got)
+	// BE-268: the first registration's verification link, then for each
+	// newer one a link that sets the password of the account the second
+	// one opened in place of the unverified one.
+	if verify, signup := mailsTo("target@example.com", "identity.verify_email"), mailsTo("target@example.com", "identity.signup_password"); verify != 1 || signup != 4 {
+		t.Fatalf("%d verification and %d sign-up e-mails to the address, want 1 and 4", verify, signup)
 	}
 
 	// A taken address answers alike: its own registration and four more,
@@ -240,9 +243,9 @@ func TestSignup_PerAddressLimitsStay(t *testing.T) {
 }
 
 // TestSignup_RateLimitClasses pins the classes in the OpenAPI document:
-// the three sign-up operations take write_default; the other token and
-// e-mail operations keep their per-IP classes (BE-263 changes only
-// sign-up).
+// the sign-up operations take write_default, confirmPasswordReset, which
+// finishes a sign-up too, among them (BE-268); the other token and e-mail
+// operations keep their per-IP classes (BE-263 changes only sign-up).
 func TestSignup_RateLimitClasses(t *testing.T) {
 	t.Parallel()
 	app, err := httpx.New(httpx.Deps{Log: obs.Discard()})
@@ -264,7 +267,7 @@ func TestSignup_RateLimitClasses(t *testing.T) {
 		"resendEmailVerification":    op.RateWriteDefault,
 		"createSession":              op.RateAuthLogin,
 		"requestPasswordReset":       op.RateAuthPasswordReset,
-		"confirmPasswordReset":       op.RateAuthPasswordReset,
+		"confirmPasswordReset":       op.RateWriteDefault, // BE-268
 		"verifyPasswordResetSmsCode": op.RateAuthPasswordReset,
 		"completePasswordResetSms":   op.RateTokenConfirm,
 		"confirmEmailChange":         op.RateTokenConfirm,

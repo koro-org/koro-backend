@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
@@ -60,17 +61,46 @@ var personaAudience = map[Persona]consent.Audience{
 }
 
 // errRegistrationRace ends the transaction of a registration whose address
-// was taken by a concurrent request (users_email_uq): the answer is the
-// same 202.
+// changed under it: a concurrent request took it (users_email_uq) or ended
+// the account it named. openAccount starts over once.
 var errRegistrationRace = errors.New("identity: address taken concurrently")
+
+const (
+	// registrationAttempts of one registration: the first and one more
+	// after errRegistrationRace.
+	registrationAttempts = 2
+	// registrationTimeout bounds a registration from the spend of its
+	// address's limit on, whatever is left of the request.
+	registrationTimeout = 10 * time.Second
+	// voidPasswordTimeout bounds voidPendingPassword.
+	voidPasswordTimeout = 5 * time.Second
+)
+
+// registration is a checked registerAccount request: address and names in
+// their stored form.
+type registration struct {
+	Registration
+	normalized string
+	audience   consent.Audience
+	hash       string // of Password
+}
 
 // Register implements Service (registerAccount). A well-formed request
 // returns nil whether the address is new or taken: the response and its
 // cost are the same (one argon2id hash in both paths; ASVS 6.3.8). A taken
-// address gets a security notice (or, while still unverified, a fresh
-// verification e-mail) instead of a second account. From the lookup on,
-// the answer waits for AnswerFloor (pace.go; BE-200); the hash comes
-// before it, so the floor covers the writes alone.
+// address gets a security notice instead of a second account; an address
+// whose account is still unverified gets a new account in its place, set
+// up by e-mail (registerTaken, BE-268). From the lookup on, the answer
+// waits for AnswerFloor (pace.go; BE-200); the hash comes before it, so the
+// floor covers the writes alone.
+//
+// Only the one registration of an address that no other followed keeps the
+// password of its form. So a registration that spends the address's limit
+// is carried through: it does not end with the client's connection, it
+// starts over when a concurrent request changed the address, and when it
+// opens no account after all (the limit is spent, the server is out of
+// capacity), the password of an unverified account of the address is
+// voided (voidPendingPassword).
 func (s *service) Register(ctx context.Context, a authz.Actor, in Registration) error {
 	if err := authz.Can(ctx, a, authz.IdentityAccountRegister, publicUser); err != nil {
 		return err
@@ -121,103 +151,27 @@ func (s *service) Register(ctx context.Context, a authz.Actor, in Registration) 
 	if err := s.checkNewPassword(in.Password, passwordContext{Email: email, FirstName: first, LastName: last}, "body.password"); err != nil {
 		return err
 	}
-	// BE-263: counted per address, never per network (a campus shares one
-	// IP): every accepted request mails the address's owner (a fresh
-	// verification link or a sign-up attempt notice), so a burst against
-	// one address stops here, from however many IPs. Before the lookup and
-	// the hash: a new and a taken address answer alike, and a refusal costs
-	// no argon2id. Fails closed without the limiter (503).
-	if err := s.limitEmail(ctx, ruleAuthRegister, normalized); err != nil {
-		return err
-	}
 	if s.d.Hasher == nil {
 		return ErrUnavailable
 	}
-	// Hash before looking the address up: both paths pay for one argon2id,
-	// before the answer floor starts (its time, queue for the hasher
-	// included, does not eat into the floor).
-	hash, err := s.d.Hasher.Hash(ctx, in.Password)
-	if err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return err // the request is over: nothing is spent
 	}
+	r := registration{Registration: in, normalized: normalized, audience: audience}
+	r.Email, r.FirstName, r.LastName = email, first, last
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), registrationTimeout)
+	defer cancel()
+	r.hash, err = s.admitRegistration(work, r)
 	wait := s.answerFloor()
 	defer wait(ctx)
-
-	var created *User
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		existing, found, err := s.users().UserByEmail(ctx, normalized)
-		if err != nil {
-			return err
-		}
-		if found {
-			return s.registerTaken(ctx, existing)
-		}
-		u := User{
-			ID: uuid.NewV7(), Status: StatusPendingEmail, Email: email, EmailNormalized: normalized,
-			PasswordHash: hash, FirstName: first, LastName: last, BirthDate: in.BirthDate,
-			Persona: in.Persona, Locale: in.Locale,
-		}
-		if err := s.users().InsertUser(ctx, u); err != nil {
-			if errors.Is(err, ErrEmailTaken) {
-				return errRegistrationRace
-			}
-			return err
-		}
-		meta := map[string]any{"signup_persona": string(u.Persona), "consents": len(in.Consents)}
-		if err := s.d.Audit.Log(ctx, byUser(event(authz.IdentityAccountRegister, audit.Success, resourceUser, u.ID, meta), u.ID)); err != nil {
-			return err
-		}
-		// 02 §4.2 / 06 H-42: the privacy notice shown on the registration
-		// page, in the registration transaction.
-		shown := event(auditNoticeShown, audit.Success, resourceNotice, in.PrivacyNoticeID,
-			map[string]any{"kind": string(consent.KindPrivacyNotice), "context": "registration"})
-		if err := s.d.Audit.Log(ctx, byUser(shown, u.ID)); err != nil {
-			return err
-		}
-		channel := channelOf(in.Client)
-		// BE-118: the accepted terms of use, in the registration
-		// transaction (an account never exists without its acceptance).
-		_, err = s.d.Terms.RecordTerms(ctx, consent.TermsInput{
-			UserID: u.ID, NoticeVersionID: in.TermsNoticeID, Audience: audience, Channel: channel,
-		})
-		if errors.Is(err, consent.ErrTermsNotCurrent) {
-			return termsNotCurrent("body.terms_notice_version_id") // retired since the check above
-		}
-		if err != nil {
-			return err
-		}
-		for _, c := range in.Consents {
-			nid := c.NoticeVersionID
-			_, err := s.d.Consent.Record(ctx, consent.RecordInput{
-				UserID: u.ID, Purpose: c.Purpose, Action: consent.Granted, NoticeVersionID: &nid,
-				TextSHA256: c.TextSHA256, Channel: channel, Minor: MinorProtected(u.BirthDate, false, now), // a new account is no student yet
-			})
-			if pe, ok := errors.AsType[*problem.Error](err); ok && (pe.Kind() == problem.Invalid || pe.Kind() == problem.Conflict) {
-				// A consent rule the request could not see (inactive
-				// purpose, 03 k12 for a minor, scope): the account is
-				// created without this consent. Failing would answer
-				// differently for a taken address (enumeration); not
-				// recording is the safe direction (no consent = no
-				// commercial message). The user can grant it later.
-				s.d.Log.LogAttrs(ctx, slog.LevelWarn, "registration consent not recorded",
-					slog.String("user_id", u.ID.String()), slog.String("purpose", string(c.Purpose)), slog.String("code", pe.Code()))
-				continue
-			}
-			if err != nil {
-				return err
-			}
-		}
-		// BE-097: a student's address is proven for the student
-		// verification by this first token too (edu_signup.go).
-		if _, err := s.issueToken(ctx, u, PurposeAccountEmail, signupEduTarget(u)); err != nil {
-			return err
-		}
-		created = &u
-		return nil
-	})
-	switch {
-	case errors.Is(err, errRegistrationRace): // taken concurrently: the same 202
-	case err != nil:
+	var created, superseded *User
+	if err == nil {
+		created, superseded, err = s.openAccount(work, r)
+	}
+	if err != nil {
+		s.voidPendingPassword(ctx, normalized)
+	}
+	if err != nil && !errors.Is(err, errRegistrationRace) { // a lost race: the same 202
 		return err
 	}
 	// BE-265: koro_signups_total, the sign-up rate of the alerts.
@@ -227,19 +181,191 @@ func (s *service) Register(ctx context.Context, a authz.Actor, in Registration) 
 		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "account registered", slog.String("user_id", created.ID.String()),
 			slog.String("signup_persona", string(created.Persona)))
 	}
+	if created != nil && superseded != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "unverified account superseded by a new registration",
+			slog.String("user_id", superseded.ID.String()), slog.String("superseded_by", created.ID.String()))
+	}
 	s.signups.inc(string(in.Persona), result)
 	return nil
 }
 
-// registerTaken handles a registration for an existing address: no second
-// account, no answer that differs from a new one. The owner learns about
-// it by e-mail (04 §2.1); an unverified owner gets a fresh verification
-// e-mail instead (the likely case: the first one was lost).
-func (s *service) registerTaken(ctx context.Context, u User) error {
+// admitRegistration spends the address's registration limit and hashes the
+// password of the form.
+func (s *service) admitRegistration(ctx context.Context, r registration) (hash string, err error) {
+	// BE-263: counted per address, never per network (a campus shares one
+	// IP): every accepted request mails the address's owner (a fresh
+	// link or a sign-up attempt notice), so a burst against one address
+	// stops here, from however many IPs. Before the lookup and the hash: a
+	// new and a taken address answer alike, and a refusal costs no
+	// argon2id. Fails closed without the limiter (503).
+	if err := s.limitEmail(ctx, ruleAuthRegister, r.normalized); err != nil {
+		return "", err
+	}
+	// Hash before looking the address up: both paths pay for one argon2id,
+	// before the answer floor starts (its time, queue for the hasher
+	// included, does not eat into the floor).
+	return s.d.Hasher.Hash(ctx, r.Password)
+}
+
+// openAccount runs the registration's transaction, once more when the
+// address changed under it (errRegistrationRace): the second run finds the
+// account the concurrent request left and treats it like any other.
+func (s *service) openAccount(ctx context.Context, r registration) (created, superseded *User, err error) {
+	for range registrationAttempts {
+		err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+			var err error
+			created, superseded, err = s.openAccountTx(ctx, r)
+			return err
+		})
+		if !errors.Is(err, errRegistrationRace) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return created, superseded, nil
+}
+
+// openAccountTx looks the address up and opens the account of r with its
+// acceptance of the terms, its consents and its link, in the transaction
+// carried by ctx. created is nil when the address keeps the account it has
+// (registerTaken); superseded is the unverified account created replaces.
+func (s *service) openAccountTx(ctx context.Context, r registration) (created, superseded *User, err error) {
+	existing, found, err := s.users().UserByEmail(ctx, r.normalized)
+	if err != nil {
+		return nil, nil, err
+	}
+	u := User{
+		ID: uuid.NewV7(), Status: StatusPendingEmail, Email: r.Email, EmailNormalized: r.normalized,
+		PasswordHash: r.hash, FirstName: r.FirstName, LastName: r.LastName, BirthDate: r.BirthDate,
+		Persona: r.Persona, Locale: r.Locale,
+	}
+	meta := map[string]any{"signup_persona": string(u.Persona), "consents": len(r.Consents)}
+	// BE-097: a student's address is proven for the student
+	// verification by the first token too (edu_signup.go).
+	grants, purpose, target := r.Consents, PurposeAccountEmail, signupEduTarget(u)
+	if found {
+		replace, err := s.registerTaken(ctx, existing, u.ID)
+		if err != nil || !replace {
+			return nil, nil, err
+		}
+		// BE-268: an unverified account gave way to this registration.
+		// A form does not prove the address, so the new account has no
+		// password until the e-mailed link sets one (a password reset
+		// link, which also proves the address), and it records none of
+		// the optional consents (not recording is the safe direction;
+		// the owner can grant them later).
+		u.PasswordHash, grants, purpose, target = "", nil, PurposePasswordReset, ""
+		meta["supersedes"], meta["consents_not_recorded"] = existing.ID.String(), len(r.Consents)
+		superseded = &existing
+	}
+	if err := s.users().InsertUser(ctx, u); err != nil {
+		if errors.Is(err, ErrEmailTaken) {
+			return nil, nil, errRegistrationRace
+		}
+		return nil, nil, err
+	}
+	if err := s.d.Audit.Log(ctx, byUser(event(authz.IdentityAccountRegister, audit.Success, resourceUser, u.ID, meta), u.ID)); err != nil {
+		return nil, nil, err
+	}
+	// 02 §4.2 / 06 H-42: the privacy notice shown on the registration
+	// page, in the registration transaction.
+	shown := event(auditNoticeShown, audit.Success, resourceNotice, r.PrivacyNoticeID,
+		map[string]any{"kind": string(consent.KindPrivacyNotice), "context": "registration"})
+	if err := s.d.Audit.Log(ctx, byUser(shown, u.ID)); err != nil {
+		return nil, nil, err
+	}
+	channel := channelOf(r.Client)
+	// BE-118: the accepted terms of use, in the registration
+	// transaction (an account never exists without its acceptance).
+	_, err = s.d.Terms.RecordTerms(ctx, consent.TermsInput{
+		UserID: u.ID, NoticeVersionID: r.TermsNoticeID, Audience: r.audience, Channel: channel,
+	})
+	if errors.Is(err, consent.ErrTermsNotCurrent) {
+		return nil, nil, termsNotCurrent("body.terms_notice_version_id") // retired since Register's check
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.recordSignupConsents(ctx, u, grants, channel); err != nil {
+		return nil, nil, err
+	}
+	// BE-265: the link spends the source's share; past it there is none (a
+	// resend later issues one). registerTaken asked for a replacement's.
+	if superseded != nil || s.signupSourceAllows(ctx, SignupEmailVerify) {
+		if _, err := s.issueToken(ctx, u, purpose, target); err != nil {
+			return nil, nil, err
+		}
+	}
+	return &u, superseded, nil
+}
+
+// recordSignupConsents records the optional consents of a registration for
+// its new account u.
+func (s *service) recordSignupConsents(ctx context.Context, u User, grants []ConsentGrant, channel consent.Channel) error {
+	for _, c := range grants {
+		nid := c.NoticeVersionID
+		_, err := s.d.Consent.Record(ctx, consent.RecordInput{
+			UserID: u.ID, Purpose: c.Purpose, Action: consent.Granted, NoticeVersionID: &nid,
+			TextSHA256: c.TextSHA256, Channel: channel, Minor: MinorProtected(u.BirthDate, false, s.now()), // a new account is no student yet
+		})
+		if pe, ok := errors.AsType[*problem.Error](err); ok && (pe.Kind() == problem.Invalid || pe.Kind() == problem.Conflict) {
+			// A consent rule the request could not see (inactive
+			// purpose, 03 k12 for a minor, scope): the account is
+			// created without this consent. Failing would answer
+			// differently for a taken address (enumeration); not
+			// recording is the safe direction (no consent = no
+			// commercial message). The user can grant it later.
+			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "registration consent not recorded",
+				slog.String("user_id", u.ID.String()), slog.String("purpose", string(c.Purpose)), slog.String("code", pe.Code()))
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// registerTaken handles a registration for an address that has the account
+// u, in the registration transaction: no answer that differs from a new
+// address. An active owner learns about it by e-mail (04 §2.1), a
+// suspended one gets nothing, and neither gets a second account.
+//
+// An unverified account gives way to the registration (BE-268):
+// supersedePending ends it and replace=true asks the caller to open the
+// account of next, the new registration's ID, in its place and to mail its
+// link. That happens once per address: an account that waits for the link
+// that sets its password stays as it is and gets a fresh link. Neither
+// touches a link that was sent before unless the new one goes out: past
+// the source's share of the sign-up e-mails (BE-265) the waiting link
+// stays alive and the account only loses the password of its form.
+func (s *service) registerTaken(ctx context.Context, u User, next uuid.UUID) (replace bool, err error) {
+	if u.Status == StatusPendingEmail {
+		// Locked and read again: a confirmation or another registration
+		// may have changed it since the lookup.
+		cur, err := s.users().LockUser(ctx, u.ID)
+		if err != nil {
+			return false, err
+		}
+		if cur.EmailNormalized != u.EmailNormalized {
+			return false, errRegistrationRace // superseded (the address has a new account) or cleaned up meanwhile
+		}
+		u = cur
+	}
 	switch u.Status {
 	case StatusPendingEmail:
-		if _, err := s.issueToken(ctx, u, PurposeAccountEmail, ""); err != nil {
-			return err
+		mail := s.signupSourceAllows(ctx, SignupEmailVerify)
+		switch {
+		case !u.setsPasswordByLink() && mail:
+			return true, s.supersedePending(ctx, u, next)
+		case !u.setsPasswordByLink():
+			return false, s.voidPassword(ctx, u)
+		case mail:
+			if _, err := s.issueToken(ctx, u, PurposePasswordReset, ""); err != nil {
+				return false, err
+			}
 		}
 	case StatusActive:
 		if s.signupSourceAllows(ctx, SignupEmailAttempt) { // BE-265: the source's share of the budget
@@ -247,8 +373,82 @@ func (s *service) registerTaken(ctx context.Context, u User) error {
 		}
 	default: // suspended: nothing is sent
 	}
-	return s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Denied, resourceUser, u.ID,
+	return false, s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Denied, resourceUser, u.ID,
 		map[string]any{"result": "email_taken"}))
+}
+
+// voidPassword takes the password of its registration form off u, an
+// unverified account its caller locked, because another registration of
+// the address arrived that does not replace it (BE-268): from then on only
+// a link sent to the address sets one (setsPasswordByLink). The account and
+// the links it was sent stay.
+func (s *service) voidPassword(ctx context.Context, u User) error {
+	u.PasswordHash = ""
+	if err := s.users().UpdateUser(ctx, u); err != nil {
+		return err
+	}
+	return s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Denied, resourceUser, u.ID,
+		map[string]any{"result": "password_voided"}))
+}
+
+// voidPendingPassword is voidPassword for a registration that failed or was
+// refused, in a transaction of its own that neither the request's end nor
+// its error stops. Its caller answers the same whatever it finds, after
+// the answer floor; a failure is logged.
+func (s *service) voidPendingPassword(ctx context.Context, normalized string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voidPasswordTimeout)
+	defer cancel()
+	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		u, found, err := s.users().UserByEmail(ctx, normalized)
+		if err != nil || !found || u.Status != StatusPendingEmail || u.setsPasswordByLink() {
+			return err
+		}
+		cur, err := s.users().LockUser(ctx, u.ID)
+		if err != nil || cur.Status != StatusPendingEmail || cur.setsPasswordByLink() {
+			return err // verified, superseded or cleaned up meanwhile
+		}
+		return s.voidPassword(ctx, cur)
+	})
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelError, "password of an unverified account not voided after a failed registration",
+			slog.String("err", err.Error()))
+	}
+}
+
+// supersedePending ends old, an unverified account its caller locked,
+// because a new registration of its address arrived (BE-268). Nobody has
+// proven the address yet, so the newer registration replaces the older
+// one rather than being merged into it: the e-mail tokens of old are
+// deleted (every link old was sent dies) and old becomes the tombstone of
+// an erasure (02 §5.1), its password, names and birth date gone. What
+// other modules hold under old's ID (its consents, its terms acceptance,
+// its audit trail) stays with the tombstone and never reaches next, the
+// account that replaces it; an İYS submission that waited for the address
+// is cancelled in the same transaction (cancelHeldIYS, BE-267). An
+// unverified account never signed in (sessions.go): it has no session,
+// second factor, phone or student verification to carry over.
+func (s *service) supersedePending(ctx context.Context, old User, next uuid.UUID) error {
+	if _, err := s.subjects().DeleteUserEmailTokens(ctx, old.ID); err != nil {
+		return err
+	}
+	if _, err := s.subjects().EraseUser(ctx, old.ID, s.now()); err != nil {
+		return err
+	}
+	if err := s.cancelHeldIYS(ctx, old.ID); err != nil {
+		return err
+	}
+	return s.d.Audit.Log(ctx, event(authz.IdentityAccountRegister, audit.Success, resourceUser, old.ID,
+		map[string]any{"result": "superseded", "superseded_by": next.String()}))
+}
+
+// setsPasswordByLink reports whether u is an unverified account without a
+// password (BE-268): its address was registered more than once, so it waits
+// for the link that sets its password (a password reset link, which also
+// proves the address; signupPasswordTemplate). A verification link it was
+// sent before still proves the address, and leaves the password to a
+// password reset.
+func (u User) setsPasswordByLink() bool {
+	return u.Status == StatusPendingEmail && u.PasswordHash == ""
 }
 
 // checkConsents validates the registration consents against the consent

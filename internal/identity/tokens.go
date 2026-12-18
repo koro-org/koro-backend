@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"time"
 	"uuid"
@@ -59,6 +60,10 @@ var tokenTemplates = map[TokenPurpose]struct {
 }
 
 const (
+	// signupPasswordTemplate is the e-mail of a password reset token of an
+	// account that sets its password by link (BE-268): it finishes a
+	// sign-up whose address was registered more than once.
+	signupPasswordTemplate = "identity.signup_password"
 	securityNoticeTemplate = "identity.security_notice"
 	mfaNoticeTemplate      = "identity.mfa_notice"
 	phoneNoticeTemplate    = "identity.phone_notice" // BE-172
@@ -123,13 +128,14 @@ func alertMessages(u User, template, key string) []notify.Message {
 // keeps only the SHA-256 of the derived token, and
 // identity.email_token_issued (O) carries the token ID, never the token
 // (01 §6.2). BE-265: an account erased meanwhile gets nothing (a zero
-// token, no error); a verification link whose source spent its share of
-// the sign-up e-mail budget is stored but not mailed.
+// token, no error). The caller of an anonymous sign-up asks for its
+// source's share first (signupSourceAllows): past it no token is issued,
+// so the open one, the link in the mailbox, stays alive (BE-268).
 func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, target string) (EmailToken, error) {
 	now := s.now()
 	t := EmailToken{
 		ID: uuid.NewV7(), UserID: u.ID, Purpose: purpose, TargetEmail: target,
-		KeyID: s.d.Deriver.ActiveKeyID(), ExpiresAt: now.Add(tokenTTL(purpose)), CreatedAt: now,
+		KeyID: s.d.Deriver.ActiveKeyID(), CreatedAt: now,
 	}
 	raw, err := s.deriveToken(t.KeyID, t.ID)
 	if err != nil {
@@ -146,14 +152,12 @@ func (s *service) issueToken(ctx context.Context, u User, purpose TokenPurpose, 
 		// caller answers as before.
 		return EmailToken{}, nil
 	}
+	t.ExpiresAt = now.Add(linkTTL(purpose, cur))
 	if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, purpose, now); err != nil {
 		return EmailToken{}, err
 	}
 	if err := s.emailTokens().InsertEmailToken(ctx, t); err != nil {
 		return EmailToken{}, err
-	}
-	if purpose == PurposeAccountEmail && !s.signupSourceAllows(ctx, SignupEmailVerify) {
-		return t, nil // BE-265: the source spent its share: the link is not mailed (a resend later may be)
 	}
 	env, err := domainevent.New(domainevent.IdentityEmailTokenIssued{TokenID: t.ID, UserID: u.ID, Purpose: string(purpose)}, emailTokenAggType, t.ID)
 	if err != nil {
@@ -224,14 +228,21 @@ func (s *service) handleEmailTokenIssued(ctx context.Context, e domainevent.Enve
 	if !token.Verify(raw, t.TokenHash) {
 		return queue.Permanent(errors.New("identity: derived token does not match the stored hash (token keys changed)"))
 	}
+	template := tpl.template
+	if t.Purpose == PurposePasswordReset && u.setsPasswordByLink() {
+		template = signupPasswordTemplate // BE-268
+	}
 	to := u.Email
 	if t.Purpose == PurposeEmailChange || t.Purpose == PurposeEduEmail {
 		to = t.TargetEmail // the address being proven
 	}
-	minutes := int(tokenTTL(t.Purpose).Minutes())
+	// What is left of the link, not its whole lifetime: the budget below may
+	// have held the e-mail back (BE-265).
+	left := min(t.ExpiresAt.Sub(s.now()), t.ExpiresAt.Sub(t.CreatedAt)) // never more than its lifetime (clock skew)
+	minutes := int(math.Ceil(left.Minutes()))
 	msg := notify.Message{
 		UserID: &u.ID, ToEmail: to, Channel: notify.ChannelEmail, Category: notify.CategoryTransactional,
-		Template: tpl.template, Locale: u.Locale,
+		Template: template, Locale: u.Locale,
 		Data: map[string]any{
 			"name":          u.FirstName,
 			"link":          applink.Token(s.d.LinkBaseURL, tpl.path, raw),
@@ -240,10 +251,10 @@ func (s *service) handleEmailTokenIssued(ctx context.Context, e domainevent.Enve
 		},
 		DedupeKey: "identity.email_token:" + t.ID.String(),
 	}
-	// BE-265: a verification link spends the sign-up e-mail budget; when
-	// it is spent, the e-mail waits in the queue (until its token expires).
-	verify := t.Purpose == PurposeAccountEmail
-	if verify {
+	// BE-265: a sign-up link spends the sign-up e-mail budget; when it is
+	// spent, the e-mail waits in the queue (until its token expires).
+	signup := signupLink(t.Purpose, u)
+	if signup {
 		if send, err := s.takeSignupBudget(ctx, SignupEmailVerify, t.ID); !send {
 			return err // a deferral, a retry, or nil: dropped
 		}
@@ -254,7 +265,7 @@ func (s *service) handleEmailTokenIssued(ctx context.Context, e domainevent.Enve
 		}
 		return err
 	}
-	if verify {
+	if signup {
 		s.signupMails.inc(SignupEmailVerify, SignupEmailSent)
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "e-mail token sent", slog.String("token_id", t.ID.String()),

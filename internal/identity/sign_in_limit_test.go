@@ -553,6 +553,63 @@ func TestSignInLimit_HangUpAfterTheComparison(t *testing.T) {
 	}
 }
 
+// liveAudit writes no record once the context has ended, like a database.
+type liveAudit struct{ identity.AuditLogger }
+
+func (x liveAudit) Log(ctx context.Context, e audit.Event) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return x.AuditLogger.Log(ctx, e)
+}
+
+// TestReauth_HangUpAfterTheComparison (BE-276): a client that goes away once
+// its wrong re-authentication proof was compared leaves the trace of one that
+// waits: the lockout counts it and the operation's denied record is written.
+func TestReauth_HangUpAfterTheComparison(t *testing.T) {
+	t.Parallel()
+	const address = "ada@example.com"
+	for name, c := range map[string]struct {
+		mfa   bool
+		proof identity.ReauthProof
+	}{
+		"password": {proof: identity.ReauthProof{Password: wrongPassword}},
+		"TOTP":     {mfa: true, proof: identity.ReauthProof{TOTPCode: "000000"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := &hangUp{}
+			e := newEnv(t, func(d *identity.Deps) {
+				h.PasswordHasher, h.Store = d.Hasher, d.Store
+				d.Hasher, d.Store, d.Audit = h, h, liveAudit{d.Audit}
+				d.Tx, d.Limiter = liveTx{d.Tx}, liveLimiter{Limiter: d.Limiter}
+			})
+			var a authz.Actor
+			if c.mfa {
+				_, a, _, _ = e.mfaUser(t, address)
+			} else {
+				e.activeUser(t, address)
+				_, a = e.login(t, address, identity.ClientMobile)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h.end = cancel
+			problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "yeni@example.com", c.proof), identity.ErrReauthFailed)
+			if ctx.Err() == nil {
+				t.Fatal("nobody hung up")
+			}
+			h.end = nil
+			if got := e.accountOf(t, address).FailedLogins; got != 1 {
+				t.Errorf("lockout count %d, want 1", got)
+			}
+			evs := e.audit.of(string(authz.IdentityEmailChangeRequest))
+			if len(evs) != 1 || evs[0].Outcome != audit.Denied || evs[0].Reason != audit.ReasonReauthFailed {
+				t.Errorf("records %+v, want the operation's denied record", evs)
+			}
+		})
+	}
+}
+
 // TestSignIn_LockedMeanwhile: guesses sent together with the right password
 // or code count under the row's lock before it. Once they locked the
 // account the right one is refused as on any locked account, in one step and

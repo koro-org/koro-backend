@@ -298,22 +298,19 @@ func TestReauth_OnlyVerdictsAreAudited(t *testing.T) {
 	}
 }
 
-// TestReauth_VerdictAtDeadline_UnauditedIsWarn: a verdict that arrives as
-// the request budget ends cannot be audited (the insert needs the
-// request's context). That is an overload signal, logged at WARN like
-// httpx's 503; ERROR "reauth failure not audited" stays for a real audit
-// fault on a live request.
-func TestReauth_VerdictAtDeadline_UnauditedIsWarn(t *testing.T) {
+// TestReauth_VerdictAtDeadline_Audited (BE-276): a verdict that arrives
+// as the request budget ends is audited like any other: the write does not
+// depend on the request any more, and nothing is logged. ERROR "reauth
+// failure not audited" stays for a real audit fault.
+func TestReauth_VerdictAtDeadline_Audited(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		o := newOverloadEnv(t, &overloadReauth{verdict: errBadProof})
 		o.reauth.late.Store(true)
 		_, err := o.svc.UpdatePurpose(request(t), dpoActor(), consent.PurposeCommercialPush, consent.PurposePatch{Active: ptr(false)}, proof)
 		problemtest.WantErr(t, err, errBadProof)
-		out := o.logs.String()
-		if o.pg.attempts(authz.ConsentPurposeManage) != 1 || !strings.Contains(out, `"level":"WARN","msg":"reauth failure not audited"`) ||
-			strings.Contains(out, `"level":"ERROR"`) {
-			t.Fatalf("unaudited verdict at the deadline: attempts %d, logs %s", o.pg.attempts(authz.ConsentPurposeManage), out)
+		if n, out := o.pg.attempts(authz.ConsentPurposeManage), o.logs.String(); n != 1 || out != "" {
+			t.Fatalf("verdict at the deadline: %d audit rows tried, logs %s; want one row, written", n, out)
 		}
 	})
 

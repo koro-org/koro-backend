@@ -103,7 +103,7 @@ func (s *service) checkChangeCode(ctx context.Context, a authz.Actor, act authz.
 	}
 	denied := event(act, audit.Denied, resourceUser, a.UserID, map[string]any{"sms_purpose": string(SMSPhoneChange)}).By(a)
 	denied.Reason = reasonInvalidSMSCode
-	ctx, cancel := verdictContext(ctx)
+	ctx, cancel := audit.VerdictContext(ctx)
 	defer cancel()
 	if err := s.recordFailure(ctx, a.UserID, denied); err != nil {
 		return uuid.Nil(), err

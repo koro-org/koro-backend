@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
@@ -19,16 +21,20 @@ import (
 
 // recordingLogger is an audit.Logger that keeps what it was handed and
 // fails like a PostgreSQL insert when the context has ended (or always,
-// with fail set).
+// with fail set). stuck: it answers only then, like a database that hangs.
 type recordingLogger struct {
-	rows []audit.Event
-	fail error
+	rows  []audit.Event
+	fail  error
+	stuck bool
 }
 
 func (l *recordingLogger) Log(ctx context.Context, e audit.Event) error {
 	l.rows = append(l.rows, e)
 	if l.fail != nil {
 		return l.fail
+	}
+	if l.stuck {
+		<-ctx.Done()
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("audit: insert: %w", err)
@@ -103,31 +109,90 @@ func TestReauthFailed_OnlyVerdictsAreDenied(t *testing.T) {
 	}
 }
 
+// TestReauthFailed_OutlivesTheRequest (BE-276): the client hung up, or the
+// request's deadline passed, after the verdict: the record is written all
+// the same, with the values of the request's context, and nothing is logged.
+func TestReauthFailed_OutlivesTheRequest(t *testing.T) {
+	t.Parallel()
+	wrong := problem.ErrForbidden.Wrap(errors.New("fake reauth: wrong proof"))
+	denied := audit.Event{Action: "catalog.policy.manage", ResourceType: "commerce_policy"}
+	gone, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	late, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"client gone": gone, "deadline passed": late} {
+		l, logs := &recordingLogger{}, &bytes.Buffer{}
+		err := audit.ReauthFailed(ctx, l, obs.NewLogger(logs, obs.LoggerOptions{Level: slog.LevelDebug}), denied, wrong)
+		if !errors.Is(err, wrong) || len(l.rows) != 1 || l.rows[0].Outcome != audit.Denied || logs.Len() != 0 {
+			t.Errorf("%s: err %v, rows %+v, logs %s; want the denied record and no log", name, err, l.rows, logs)
+		}
+	}
+}
+
+// TestVerdictContext (BE-276): it carries the request's values, survives its
+// end, and lasts as long as the request may, but never under five seconds.
+func TestVerdictContext(t *testing.T) {
+	t.Parallel()
+	type key struct{}
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct{ left, want time.Duration }{
+			{0, 5 * time.Second}, {time.Second, 5 * time.Second}, {15 * time.Second, 15 * time.Second},
+		} {
+			budget := context.WithValue(t.Context(), key{}, "request")
+			if tc.left > 0 {
+				limited, stop := context.WithTimeout(budget, tc.left)
+				t.Cleanup(stop)
+				budget = limited
+			}
+			req, hangUp := context.WithCancel(budget)
+			ctx, cancel := audit.VerdictContext(req)
+			hangUp()
+			if ctx.Err() != nil || ctx.Value(key{}) != "request" {
+				t.Errorf("%v left: err %v, value %v after the hang-up", tc.left, ctx.Err(), ctx.Value(key{}))
+			}
+			if end, ok := ctx.Deadline(); !ok || time.Until(end) != tc.want {
+				t.Errorf("%v left: ends in %v (%v), want %v", tc.left, time.Until(end), ok, tc.want)
+			}
+			cancel()
+		}
+	})
+}
+
 // TestReauthFailed_UnwrittenRowLogLevel: a refused proof whose row cannot
-// be written keeps its answer. On a request that has already ended (the
-// verdict came at the deadline) that is an overload signal, WARN like
-// httpx's 503; on a live request it is an audit fault, ERROR. A nil slog
-// logger falls back to the default one instead of panicking.
+// be written keeps its answer. A write that ran out of time, which the
+// audit store gets after the request too, is an overload signal, WARN like
+// httpx's 503; any other failure is an audit fault, ERROR, whether the
+// request is live or gone. A nil slog logger falls back to the default one
+// instead of panicking.
 func TestReauthFailed_UnwrittenRowLogLevel(t *testing.T) {
 	t.Parallel()
 	wrong := problem.ErrForbidden.Wrap(errors.New("fake reauth: wrong proof"))
 	denied := audit.Event{Action: "catalog.policy.manage", ResourceType: "commerce_policy"}
 
-	ended, cancel := context.WithCancel(t.Context())
-	cancel()
-	logs := &bytes.Buffer{}
-	err := audit.ReauthFailed(ended, &recordingLogger{}, obs.NewLogger(logs, obs.LoggerOptions{Level: slog.LevelDebug}), denied, wrong)
-	if !errors.Is(err, wrong) || !strings.Contains(logs.String(), `"level":"WARN","msg":"reauth failure not audited"`) ||
-		strings.Contains(logs.String(), `"level":"ERROR"`) {
-		t.Fatalf("ended request: err %v, logs %s", err, logs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		gone, hangUp := context.WithCancel(t.Context())
+		hangUp()
+		logs, start := &bytes.Buffer{}, time.Now()
+		err := audit.ReauthFailed(gone, &recordingLogger{stuck: true}, obs.NewLogger(logs, obs.LoggerOptions{Level: slog.LevelDebug}), denied, wrong)
+		if !errors.Is(err, wrong) || !strings.Contains(logs.String(), `"level":"WARN","msg":"reauth failure not audited"`) ||
+			strings.Contains(logs.String(), `"level":"ERROR"`) {
+			t.Fatalf("stuck store: err %v, logs %s", err, logs)
+		}
+		if took := time.Since(start); took != 5*time.Second {
+			t.Fatalf("the write of a request that is gone took %v, want it given up after 5s", took)
+		}
+	})
 
-	logs.Reset()
 	down := &recordingLogger{fail: errors.New("audit: insert: connection refused")}
-	err = audit.ReauthFailed(t.Context(), down, obs.NewLogger(logs, obs.LoggerOptions{Level: slog.LevelDebug}), denied, wrong)
-	if !errors.Is(err, wrong) || !strings.Contains(logs.String(), `"level":"ERROR","msg":"reauth failure not audited"`) ||
-		!strings.Contains(logs.String(), `"action":"catalog.policy.manage"`) {
-		t.Fatalf("live request: err %v, logs %s", err, logs)
+	gone, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	for name, ctx := range map[string]context.Context{"live": t.Context(), "gone": gone} {
+		logs := &bytes.Buffer{}
+		err := audit.ReauthFailed(ctx, down, obs.NewLogger(logs, obs.LoggerOptions{Level: slog.LevelDebug}), denied, wrong)
+		if !errors.Is(err, wrong) || !strings.Contains(logs.String(), `"level":"ERROR","msg":"reauth failure not audited"`) ||
+			!strings.Contains(logs.String(), `"action":"catalog.policy.manage"`) {
+			t.Fatalf("%s request: err %v, logs %s", name, err, logs)
+		}
 	}
 
 	if err := audit.ReauthFailed(t.Context(), down, nil, denied, wrong); !errors.Is(err, wrong) {

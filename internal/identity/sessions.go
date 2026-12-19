@@ -287,9 +287,9 @@ func deviceLabel(raw string) (string, error) {
 // record commit together or not at all), with the count as
 // metadata.failed_attempts. Without an action the caller audits: a refused
 // re-authentication proof is the R operation's own denied record
-// (audit.ReauthFailed). It runs in verdictContext.
+// (audit.ReauthFailed). It runs in audit.VerdictContext.
 func (s *service) recordFailure(ctx context.Context, userID uuid.UUID, denied audit.Event) error {
-	ctx, cancel := verdictContext(ctx)
+	ctx, cancel := audit.VerdictContext(ctx)
 	defer cancel()
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		u, err := s.users().LockUser(ctx, userID)
@@ -321,23 +321,6 @@ func (s *service) recordFailure(ctx context.Context, userID uuid.UUID, denied au
 	})
 }
 
-// verdictTimeout is the time a refused proof has at least to leave its
-// trace, however little is left of the request.
-const verdictTimeout = 5 * time.Second
-
-// verdictContext is the context of what a refused proof leaves behind: the
-// lockout count and its record, the count of the reauth class. The proof was
-// wrong, and a client that hangs up before the answer does not take that
-// back (BE-272). It ends with the request's deadline, or verdictTimeout from
-// now when that is later.
-func verdictContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	d := verdictTimeout
-	if end, ok := ctx.Deadline(); ok {
-		d = max(d, time.Until(end))
-	}
-	return context.WithTimeout(context.WithoutCancel(ctx), d)
-}
-
 // Reasons of a refused password step (createSession).
 const (
 	reasonInvalidCredentials = "invalid_credentials" //nolint:gosec // G101: an audit reason code, not a credential
@@ -362,7 +345,7 @@ func (s *service) refuseSignIn(ctx context.Context, wait func(context.Context), 
 	switch reason {
 	case "":
 	case reasonNotVerified:
-		ctx, cancel := verdictContext(ctx)
+		ctx, cancel := audit.VerdictContext(ctx)
 		defer cancel()
 		err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error { return s.d.Audit.Log(ctx, signInDenied(u.ID, reason)) })
 	default:

@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"koro/internal/platform/problem"
 )
@@ -10,6 +11,23 @@ import (
 // ReasonReauthFailed is the Reason of the denied record of a refused
 // re-authentication proof (03 §6.2).
 const ReasonReauthFailed = "reauth_failed"
+
+// verdictTimeout is the time a refused proof has at least to leave its
+// trace, however little is left of the request.
+const verdictTimeout = 5 * time.Second
+
+// VerdictContext is the context of what a refused proof leaves behind: the
+// denied record (ReauthFailed) and, in identity, the lockout count and the
+// count of the reauth class. The proof was wrong, and a client that hangs up
+// before the answer does not take that back (BE-272, BE-276). It ends with
+// the request's deadline, or verdictTimeout from now when that is later.
+func VerdictContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := verdictTimeout
+	if end, ok := ctx.Deadline(); ok {
+		d = max(d, time.Until(end))
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
+}
 
 // ReauthFailed audits the failed re-authentication step of an R operation
 // (03 §6.2) and returns err unchanged. Every module checks the proof
@@ -27,15 +45,18 @@ const ReasonReauthFailed = "reauth_failed"
 // (BE-070/071), or a dependency failed — writes nothing; httpx answers 503
 // or 500 and logs it once (problem.IsClientError draws the line).
 //
-// A record that cannot be written does not change the answer: log gets
-// "reauth failure not audited", at WARN when the request had already ended
-// (an overload signal, like httpx's 503), at ERROR otherwise (an audit
-// fault). Call it outside the business transaction: a row written in a
-// transaction that rolls back with the refused operation is lost.
+// The record is written in VerdictContext, so it outlives the request. One
+// that cannot be written does not change the answer: log gets "reauth
+// failure not audited", at WARN when the write ran out of time (an overload
+// signal, like httpx's 503), at ERROR otherwise (an audit fault). Call it
+// outside the business transaction: a row written in a transaction that
+// rolls back with the refused operation is lost.
 func ReauthFailed(ctx context.Context, l Logger, log *slog.Logger, denied Event, err error) error {
 	if !problem.IsClientError(err) {
 		return err
 	}
+	ctx, cancel := VerdictContext(ctx)
+	defer cancel()
 	denied.Outcome, denied.Reason = Denied, ReasonReauthFailed
 	if lerr := l.Log(ctx, denied); lerr != nil {
 		level := slog.LevelError

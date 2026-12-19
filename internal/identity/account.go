@@ -202,7 +202,7 @@ func (s *service) checkTOTP(ctx context.Context, u User, code string) error {
 // class keyed on failures of this user. The denied record is the caller's
 // (audit.ReauthFailed with the refusal this returns).
 func (s *service) reauthFailed(ctx context.Context, u User) error {
-	ctx, cancel := verdictContext(ctx)
+	ctx, cancel := audit.VerdictContext(ctx)
 	defer cancel()
 	if err := s.recordFailure(ctx, u.ID, audit.Event{}); err != nil {
 		return err

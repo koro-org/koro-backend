@@ -191,7 +191,7 @@ func codeDenied(act authz.Action, resType string, resID uuid.UUID, a authz.Actor
 // reauth class on failures (5 / 15 min), so a stolen session cannot guess
 // codes.
 func (s *service) mfaCodeFailed(ctx context.Context, u User, denied audit.Event) error {
-	ctx, cancel := verdictContext(ctx)
+	ctx, cancel := audit.VerdictContext(ctx)
 	defer cancel()
 	if err := s.recordFailure(ctx, u.ID, denied); err != nil {
 		return err

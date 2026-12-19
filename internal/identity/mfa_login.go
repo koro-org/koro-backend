@@ -248,7 +248,7 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 // invalid_mfa_code — the owner's security events show it as a sign-in
 // attempt (BE-078); the answer is the same 401 as an unknown challenge.
 func (s *service) mfaLoginFailed(ctx context.Context, denied audit.Event, u User, key string, c challenge) error {
-	ctx, cancel := verdictContext(ctx)
+	ctx, cancel := audit.VerdictContext(ctx)
 	defer cancel()
 	if err := s.recordFailure(ctx, u.ID, denied); err != nil {
 		return err

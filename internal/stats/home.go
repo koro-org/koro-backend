@@ -42,14 +42,14 @@ import (
 //	            next_event              events.event.list_org
 //	            metrics                 stats.club.read
 //	company     orders_awaiting_payment orders.order.list          PurchaseStats.ByStatus[awaiting_payment]
-//	            deliveries_to_confirm   orders.order.list          PurchaseStats.ByFulfillment[marked]
+//	            deliveries_to_confirm   orders.order.list          PurchaseStats.OpenDeliveries[marked]
 //	            metrics                 stats.company.read
 //	university  offering_approvals      catalog.offering.university_decide
 //	            club_claims             directory.club_claim.list (the rep's scope)
 //	            metrics                 stats.university.read
 //
 // The to-do counters are "now": the order reads span every order
-// (ordersSince); the metrics are the last 30 days, today included.
+// (orders.TodoSince); the metrics are the last 30 days, today included.
 
 // Todo keys (HomeTodoDTO.Key), in the order of the page.
 const (
@@ -82,11 +82,6 @@ const (
 	FormatRate     = "rate"
 	FormatEstimate = "estimate"
 )
-
-// ordersSince is the start of the order reads of the to-do counters: before
-// any order of the platform, so an order waiting now counts whenever it
-// was placed.
-var ordersSince = time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // Windows of the next event: an event that started up to nextEventBack ago
 // and has not ended is still the next one (the event day: "open the
@@ -204,7 +199,7 @@ func (h *home) club(ctx context.Context) error {
 		return err
 	}
 	if h.may(ctx, authz.OrdersLineListSales, h.org()) {
-		st, err := h.s.d.Sales.SalesStats(ctx, h.o.ID, ordersSince, to)
+		st, err := h.s.d.Sales.SalesStats(ctx, h.o.ID, orders.TodoSince(), to)
 		if err != nil {
 			return err
 		}
@@ -305,12 +300,12 @@ func (h *home) nextEvent(ctx context.Context) error {
 func (h *home) company(ctx context.Context) error {
 	from, to := h.p.bounds()
 	if h.may(ctx, authz.OrdersOrderList, h.org()) {
-		st, err := h.s.d.Purchases.PurchaseStats(ctx, h.o.ID, ordersSince, to)
+		st, err := h.s.d.Purchases.PurchaseStats(ctx, h.o.ID, orders.TodoSince(), to)
 		if err != nil {
 			return err
 		}
 		h.todo(TodoOrdersAwaitingPayment, st.ByStatus[orders.StatusAwaitingPayment], false)
-		h.todo(TodoDeliveriesToConfirm, st.ByFulfillment[orders.FulfillMarked], false)
+		h.todo(TodoDeliveriesToConfirm, st.OpenDeliveries[orders.FulfillMarked], false)
 	}
 	if !h.may(ctx, authz.StatsCompanyRead, h.panel) {
 		return nil

@@ -130,6 +130,26 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 			st.ByFulfillment[orders.FulfillFulfilled] != 1 || len(st.ByFulfillment) != 3 {
 			t.Fatalf("lines = %d %v, want 6 (4 pending, 1 marked, 1 fulfilled)", st.Lines, st.ByFulfillment)
 		}
+		// The paged list and counters share the same buyer, placement
+		// bounds and drop rules. Include the two lines tied at placed.
+		pending, err := s.ListPurchaseLines(ctx, b.org, orders.FulfillPending, from, to, nil, 3)
+		if err != nil || len(pending) != 3 || pending[1].LineID != keep.ID || st.OpenDeliveries[orders.FulfillPending] != 4 {
+			t.Fatalf("pending = %+v, %v, counts %v", pending, err, st.OpenDeliveries)
+		}
+		after := &orders.TimeKey{At: pending[2].PlacedAt, ID: pending[2].LineID}
+		last, err := s.ListPurchaseLines(ctx, b.org, orders.FulfillPending, from, to, after, 3)
+		if err != nil || len(last) != 1 || !last[0].PlacedAt.Equal(placed) || last[0].LineID.String() >= after.ID.String() {
+			t.Fatalf("last pending = %+v, %v", last, err)
+		}
+		lines, err := s.ListPurchaseLines(ctx, b.org, orders.FulfillMarked, placed, to, nil, 10)
+		if err != nil || len(lines) != 1 || st.OpenDeliveries[orders.FulfillMarked] != 1 ||
+			lines[0].LineID != ml.ID || lines[0].OrderID != a.o.ID || lines[0].OrderStatus != orders.StatusPaid ||
+			lines[0].FulfillmentStatus != orders.FulfillMarked || lines[0].TitleSnapshot != ml.TitleSnapshot || lines[0].OrderNo != a.o.OrderNo {
+			t.Fatalf("marked = %+v, %v, counts %v", lines, err, st.OpenDeliveries)
+		}
+		if lines, err := s.ListPurchaseLines(ctx, b.org, orders.FulfillMarked, from, placed, nil, 10); err != nil || len(lines) != 0 {
+			t.Fatalf("exclusive upper bound = %+v, %v", lines, err)
+		}
 		if st.EventCount != 2 || len(st.Events) != 2 {
 			t.Fatalf("events = %d %+v, want 2", st.EventCount, st.Events)
 		}
@@ -154,6 +174,28 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 		if err != nil || none.Orders != 0 || none.Lines != 0 || none.EventCount != 0 || none.Events == nil || len(none.Events) != 0 ||
 			none.ByStatus == nil || none.ByFulfillment == nil {
 			t.Fatalf("unknown buyer = %+v, %v", none, err)
+		}
+		// Refund just the marked service. The remaining line is still
+		// pending, and the historical report must still include the mark.
+		ml.RefundedAmount = ml.PayableAmount
+		if _, err := s.UpdateLine(ctx, ml, orders.FulfillMarked); err != nil {
+			t.Fatal(err)
+		}
+		paid, err := s.GetOrder(ctx, a.o.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paid.RefundedAmount, paid.Status = ml.RefundedAmount, orders.StatusPartiallyRefunded
+		if _, err := s.UpdateOrder(ctx, paid, orders.StatusPaid); err != nil {
+			t.Fatal(err)
+		}
+		st, err = s.PurchaseStats(ctx, b.org, from, to, 10)
+		if err != nil || st.OpenDeliveries[orders.FulfillMarked] != 0 || st.OpenDeliveries[orders.FulfillPending] != 4 ||
+			st.ByFulfillment[orders.FulfillMarked] != 1 || st.Lines != 6 {
+			t.Fatalf("after refund = %+v, %v", st, err)
+		}
+		if lines, err := s.ListPurchaseLines(ctx, b.org, orders.FulfillMarked, from, to, nil, 10); err != nil || len(lines) != 0 {
+			t.Fatalf("fully refunded marked line = %+v, %v", lines, err)
 		}
 	})
 }

@@ -196,6 +196,8 @@ type Service interface {
 	QuoteOrder(ctx context.Context, a authz.Actor, orgID uuid.UUID, in CreateInput) ([]OrderView, error)
 	// ListOrgOrders is listOrgOrders (orders.order.list).
 	ListOrgOrders(ctx context.Context, a authz.Actor, orgID uuid.UUID, q ListQuery) (OrderPage, error)
+	// ListOrgPurchaseLines lists the seller lines counted by the buyer's panel (orders.order.list).
+	ListOrgPurchaseLines(ctx context.Context, a authz.Actor, orgID uuid.UUID, q PurchaseLineQuery) (PurchaseLinePage, error)
 	// GetOrder is getOrder (orders.order.read): the buyer's and staff's
 	// view, or a seller's view of its own lines (03 k26).
 	GetOrder(ctx context.Context, a authz.Actor, id uuid.UUID) (OrderView, error)

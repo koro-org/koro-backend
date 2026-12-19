@@ -252,21 +252,30 @@ func (s *service) collectionAccount(ctx context.Context) (CollectionAccount, err
 	return acct, nil
 }
 
+// listBuyer authorises both the order list and its delivery lines.
+func (s *service) listBuyer(ctx context.Context, a authz.Actor, orgID uuid.UUID) (uuid.UUID, error) {
+	o, err := s.org(ctx, orgID)
+	if err != nil {
+		return uuid.Nil(), err
+	}
+	if err := authz.Can(ctx, a, authz.OrdersOrderList, authz.OrgResource(o.ID, string(o.Kind), string(o.Status))); err != nil {
+		return uuid.Nil(), err
+	}
+	return o.ID, nil
+}
+
 // ListOrgOrders implements Service (orders.order.list): the buyer's orders,
 // newest placement first.
 func (s *service) ListOrgOrders(ctx context.Context, a authz.Actor, orgID uuid.UUID, q ListQuery) (OrderPage, error) {
-	o, err := s.org(ctx, orgID)
+	buyer, err := s.listBuyer(ctx, a, orgID)
 	if err != nil {
-		return OrderPage{}, err
-	}
-	if err := authz.Can(ctx, a, authz.OrdersOrderList, authz.OrgResource(o.ID, string(o.Kind), string(o.Status))); err != nil {
 		return OrderPage{}, err
 	}
 	if err := validStatuses(q.Statuses); err != nil {
 		return OrderPage{}, err
 	}
 	limit := page.ClampLimit(q.Limit)
-	rows, err := s.d.Store.ListOrgOrders(ctx, o.ID, OrderFilter{Statuses: q.Statuses, EventID: q.EventID}, q.After, limit+1)
+	rows, err := s.d.Store.ListOrgOrders(ctx, buyer, OrderFilter{Statuses: q.Statuses, EventID: q.EventID}, q.After, limit+1)
 	if err != nil {
 		return OrderPage{}, err
 	}

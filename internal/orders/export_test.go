@@ -14,6 +14,7 @@ var (
 	SellerStatus   = sellerStatus
 	PriceLine      = priceLine
 	TotalsOf       = totalsOf
+	QuoteTotals    = quoteTotals
 	NewReference   = newReference
 	RefRe          = refRe
 )

@@ -18,8 +18,9 @@ import (
 func (s *service) companySponsorship(ctx context.Context, st orders.PurchaseStats) (CompanySponsorshipDTO, error) {
 	out := CompanySponsorshipDTO{Orders: st.Orders, ByStatus: keyCounts(st.ByStatus), Lines: st.Lines,
 		ByFulfillment: keyCounts(st.ByFulfillment), Delivered: st.ByFulfillment[orders.FulfillFulfilled],
-		AwaitingConfirmation: st.ByFulfillment[orders.FulfillMarked], EventCount: st.EventCount,
-		Events: make([]SponsoredEventDTO, 0, len(st.Events))}
+		AwaitingDelivery: st.OpenDeliveries[orders.FulfillPending], AwaitingConfirmation: st.OpenDeliveries[orders.FulfillMarked],
+		EventCount: st.EventCount,
+		Events:     make([]SponsoredEventDTO, 0, len(st.Events))}
 	if len(st.Events) == 0 {
 		return out, nil
 	}

@@ -50,8 +50,9 @@ func TestCompany_SponsorshipResults(t *testing.T) {
 	}
 	f.purchases = orders.PurchaseStats{Orders: 6,
 		ByStatus: map[orders.Status]int{orders.StatusCompleted: 2, orders.StatusPaid: 3, orders.StatusAwaitingPayment: 1}, Lines: 7,
-		ByFulfillment: map[orders.Fulfillment]int{orders.FulfillFulfilled: 2, orders.FulfillMarked: 2, orders.FulfillPending: 3},
-		EventCount:    6, Events: []orders.EventPurchases{
+		ByFulfillment:  map[orders.Fulfillment]int{orders.FulfillFulfilled: 2, orders.FulfillMarked: 2, orders.FulfillPending: 3},
+		OpenDeliveries: map[orders.Fulfillment]int{orders.FulfillMarked: 1, orders.FulfillPending: 2},
+		EventCount:     6, Events: []orders.EventPurchases{
 			ev(held, club, map[orders.Status]int{orders.StatusCompleted: 2}, map[orders.Fulfillment]int{orders.FulfillFulfilled: 2}, 2, 0),
 			ev(sensitive, sens, map[orders.Status]int{orders.StatusPaid: 1}, map[orders.Fulfillment]int{orders.FulfillMarked: 1}, 0, 1),
 			ev(upcoming, club, map[orders.Status]int{orders.StatusAwaitingPayment: 1}, map[orders.Fulfillment]int{orders.FulfillPending: 1}, 0, 0),
@@ -64,7 +65,8 @@ func TestCompany_SponsorshipResults(t *testing.T) {
 	}
 	sp := st.Sponsorship
 	if sp.Orders != 6 || len(sp.ByStatus) != 3 || sp.ByStatus[0] != (stats.KeyCount{Key: "awaiting_payment", Count: 1}) ||
-		sp.Lines != 7 || sp.Delivered != 2 || sp.AwaitingConfirmation != 2 || sp.EventCount != 6 || len(sp.Events) != 5 {
+		sp.Lines != 7 || sp.Delivered != 2 || sp.AwaitingConfirmation != 1 || sp.AwaitingDelivery != 2 ||
+		sp.EventCount != 6 || len(sp.Events) != 5 {
 		t.Fatalf("sponsorship = %+v", sp)
 	}
 	h := sp.Events[0]

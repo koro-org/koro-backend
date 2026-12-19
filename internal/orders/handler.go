@@ -15,6 +15,7 @@ import (
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/httpx/op"
 	"koro/internal/platform/idempotency"
+	"koro/internal/platform/money"
 	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
 )
@@ -57,7 +58,8 @@ func Register(api huma.API, svc Service) {
 			"line. A refused cart is refused as createOrder refuses it: the same status and code, and the same errors[] " +
 			"naming every refused line (body.lines[i].offering_id). The stock is only read: another buyer may still take the " +
 			"last units, or a policy change the prices, before createOrder, whose answer is final. The buyer never " +
-			"sees the commission.",
+			"sees the commission. estimated_totals sums the buyer's payable amounts across orders by currency " +
+			"for display only. Each order keeps its own payment instructions.",
 	}, op.Meta{Action: string(authz.OrdersOrderQuote), Surface: op.SurfaceOrg, RateLimit: op.RateSearch,
 		Idempotency: op.IdempotencyOptional}, h.quote)
 
@@ -68,6 +70,14 @@ func Register(api huma.API, svc Service) {
 			"out of its unpaid order), the orders of the event row of getCompanyStats sponsorship (BE-199); an event " +
 			"the company bought nothing of gives an empty list.",
 	}, op.Meta{Action: string(authz.OrdersOrderList), Surface: op.SurfaceOrg}, h.listOrg)
+
+	op.Register(api, "orders", huma.Operation{
+		OperationID: "listOrgPurchaseLines", Method: http.MethodGet, Path: "/orgs/{org_id}/purchase-lines",
+		Summary: "List a company's pending or marked delivery lines",
+		Description: "Newest order placement first. With from and to, lists the awaiting_delivery or awaiting_confirmation lines in " +
+			"getCompanyStats sponsorship. Without dates, covers all placements through today as in getOrgHomeSummary. " +
+			"Pending lines include orders awaiting payment. Closed orders, fully refunded services, dropped lines and Koro feature rights are excluded.",
+	}, op.Meta{Action: string(authz.OrdersOrderList), Surface: op.SurfaceOrg}, h.purchaseLines)
 
 	op.Register(api, "orders", huma.Operation{
 		OperationID: "getOrder", Method: http.MethodGet, Path: "/orders/{order_id}",
@@ -212,32 +222,33 @@ type BuyerSnapshotDTO struct {
 // OrderLineDTO is one line of OrderDTO. The commission and the seller's net
 // share are set in the seller view only (04 §C.2: never for the buyer).
 type OrderLineDTO struct {
-	LineID              string           `json:"line_id" format:"uuid"`
-	OfferingID          string           `json:"offering_id" format:"uuid"`
-	EventID             string           `json:"event_id,omitempty" format:"uuid"`
-	TitleSnapshot       string           `json:"title_snapshot"`
-	Deliverables        []DeliverableDTO `json:"deliverables"`
-	Quantity            int              `json:"quantity"`
-	UnitPriceAmount     int64            `json:"unit_price_amount" doc:"Kuruş, excluding VAT"`
-	NetAmount           int64            `json:"net_amount"`
-	VATRateBP           int              `json:"vat_rate_bp"`
-	VATAmount           int64            `json:"vat_amount"`
-	VATWithheldAmount   int64            `json:"vat_withheld_amount"`
-	GrossAmount         int64            `json:"gross_amount"`
-	BuyerFeeAmount      int64            `json:"buyer_fee_amount" doc:"The commission and its VAT when the policy charges the buyer, else 0"`
-	PayableAmount       int64            `json:"payable_amount"`
-	SellerNetAmount     *int64           `json:"seller_net_amount,omitempty" doc:"Seller view only: the payee's share"`
-	CommissionAmount    *int64           `json:"commission_amount,omitempty" doc:"Seller view only"`
-	CommissionVATAmount *int64           `json:"commission_vat_amount,omitempty" doc:"Seller view only"`
-	FulfillmentStatus   string           `json:"fulfillment_status"`
-	DisputeWindowEndsAt *time.Time       `json:"dispute_window_ends_at,omitempty"`
-	FulfilledAt         *time.Time       `json:"fulfilled_at,omitempty"`
-	FulfilledVia        string           `json:"fulfilled_via,omitempty"`
-	HasEvidence         bool             `json:"has_fulfillment_evidence" doc:"The seller attached a delivery evidence file (getOrderLineEvidence)"`
-	EvidenceFileState   string           `json:"fulfillment_evidence_file_state,omitempty" doc:"The state of the delivery evidence file (BE-154). rejected: found infected or not processable after its upload, it cannot be downloaded (409); the seller uploads it again while the line is open (replaceOrderLineEvidence; BE-158). pending: not scanned yet"`
-	EvidenceReplacedAt  *time.Time       `json:"fulfillment_evidence_replaced_at,omitempty" doc:"When the seller last replaced a rejected delivery evidence (replaceOrderLineEvidence, BE-158): the evidence shown is not the one of the marking; the buyer's admins were told"`
-	DroppedAt           *time.Time       `json:"dropped_at,omitempty" doc:"Set when the line left the order before payment because its offering was cancelled (fulfillment_status cancelled): its amounts stay as they were, but the order's amounts no longer include them and nothing is paid, refunded or delivered for it"`
-	Seller              SellerRefDTO     `json:"seller"`
+	LineID               string           `json:"line_id" format:"uuid"`
+	OfferingID           string           `json:"offering_id" format:"uuid"`
+	EventID              string           `json:"event_id,omitempty" format:"uuid"`
+	TitleSnapshot        string           `json:"title_snapshot"`
+	Deliverables         []DeliverableDTO `json:"deliverables"`
+	Quantity             int              `json:"quantity"`
+	UnitPriceAmount      int64            `json:"unit_price_amount" doc:"Kuruş, excluding VAT"`
+	NetAmount            int64            `json:"net_amount"`
+	VATRateBP            int              `json:"vat_rate_bp"`
+	VATAmount            int64            `json:"vat_amount"`
+	VATWithheldAmount    int64            `json:"vat_withheld_amount"`
+	GrossAmount          int64            `json:"gross_amount"`
+	BuyerFeeAmount       int64            `json:"buyer_fee_amount" doc:"The commission and its VAT when the policy charges the buyer, else 0"`
+	PayableAmount        int64            `json:"payable_amount"`
+	SellerNetAmount      *int64           `json:"seller_net_amount,omitempty" doc:"Seller view only: the payee's share"`
+	CommissionAmount     *int64           `json:"commission_amount,omitempty" doc:"Seller view only"`
+	CommissionVATAmount  *int64           `json:"commission_vat_amount,omitempty" doc:"Seller view only"`
+	FulfillmentStatus    string           `json:"fulfillment_status"`
+	AwaitingConfirmation *bool            `json:"awaiting_confirmation,omitempty" doc:"Buyer view only: an open marked line counted by listOrgPurchaseLines. This describes the line, not the reader's permission to confirm it"`
+	DisputeWindowEndsAt  *time.Time       `json:"dispute_window_ends_at,omitempty"`
+	FulfilledAt          *time.Time       `json:"fulfilled_at,omitempty"`
+	FulfilledVia         string           `json:"fulfilled_via,omitempty"`
+	HasEvidence          bool             `json:"has_fulfillment_evidence" doc:"The seller attached a delivery evidence file (getOrderLineEvidence)"`
+	EvidenceFileState    string           `json:"fulfillment_evidence_file_state,omitempty" doc:"The state of the delivery evidence file (BE-154). rejected: found infected or not processable after its upload, it cannot be downloaded (409); the seller uploads it again while the line is open (replaceOrderLineEvidence; BE-158). pending: not scanned yet"`
+	EvidenceReplacedAt   *time.Time       `json:"fulfillment_evidence_replaced_at,omitempty" doc:"When the seller last replaced a rejected delivery evidence (replaceOrderLineEvidence, BE-158): the evidence shown is not the one of the marking; the buyer's admins were told"`
+	DroppedAt            *time.Time       `json:"dropped_at,omitempty" doc:"Set when the line left the order before payment because its offering was cancelled (fulfillment_status cancelled): its amounts stay as they were, but the order's amounts no longer include them and nothing is paid, refunded or delivered for it"`
+	Seller               SellerRefDTO     `json:"seller"`
 }
 
 // OrderDTO is 04 §C.2 OrderDTO (view buyer: the buyer's members and staff)
@@ -333,6 +344,9 @@ func orderDTO(v OrderView) OrderDTO {
 		}
 		if v.SellerView {
 			d.SellerNetAmount, d.CommissionAmount, d.CommissionVATAmount = i64(l.SellerNetAmount), i64(l.CommissionAmount), i64(l.CommissionVATAmount)
+		} else {
+			awaiting := l.FulfillmentStatus == FulfillMarked && openDelivery(o, l)
+			d.AwaitingConfirmation = &awaiting
 		}
 		out.Lines = append(out.Lines, d)
 	}
@@ -507,9 +521,37 @@ type quoteOrderInput struct {
 	Body CreateOrderInputBody
 }
 
+// OrderQuoteTotalDTO is the buyer's estimate for the whole cart in one currency.
+type OrderQuoteTotalDTO struct {
+	Currency      string `json:"currency"`
+	PayableAmount int64  `json:"payable_amount" doc:"Sum of the orders' payable_amount in this currency, in minor units (kuruş for TRY)"`
+}
+
+// quoteTotals sums the final payable amounts after buyer fees and withholding.
+// On overflow omit the entire summary and keep the individual quotes.
+func quoteTotals(orders []OrderQuoteDTO) []OrderQuoteTotalDTO {
+	var totals []OrderQuoteTotalDTO
+	index := make(map[string]int)
+	for _, order := range orders {
+		i, ok := index[order.Currency]
+		if !ok {
+			i = len(totals)
+			index[order.Currency] = i
+			totals = append(totals, OrderQuoteTotalDTO{Currency: order.Currency})
+		}
+		sum, err := money.Add(totals[i].PayableAmount, order.PayableAmount)
+		if err != nil {
+			return nil
+		}
+		totals[i].PayableAmount = sum
+	}
+	return totals
+}
+
 type quoteOrderOutput struct {
 	Body struct {
-		Orders []OrderQuoteDTO `json:"orders" doc:"One order per money model of the lines (T-12), as createOrder would place them now"`
+		Orders          []OrderQuoteDTO      `json:"orders" doc:"One order per money model of the lines (T-12), as createOrder would place them now"`
+		EstimatedTotals []OrderQuoteTotalDTO `json:"estimated_totals,omitempty" doc:"Cart totals by currency, in order of first appearance. Omitted if a sum exceeds int64."`
 	}
 }
 
@@ -531,6 +573,7 @@ func (h handler) quote(ctx context.Context, in *quoteOrderInput) (*quoteOrderOut
 	for i, v := range vs {
 		out.Body.Orders[i] = quoteDTO(v)
 	}
+	out.Body.EstimatedTotals = quoteTotals(out.Body.Orders)
 	return out, nil
 }
 

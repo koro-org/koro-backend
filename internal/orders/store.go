@@ -59,6 +59,9 @@ type Store interface {
 	// ListOrgOrders returns a page of the buyer's orders, newest placement
 	// first by (placed_at, id).
 	ListOrgOrders(ctx context.Context, orgID uuid.UUID, f OrderFilter, after *TimeKey, limit int) ([]Order, error)
+	// ListPurchaseLines returns one fulfilment bucket of PurchaseStats in
+	// descending (order placed_at, line id) order.
+	ListPurchaseLines(ctx context.Context, orgID uuid.UUID, status Fulfillment, from, to time.Time, after *TimeKey, limit int) ([]PurchaseLine, error)
 	// ListOrders returns a page of every order (admin), newest first.
 	ListOrders(ctx context.Context, f OrderFilter, after *TimeKey, limit int) ([]Order, error)
 	// ListSales returns a page of the seller's lines, newest first by

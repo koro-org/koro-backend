@@ -39,6 +39,35 @@ const purchaseScope = `FROM order_lines l JOIN orders o ON o.id = l.order_id
 	  WHERE o.org_id = @org_id AND l.org_id = @org_id AND o.placed_at >= @from AND o.placed_at < @to
 	    AND l.dropped_at IS NULL`
 
+// deliveryScope excludes Koro's own feature rights from both the counters
+// and the corresponding list. Unpaid orders can have pending lines.
+const deliveryScope = purchaseScope + ` AND l.payee_id IS NOT NULL`
+
+// openDeliverySQL mirrors openDelivery. A paid line can remain marked
+// after a refund even though the buyer can no longer confirm it.
+const openDeliverySQL = `o.status IN ` + openStatuses + ` AND NOT ` + fullyRefundedSQL + `
+	AND (l.fulfillment_status = 'pending' OR (l.fulfillment_status = 'marked' AND o.status <> 'awaiting_payment'))`
+
+// ListPurchaseLines implements Store.
+//
+// cross-org: spans sellers, scoped to the buyer on both tables by purchaseScope.
+func (s gormStore) ListPurchaseLines(ctx context.Context, orgID uuid.UUID, status Fulfillment, from, to time.Time, after *TimeKey, limit int) ([]PurchaseLine, error) {
+	args := map[string]any{"org_id": orgID, "from": from, "to": to, "status": status, "limit": limit}
+	query := `SELECT l.id AS line_id, l.order_id, l.title_snapshot, l.fulfillment_status,
+	    o.order_no, o.status AS order_status, o.placed_at ` + deliveryScope + `
+	    AND l.fulfillment_status = @status AND ` + openDeliverySQL
+	if after != nil {
+		query += ` AND (o.placed_at, l.id) < ( @at, @id)`
+		args["at"], args["id"] = after.At, after.ID
+	}
+	query += ` ORDER BY o.placed_at DESC, l.id DESC LIMIT @limit`
+	var rows []PurchaseLine
+	if err := db.Conn(ctx, s.orm).Raw(query, args).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("orders: list purchase lines: %w", err)
+	}
+	return rows, nil
+}
+
 // PurchaseStats implements StatsStore: the buyer's orders by status, its
 // seller lines by fulfilment, then up to limit events (latest placement
 // first) with their orders by status and lines by fulfilment.
@@ -63,14 +92,22 @@ func (s gormStore) PurchaseStats(ctx context.Context, buyerOrgID uuid.UUID, from
 		st.ByStatus[Status(r.Grp)] = r.N
 		st.Orders += r.N
 	}
-	var byFulfil []count
-	if err := conn.Raw(`SELECT l.fulfillment_status AS grp, count(*) AS n `+purchaseScope+`
-	    AND l.payee_id IS NOT NULL
+	var byFulfil []struct {
+		Grp  Fulfillment
+		N    int
+		Open int
+	}
+	if err := conn.Raw(`SELECT l.fulfillment_status AS grp, count(*) AS n,
+	    count(*) FILTER (WHERE `+openDeliverySQL+`) AS open `+deliveryScope+`
 	  GROUP BY l.fulfillment_status`, args).Scan(&byFulfil).Error; err != nil {
 		return fail(err)
 	}
+	st.OpenDeliveries = map[Fulfillment]int{}
 	for _, r := range byFulfil {
-		st.ByFulfillment[Fulfillment(r.Grp)] = r.N
+		st.ByFulfillment[r.Grp] = r.N
+		if r.Open > 0 {
+			st.OpenDeliveries[r.Grp] = r.Open
+		}
 		st.Lines += r.N
 	}
 	var evs []struct {

@@ -1,6 +1,7 @@
 package orders_test
 
 import (
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -241,12 +242,33 @@ func TestQuoteOrder_CheckoutRules(t *testing.T) {
 	e.wroteNothing(t, off)
 }
 
+// Totals use the same units as the orders and never combine currencies.
+// The checkout currently only accepts TRY.
+func TestQuoteOrder_TotalsByCurrency(t *testing.T) {
+	t.Parallel()
+	input := []orders.OrderQuoteDTO{
+		{Currency: "TRY", PayableAmount: 100_001},
+		{Currency: "EUR", PayableAmount: 40_500},
+		{Currency: "TRY", PayableAmount: 99},
+	}
+	want := []orders.OrderQuoteTotalDTO{
+		{Currency: "TRY", PayableAmount: 100_100},
+		{Currency: "EUR", PayableAmount: 40_500},
+	}
+	if got := orders.QuoteTotals(input); !slices.Equal(got, want) {
+		t.Fatalf("totals = %+v, want %+v", got, want)
+	}
+	input[2].PayableAmount = math.MaxInt64
+	if got := orders.QuoteTotals(input); got != nil {
+		t.Fatalf("overflow returned partial totals: %+v", got)
+	}
+}
+
 // TestQuoteOrder_HTTP_SameAmountsAsCreateOrder (BE-136): POST
-// /orgs/{org_id}/orders/quote answers 200 with the orders createOrder then
-// places — every field of the quote has the same name and value in
-// createOrder's answer — without an Idempotency-Key, never shows the
-// commission or the seller's net share, and a refused line is named as
-// createOrder names it.
+// /orgs/{org_id}/orders/quote previews createOrder's orders and the cart
+// totals without an Idempotency-Key. Each quoted order matches the fields
+// of the placed one, omits the commission and the seller's net share, and
+// a refused line is named as createOrder names it.
 func TestQuoteOrder_HTTP_SameAmountsAsCreateOrder(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -309,13 +331,28 @@ func TestQuoteOrder_HTTP_SameAmountsAsCreateOrder(t *testing.T) {
 	if a["model_code"] != "A" || a["payable_amount"] != float64(2_400_000+110_000+3*300_000) {
 		t.Fatalf("model A quote = %v", a)
 	}
+	// Includes the direct payment and buyer fee in C and excludes withheld VAT in A.
+	want := []any{map[string]any{"currency": "TRY", "payable_amount": float64(3_410_000 + 1_320_000)}}
+	if totals := quoted["estimated_totals"]; !reflect.DeepEqual(totals, want) {
+		t.Fatalf("cart totals = %v, want %v", totals, want)
+	}
 	if l := a["lines"].([]any)[0].(map[string]any); l["title_snapshot"] != "Bahar Şenliği Stant Paketi" || l["unit_price_amount"] != float64(1_000_000) ||
 		l["vat_rate_bp"] != float64(2000) || l["seller"].(map[string]any)["name"] != "Org club_a" {
 		t.Fatalf("quote line = %v", l)
 	}
+	// A changed quantity gets a new single-order total.
+	body["lines"] = []map[string]any{{"offering_id": c.booth.String(), "quantity": 1}}
+	rec, single := call(t, app, "company_admin", http.MethodPost, base+"/quote", body, nil)
+	want = []any{map[string]any{"currency": "TRY", "payable_amount": float64(1_200_000)}}
+	if rec.Code != http.StatusOK || !reflect.DeepEqual(single["estimated_totals"], want) {
+		t.Fatalf("single quote = %d %s", rec.Code, rec.Body)
+	}
 	// A refused line is named as createOrder names it.
 	body["lines"] = []map[string]any{{"offering_id": c.booth.String(), "quantity": 1}, {"offering_id": c.booth.String(), "quantity": 1}}
 	rec, refused := call(t, app, "company_admin", http.MethodPost, base+"/quote", body, nil)
+	if _, present := refused["estimated_totals"]; present {
+		t.Fatal("refused quote returned cart totals")
+	}
 	errs, _ := refused["errors"].([]any)
 	if rec.Code != 422 || refused["code"] != "validation_failed" || len(errs) != 1 || errs[0].(map[string]any)["location"] != "body.lines[1].offering_id" {
 		t.Fatalf("refused quote = %d %s", rec.Code, rec.Body)

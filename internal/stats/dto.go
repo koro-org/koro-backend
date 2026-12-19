@@ -244,7 +244,8 @@ type CompanySponsorshipDTO struct {
 	Lines                int                 `json:"lines" doc:"Lines of those orders delivered by a seller (Koro's feature rights and lines dropped from an unpaid order left out)"`
 	ByFulfillment        []KeyCount          `json:"by_fulfillment" doc:"Delivery status of those lines now: pending, marked, fulfilled, disputed, cancelled"`
 	Delivered            int                 `json:"delivered" doc:"Of the lines, fulfilled: the company confirmed, the dispute window elapsed or an admin resolved a dispute"`
-	AwaitingConfirmation int                 `json:"awaiting_confirmation" doc:"Of the lines, marked delivered by the seller: the company confirms or disputes before the window ends"`
+	AwaitingDelivery     int                 `json:"awaiting_delivery" doc:"Open pending lines, including orders awaiting payment (listOrgPurchaseLines pending). Closed orders and fully refunded services are excluded"`
+	AwaitingConfirmation int                 `json:"awaiting_confirmation" doc:"Open lines marked delivered by the seller (listOrgPurchaseLines marked). Closed orders and fully refunded services are excluded"`
 	EventCount           int                 `json:"event_count" doc:"Events the lines of those orders are bound to"`
 	Events               []SponsoredEventDTO `json:"events" doc:"Those events, the latest order first, at most 50 (event_count says how many there are)"`
 }

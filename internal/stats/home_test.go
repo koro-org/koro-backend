@@ -224,7 +224,8 @@ func TestHome_CompanyTodosAndMetrics(t *testing.T) {
 	t.Parallel()
 	f, svc := world(t)
 	f.purchases = orders.PurchaseStats{Orders: 5, ByStatus: map[orders.Status]int{orders.StatusAwaitingPayment: 2, orders.StatusPaid: 3},
-		ByFulfillment: map[orders.Fulfillment]int{orders.FulfillMarked: 4, orders.FulfillPending: 1}}
+		ByFulfillment:  map[orders.Fulfillment]int{orders.FulfillMarked: 5, orders.FulfillPending: 1},
+		OpenDeliveries: map[orders.Fulfillment]int{orders.FulfillMarked: 4, orders.FulfillPending: 1}}
 	f.posts = feed.OrgPostStats{Published: 7}
 	f.contacts = messaging.ContactRequestStats{Sent: 9, ByStatus: map[messaging.Status]int{messaging.StatusAccepted: 3,
 		messaging.StatusDeclined: 1, messaging.StatusPending: 5}}

@@ -24,6 +24,10 @@ type Statistics interface {
 	PurchaseStats(ctx context.Context, buyerOrgID uuid.UUID, from, to time.Time) (PurchaseStats, error)
 }
 
+// TodoSince predates every order. Home counters and their unfiltered
+// delivery lists start here, even for orders older than the report period.
+func TodoSince() time.Time { return time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC) }
+
 // SalesStats are a seller's orders of a range: every order counts once,
 // by its status now.
 type SalesStats struct {
@@ -44,6 +48,10 @@ type PurchaseStats struct {
 	ByStatus      map[Status]int
 	Lines         int
 	ByFulfillment map[Fulfillment]int
+	// OpenDeliveries counts only pending and marked lines that can
+	// still progress. A refund leaves the stored fulfilment unchanged,
+	// so closed lines remain in ByFulfillment and the historical totals.
+	OpenDeliveries map[Fulfillment]int
 	// Events are the events the lines are bound to, the latest placement
 	// first, at most MaxPurchaseEvents; EventCount is all of them.
 	Events     []EventPurchases

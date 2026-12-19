@@ -4406,7 +4406,11 @@ components:
       additionalProperties: false
       properties:
         awaiting_confirmation:
-          description: "Of the lines, marked delivered by the seller: the company confirms or disputes before the window ends"
+          description: Open lines marked delivered by the seller (listOrgPurchaseLines marked). Closed orders and fully refunded services are excluded
+          format: int64
+          type: integer
+        awaiting_delivery:
+          description: Open pending lines, including orders awaiting payment (listOrgPurchaseLines pending). Closed orders and fully refunded services are excluded
           format: int64
           type: integer
         by_fulfillment:
@@ -4446,6 +4450,7 @@ components:
         - lines
         - by_fulfillment
         - delivered
+        - awaiting_delivery
         - awaiting_confirmation
         - event_count
         - events
@@ -12165,6 +12170,9 @@ components:
     OrderLineDTO:
       additionalProperties: false
       properties:
+        awaiting_confirmation:
+          description: "Buyer view only: an open marked line counted by listOrgPurchaseLines. This describes the line, not the reader's permission to confirm it"
+          type: boolean
         buyer_fee_amount:
           description: The commission and its VAT when the policy charges the buyer, else 0
           format: int64
@@ -12412,6 +12420,19 @@ components:
         - vat_withheld_amount
         - gross_amount
         - buyer_fee_amount
+        - payable_amount
+      type: object
+    OrderQuoteTotalDTO:
+      additionalProperties: false
+      properties:
+        currency:
+          type: string
+        payable_amount:
+          description: Sum of the orders' payable_amount in this currency, in minor units (kuruş for TRY)
+          format: int64
+          type: integer
+      required:
+        - currency
         - payable_amount
       type: object
     OrderSummaryDTO:
@@ -14193,6 +14214,60 @@ components:
         - post_id
         - status
       type: object
+    PurchaseLineDTO:
+      additionalProperties: false
+      properties:
+        fulfillment_status:
+          enum:
+            - pending
+            - marked
+          type: string
+        line_id:
+          format: uuid
+          type: string
+        order_id:
+          format: uuid
+          type: string
+        order_no:
+          type: string
+        order_status:
+          enum:
+            - awaiting_payment
+            - paid
+            - in_fulfilment
+            - completed
+            - cancelled
+            - expired
+            - partially_refunded
+            - refunded
+            - disputed
+          type: string
+        placed_at:
+          format: date-time
+          type: string
+        title_snapshot:
+          type: string
+      required:
+        - line_id
+        - order_id
+        - order_no
+        - order_status
+        - placed_at
+        - title_snapshot
+        - fulfillment_status
+      type: object
+    PurchaseLinesOutputBody:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/PurchaseLineDTO"
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
     PurposeDTO:
       additionalProperties: false
       properties:
@@ -14610,6 +14685,11 @@ components:
     QuoteOrderOutputBody:
       additionalProperties: false
       properties:
+        estimated_totals:
+          description: Cart totals by currency, in order of first appearance. Omitted if a sum exceeds int64.
+          items:
+            $ref: "#/components/schemas/OrderQuoteTotalDTO"
+          type: array
         orders:
           description: One order per money model of the lines (T-12), as createOrder would place them now
           items:
@@ -41660,7 +41740,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/orders/quote:
     post:
-      description: "Read-only (BE-136): the orders createOrder would place now for the same body, computed by createOrder's own code — the same checks, the same per-line prices, VAT, withholding and buyer fee, the same split into one order per money model and the same totals (payable_amount, koro_collect_amount, direct_to_payee_amount) — and written nowhere: no stock is reserved, no order or reference code, and no Idempotency-Key (it writes nothing to replay). Each line carries what the cart shows of its offering (title, seller, deliverables, unit price excluding VAT, VAT rate), so the cart needs no getOffering per line. A refused cart is refused as createOrder refuses it: the same status and code, and the same errors[] naming every refused line (body.lines[i].offering_id). The stock is only read: another buyer may still take the last units, or a policy change the prices, before createOrder, whose answer is final. The buyer never sees the commission."
+      description: "Read-only (BE-136): the orders createOrder would place now for the same body, computed by createOrder's own code — the same checks, the same per-line prices, VAT, withholding and buyer fee, the same split into one order per money model and the same totals (payable_amount, koro_collect_amount, direct_to_payee_amount) — and written nowhere: no stock is reserved, no order or reference code, and no Idempotency-Key (it writes nothing to replay). Each line carries what the cart shows of its offering (title, seller, deliverables, unit price excluding VAT, VAT rate), so the cart needs no getOffering per line. A refused cart is refused as createOrder refuses it: the same status and code, and the same errors[] naming every refused line (body.lines[i].offering_id). The stock is only read: another buyer may still take the last units, or a policy change the prices, before createOrder, whose answer is final. The buyer never sees the commission. estimated_totals sums the buyer's payable amounts across orders by currency for display only. Each order keeps its own payment instructions."
       operationId: quoteOrder
       parameters:
         - description: Organization ID (an unknown or malformed ID is 404)
@@ -42492,6 +42572,89 @@ paths:
       tags:
         - feed
       x-koro-action: feed.post.list_org_manage
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/purchase-lines:
+    get:
+      description: Newest order placement first. With from and to, lists the awaiting_delivery or awaiting_confirmation lines in getCompanyStats sponsorship. Without dates, covers all placements through today as in getOrgHomeSummary. Pending lines include orders awaiting payment. Closed orders, fully refunded services, dropped lines and Koro feature rights are excluded.
+      operationId: listOrgPurchaseLines
+      parameters:
+        - description: Organization ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Organization ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+        - description: "pending: awaiting delivery; marked: awaiting buyer confirmation"
+          explode: false
+          in: query
+          name: fulfillment_status
+          required: true
+          schema:
+            description: "pending: awaiting delivery; marked: awaiting buyer confirmation"
+            enum:
+              - pending
+              - marked
+            type: string
+        - description: First order placement day (YYYY-MM-DD, Europe/Istanbul), inclusive. Supply both dates or neither
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: First order placement day (YYYY-MM-DD, Europe/Istanbul), inclusive. Supply both dates or neither
+            format: date
+            type: string
+        - description: Last order placement day (YYYY-MM-DD, Europe/Istanbul), inclusive. At most 366 days
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: Last order placement day (YYYY-MM-DD, Europe/Istanbul), inclusive. At most 366 days
+            format: date
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseLinesOutputBody"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List a company's pending or marked delivery lines
+      tags:
+        - orders
+      x-koro-action: orders.order.list
       x-koro-rate-limit: read_default
       x-koro-surface: org
   /api/v1/orgs/{org_id}/quick-import:

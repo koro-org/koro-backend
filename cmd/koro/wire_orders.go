@@ -150,6 +150,6 @@ func (w *ordersWiring) tasks(c *container) {
 	}
 }
 
-// routes: the 13 orders operations (04 §2.15; getOrderLineEvidence BE-093, quoteOrder BE-136); w.svc is nil under `koro
-// openapi`, which Register tolerates.
+// routes registers the orders operations (04 §2.15). Register accepts a nil
+// service when generating the OpenAPI document.
 func (w *ordersWiring) routes(c *container, api huma.API) { orders.Register(api, w.svc) }

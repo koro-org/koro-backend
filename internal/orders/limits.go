@@ -36,6 +36,11 @@ func (OrderCardDTO) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schem
 }
 
 // TransformSchema implements huma.SchemaTransformer.
+func (PurchaseLineDTO) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return op.SetEnum(s, "order_status", Statuses())
+}
+
+// TransformSchema implements huma.SchemaTransformer.
 func (OrderDTO) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
 	op.SetEnum(s, "status", Statuses())
 	op.SetEnum(s, "seller_status", Statuses())

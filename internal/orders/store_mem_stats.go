@@ -31,17 +31,47 @@ func (m *MemStore) SalesStats(_ context.Context, sellerOrgID uuid.UUID, from, to
 	return st, nil
 }
 
+// purchaseOrders is the placement scope shared by the counters and the list.
+// The caller holds m.mu.
+func (m *MemStore) purchaseOrders(orgID uuid.UUID, from, to time.Time) map[uuid.UUID]Order {
+	in := map[uuid.UUID]Order{}
+	for id, o := range m.orders {
+		if o.OrgID == orgID && !o.PlacedAt.Before(from) && o.PlacedAt.Before(to) {
+			in[id] = o
+		}
+	}
+	return in
+}
+
+// ListPurchaseLines implements Store.
+func (m *MemStore) ListPurchaseLines(_ context.Context, orgID uuid.UUID, status Fulfillment, from, to time.Time, after *TimeKey, limit int) ([]PurchaseLine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	in := m.purchaseOrders(orgID, from, to)
+	var rows []PurchaseLine
+	for _, l := range m.lines {
+		o, ok := in[l.OrderID]
+		if !ok || l.OrgID != orgID ||
+			l.FulfillmentStatus != status || !openDelivery(o, l) || !before(o.PlacedAt, l.ID, after) {
+			continue
+		}
+		rows = append(rows, PurchaseLine{LineID: l.ID, OrderID: o.ID, OrderNo: o.OrderNo, OrderStatus: o.Status,
+			PlacedAt: o.PlacedAt, TitleSnapshot: l.TitleSnapshot, FulfillmentStatus: l.FulfillmentStatus})
+	}
+	slices.SortFunc(rows, func(a, b PurchaseLine) int {
+		return cmp.Or(b.PlacedAt.Compare(a.PlacedAt), compareUUID(b.LineID, a.LineID))
+	})
+	return rows[:min(limit, len(rows))], nil
+}
+
 // PurchaseStats implements StatsStore.
 func (m *MemStore) PurchaseStats(_ context.Context, buyerOrgID uuid.UUID, from, to time.Time, limit int) (PurchaseStats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := PurchaseStats{ByStatus: map[Status]int{}, ByFulfillment: map[Fulfillment]int{}, Events: []EventPurchases{}}
-	in := map[uuid.UUID]Order{}
-	for id, o := range m.orders {
-		if o.OrgID != buyerOrgID || o.PlacedAt.Before(from) || !o.PlacedAt.Before(to) {
-			continue
-		}
-		in[id] = o
+	st.OpenDeliveries = map[Fulfillment]int{}
+	in := m.purchaseOrders(buyerOrgID, from, to)
+	for _, o := range in {
 		st.ByStatus[o.Status]++
 		st.Orders++
 	}
@@ -55,6 +85,9 @@ func (m *MemStore) PurchaseStats(_ context.Context, buyerOrgID uuid.UUID, from, 
 		}
 		if l.PayeeID != nil {
 			st.ByFulfillment[l.FulfillmentStatus]++
+			if openDelivery(o, l) {
+				st.OpenDeliveries[l.FulfillmentStatus]++
+			}
 			st.Lines++
 		}
 		if l.EventID == nil {

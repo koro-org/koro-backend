@@ -16,6 +16,12 @@
 // key includes request data the middleware cannot see — auth_email's e-mail
 // digest, reauth's "failed attempts only" — are additionally applied by the
 // owning service through Limiter.Allow (BE-014, BE-016, BE-018).
+//
+// A rule that counts an outcome (identity's auth_login_fail: failed
+// sign-ins only, BE-272) takes its unit before the work with Allow and gives
+// it back with Refund when the outcome does not count. Looking first and
+// counting afterwards would not bound anything: every request in flight
+// would see the same free bucket.
 package ratelimit
 
 import (
@@ -68,9 +74,16 @@ type Result struct {
 	RetryAfter time.Duration // when not allowed
 }
 
-// Limiter counts one request of key under rule.
+// Limiter counts requests of a key under a rule.
 type Limiter interface {
+	// Allow takes one unit of key under rule; a refused request takes
+	// nothing.
 	Allow(ctx context.Context, rule Rule, key string) (Result, error)
+	// Refund gives back one unit that Allow took for the same rule and key,
+	// soon after it (within the request). It never gives a key more than a
+	// full, unused allowance, and may keep the unit when it is the only one
+	// taken: that one comes back by itself after Per/Rate.
+	Refund(ctx context.Context, rule Rule, key string) error
 }
 
 // Rules returns every class of 04 §1.9 (initial values; tuned by
@@ -87,12 +100,16 @@ func Rules() map[op.RateLimit]Rule {
 		// BE-264: per IP for anonymous requests; a request with a
 		// credential counts per account once resolved (session.go).
 		{op.RateGlobalIP, 300, minute, KeyIP, false},
-		// BE-264 (Q-115): 10 → 30 a minute per IP, so that a campus
-		// network signs in a stand's students within minutes. Guessing
-		// one account's password is bounded by identity's lockout (per
-		// account, whatever the IP: 5 failures, then 1 min doubling to
-		// 1 h); this class slows one address trying many accounts.
-		{op.RateAuthLogin, 30, minute, KeyIP, true},
+		// BE-272 (Q-115, T-464): every sign-in request of an address, the
+		// successful ones included. It bounds the argon2id work and the
+		// sessions one address can ask for, not the guessing: failed
+		// sign-ins have identity's auth_login_fail (30 a minute per IP,
+		// what this class allowed until then) and the account lockout.
+		// 120 is twice the load test's peak of one sign-in a second
+		// (loadtest/README.md). More would change nothing for a campus
+		// signing up at a stand: register, confirm and sign in are three
+		// anonymous requests, so global_ip stops at 100 students a minute.
+		{op.RateAuthLogin, 120, minute, KeyIP, true},
 		// BE-263 (Q-115): no operation carries auth_register any more and
 		// the sign-up e-mail operations left token_confirm and auth_email:
 		// a campus network shares one IP. identity applies auth_register
@@ -135,11 +152,31 @@ func NewRedis(rdb redis.UniversalClient) Limiter { return redisLimiter{l: redis_
 type redisLimiter struct{ l *redis_rate.Limiter }
 
 func (r redisLimiter) Allow(ctx context.Context, rule Rule, key string) (Result, error) {
-	res, err := r.l.Allow(ctx, "rl:"+rule.Name+":"+key, redis_rate.Limit{Rate: rule.Rate, Burst: rule.burst(), Period: rule.Per})
+	res, err := r.take(ctx, rule, key, 1)
 	if err != nil {
-		return Result{}, fmt.Errorf("ratelimit: %w", err)
+		return Result{}, err
 	}
 	return Result{Allowed: res.Allowed > 0, Remaining: res.Remaining, RetryAfter: res.RetryAfter}, nil
+}
+
+// Refund implements Limiter. GCRA keeps one time per key, the moment the
+// bucket is empty again; a unit taken moves it Per/Rate later and a cost of
+// -1 moves it back. The script starts from now at the earliest and writes
+// only a time still ahead, so a refund never makes credit out of an empty
+// bucket and leaves a last unit to drain. A refund that comes more than
+// Per/Rate after its Allow may return a unit that had drained already, and
+// so hide one taken since: at most one per late refund.
+func (r redisLimiter) Refund(ctx context.Context, rule Rule, key string) error {
+	_, err := r.take(ctx, rule, key, -1)
+	return err
+}
+
+func (r redisLimiter) take(ctx context.Context, rule Rule, key string, n int) (*redis_rate.Result, error) {
+	res, err := r.l.AllowN(ctx, "rl:"+rule.Name+":"+key, redis_rate.Limit{Rate: rule.Rate, Burst: rule.burst(), Period: rule.Per}, n)
+	if err != nil {
+		return nil, fmt.Errorf("ratelimit: %w", err)
+	}
+	return res, nil
 }
 
 // Mem is the in-memory limiter of tests and of the wiring without Redis: a
@@ -160,7 +197,7 @@ type window struct {
 // NewMem returns an empty in-memory limiter.
 func NewMem(clk clock.Clock) *Mem { return &Mem{clock: clk, win: map[string]*window{}} }
 
-// Fail makes Allow return err (nil restores it).
+// Fail makes Allow and Refund return err (nil restores them).
 func (m *Mem) Fail(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -183,17 +220,49 @@ func (m *Mem) Allow(_ context.Context, rule Rule, key string) (Result, error) {
 		return Result{}, m.fail
 	}
 	now := m.clock.Now()
-	k := rule.Name + "|" + key
-	w := m.win[k]
-	if w == nil || !now.Before(w.start.Add(rule.Per)) {
+	w := m.current(rule, key)
+	if w == nil {
 		w = &window{start: now}
-		m.win[k] = w
+		m.win[rule.Name+"|"+key] = w
 	}
 	if w.n >= rule.burst() {
 		return Result{RetryAfter: w.start.Add(rule.Per).Sub(now)}, nil
 	}
 	w.n++
 	return Result{Allowed: true, Remaining: rule.burst() - w.n}, nil
+}
+
+// Refund implements Limiter.
+func (m *Mem) Refund(_ context.Context, rule Rule, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail != nil {
+		return m.fail
+	}
+	if w := m.current(rule, key); w != nil && w.n > 0 {
+		w.n--
+	}
+	return nil
+}
+
+// Taken returns how many units of key under rule are taken now.
+func (m *Mem) Taken(rule Rule, key string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if w := m.current(rule, key); w != nil {
+		return w.n
+	}
+	return 0
+}
+
+// current returns the running window of (rule, key), nil when there is
+// none. The caller holds the lock.
+func (m *Mem) current(rule Rule, key string) *window {
+	w := m.win[rule.Name+"|"+key]
+	if w == nil || !m.clock.Now().Before(w.start.Add(rule.Per)) {
+		return nil
+	}
+	return w
 }
 
 // ErrUnavailable is what a test limiter returns to simulate a Redis outage.

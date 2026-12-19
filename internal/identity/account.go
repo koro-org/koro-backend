@@ -110,8 +110,9 @@ func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthPro
 // under the lock of its row first (lockProven, BE-269): when its password
 // changed since or it is no longer active, nothing is written and the
 // answer is a refused proof's, 403 identity.reauth_failed with the
-// operation's denied record. It is no wrong proof: the lockout does not
-// count it. write gets the locked account; the account comes first in the
+// operation's denied record; when it was locked out since, a locked
+// account's, 429 with the same record. It is no wrong proof: the lockout
+// does not count it. write gets the locked account; the account comes first in the
 // lock order of every R operation (closeResetProofs).
 func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Context, func(context.Context) error) error,
 	write func(ctx context.Context, cur User) error) error {
@@ -122,8 +123,11 @@ func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Con
 		}
 		return write(ctx, cur)
 	})
-	if errors.Is(err, errAccountChanged) {
+	switch {
+	case errors.Is(err, errAccountChanged):
 		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, p.denied, ErrReauthFailed)
+	case errors.Is(err, errAccountLocked):
+		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, p.denied, problem.ErrRateLimited)
 	}
 	return err
 }
@@ -198,6 +202,8 @@ func (s *service) checkTOTP(ctx context.Context, u User, code string) error {
 // class keyed on failures of this user. The denied record is the caller's
 // (audit.ReauthFailed with the refusal this returns).
 func (s *service) reauthFailed(ctx context.Context, u User) error {
+	ctx, cancel := verdictContext(ctx)
+	defer cancel()
 	if err := s.recordFailure(ctx, u.ID, audit.Event{}); err != nil {
 		return err
 	}

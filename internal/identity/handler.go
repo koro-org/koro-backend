@@ -61,7 +61,9 @@ func Register(api huma.API, svc Service) {
 			"mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes " +
 			"at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is " +
 			"not verified yet, its right password included (BE-269). A client offers resendEmailVerification and " +
-			"requestPasswordReset next to the 401; both answer 202 whatever the address. An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead " +
+			"requestPasswordReset next to the 401; both answer 202 whatever the address. Failed sign-ins count per client network " +
+			"and minute, successful ones do not; past the limit every sign-in of that network is 429 with Retry-After, whatever " +
+			"the account (BE-272). An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead " +
 			"of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first).",
 	}, op.Meta{Action: string(authz.IdentitySessionCreate), Surface: op.SurfacePublic, RateLimit: op.RateAuthLogin,
 		Idempotency: op.IdempotencyOptional}, h.login)

@@ -65,19 +65,28 @@ func (a *auditRec) rows() []audittest.Row {
 type lockRaceStore struct {
 	identity.Store
 	mu   sync.Mutex
+	skip int
 	next func()
 }
 
-func (s *lockRaceStore) arm(f func()) {
+func (s *lockRaceStore) arm(f func()) { s.armAfter(0, f) }
+
+// armAfter is arm after the next skip locks.
+func (s *lockRaceStore) armAfter(skip int, f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.next = f
+	s.skip, s.next = skip, f
 }
 
 func (s *lockRaceStore) LockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
 	s.mu.Lock()
 	f := s.next
-	s.next = nil
+	if f != nil && s.skip > 0 {
+		s.skip--
+		f = nil
+	} else {
+		s.next = nil
+	}
 	s.mu.Unlock()
 	if f != nil {
 		f()
@@ -186,6 +195,9 @@ func (e *reauthEnv) totpProof(t *testing.T, op rOperation, secret string, withPa
 //     budget (httpx: 503), no audit record of any action, nothing counted;
 //   - the right proof of an account that changed before the operation
 //     locked it is refused like a wrong one, and not counted (changed);
+//     one of an account locked out meanwhile like any proof of a locked
+//     account, and the lock stays, whether it came before the proof was
+//     accepted or before the write (BE-272);
 //   - a wrong and a missing proof are 403 identity.reauth_failed /
 //     reauth_required and exactly one record each: the denied
 //     reauth_failed record of the operation by its actor (no second record
@@ -208,8 +220,14 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 	}
 
 	for name, change := range accountChanges {
-		op.changed(t, e, name, change)
+		op.changed(t, e, name, 0, change, identity.ErrReauthFailed)
 	}
+	lock := func(u *identity.User) {
+		until := e.clk.Now().Add(time.Minute)
+		u.FailedLogins, u.LockedUntil = 5, &until
+	}
+	op.changed(t, e, "locked out before the proof was accepted", 0, lock, problem.ErrRateLimited)
+	op.changed(t, e, "locked out before the write", 1, lock, problem.ErrRateLimited)
 
 	for _, refused := range []struct {
 		name  string
@@ -265,11 +283,11 @@ var accountChanges = map[string]func(u *identity.User){
 }
 
 // changed calls op with the right proof while change, named name, commits
-// between the proof's check and the operation's write: 403
-// identity.reauth_failed, the operation's denied record and no other, no
-// failure counted, nobody told, no link issued. The account is then put
-// back.
-func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, change func(u *identity.User)) {
+// between the proof's check and the operation's write, after skip locks of
+// the account's row: the answer want, the operation's denied record and no
+// other, no failure counted, nobody told, no link issued. The account is
+// then put back.
+func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, skip int, change func(u *identity.User), want error) {
 	t.Helper()
 	e.clk.Advance(24 * time.Hour) // a new TOTP step (a code is accepted once) and full rate limits
 	before, err := e.store.User(t.Context(), op.user)
@@ -279,7 +297,7 @@ func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, change fun
 	after := before
 	change(&after)
 	ran := false
-	e.lock.arm(func() {
+	e.lock.armAfter(skip, func() {
 		ran = true
 		if err := e.store.UpdateUser(t.Context(), after); err != nil {
 			t.Error(err)
@@ -290,12 +308,13 @@ func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, change fun
 	if !ran {
 		t.Fatalf("%s: the account's row was not locked (%v)", op.denied.Action, err)
 	}
-	if !errors.Is(err, identity.ErrReauthFailed) {
-		t.Fatalf("%s, %s meanwhile: err %v, want %v", op.denied.Action, name, err, identity.ErrReauthFailed)
+	if !errors.Is(err, want) {
+		t.Fatalf("%s, %s meanwhile: err %v, want %v", op.denied.Action, name, err, want)
 	}
 	audittest.WantDenied(t, e.audit.rows()[n:], op.denied)
-	if f := e.failures(t, op.user); f != 0 {
-		t.Fatalf("%s, %s meanwhile: failed_logins=%d; the proof was not wrong", op.denied.Action, name, f)
+	if u, err := e.store.User(t.Context(), op.user); err != nil || u.FailedLogins != after.FailedLogins || (u.LockedUntil == nil) != (after.LockedUntil == nil) {
+		t.Fatalf("%s, %s meanwhile: failed_logins=%d, locked until %v (%v); the proof was not wrong and lifts no lock",
+			op.denied.Action, name, u.FailedLogins, u.LockedUntil, err)
 	}
 	if len(e.q.Tasks()) != tasks || len(e.out.Events()) != events {
 		t.Fatalf("%s, %s meanwhile: a notice or a link went out", op.denied.Action, name)

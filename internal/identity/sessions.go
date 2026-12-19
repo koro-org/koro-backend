@@ -13,6 +13,7 @@ import (
 	"koro/internal/authz"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/page"
+	"koro/internal/platform/problem"
 	"koro/internal/platform/textx"
 	"koro/internal/platform/token"
 )
@@ -58,7 +59,9 @@ type SessionPage struct {
 // argon2id verification and gives the same 401: unknown address, wrong
 // password, or the right one of a locked, suspended or unverified account
 // (05 §14.1, ASVS 6.3.8; BE-269). What a refusal writes differs by account,
-// so from the comparison on it waits for AnswerFloor (refuseSignIn).
+// so from the comparison on it waits for AnswerFloor (refuseSignIn). An
+// address with too many failed sign-ins gets 429 before the account is
+// looked up (limitSignIn, BE-272).
 func (s *service) CreateSession(ctx context.Context, a authz.Actor, in Login) (LoginResult, error) {
 	if err := authz.Can(ctx, a, authz.IdentitySessionCreate, publicUser); err != nil {
 		return LoginResult{}, err
@@ -73,6 +76,12 @@ func (s *service) CreateSession(ctx context.Context, a authz.Actor, in Login) (L
 	if err != nil {
 		return LoginResult{}, err
 	}
+	return s.limitSignIn(ctx, func(try *signInTry) (LoginResult, error) { return s.passwordStep(ctx, try, in, label) })
+}
+
+// passwordStep compares the password and opens the session, or the
+// challenge of an account with a second factor.
+func (s *service) passwordStep(ctx context.Context, try *signInTry, in Login, label string) (LoginResult, error) {
 	now := s.now()
 	u, found, err := s.users().UserByEmail(ctx, textx.NormalizeEmail(in.Email))
 	if err != nil {
@@ -82,13 +91,15 @@ func (s *service) CreateSession(ctx context.Context, a authz.Actor, in Login) (L
 		if err := s.d.Hasher.VerifyDummy(ctx, in.Password); err != nil {
 			return LoginResult{}, err
 		}
-		return LoginResult{}, s.refuseSignIn(ctx, u, "")
+		try.judged = true
+		return LoginResult{}, s.refuseSignIn(ctx, s.answerFloor(), u, "")
 	}
 	if u.locked(now) {
 		if err := s.d.Hasher.VerifyDummy(ctx, in.Password); err != nil {
 			return LoginResult{}, err
 		}
-		return LoginResult{}, s.refuseSignIn(ctx, u, reasonLocked)
+		try.judged = true
+		return LoginResult{}, s.refuseSignIn(ctx, s.answerFloor(), u, reasonLocked)
 	}
 	ok, rehash, err := s.d.Hasher.Verify(ctx, in.Password, u.PasswordHash)
 	switch {
@@ -101,13 +112,15 @@ func (s *service) CreateSession(ctx context.Context, a authz.Actor, in Login) (L
 			slog.String("err", err.Error()))
 		ok = false
 	}
+	try.judged = true
+	wait := s.answerFloor() // from the comparison on, however late the refusal
 	switch {
 	case !ok:
-		return LoginResult{}, s.refuseSignIn(ctx, u, reasonInvalidCredentials)
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonInvalidCredentials)
 	case u.Status == StatusPendingEmail: // 03 §2.2-3: no session before the address is verified
-		return LoginResult{}, s.refuseSignIn(ctx, u, reasonNotVerified)
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonNotVerified)
 	case u.Status != StatusActive: // suspended (03 §2.2-3)
-		return LoginResult{}, s.refuseSignIn(ctx, u, "")
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, "")
 	}
 	newHash := ""
 	if rehash {
@@ -119,33 +132,55 @@ func (s *service) CreateSession(ctx context.Context, a authz.Actor, in Login) (L
 	if err != nil {
 		return LoginResult{}, err
 	}
+	var res LoginResult
 	if f.any() {
-		return s.beginMFA(ctx, u, f, in.Client, label, newHash)
+		res, err = s.beginMFA(ctx, u, f, in.Client, label, newHash)
+	} else {
+		res, err = s.openSession(ctx, u, in.Client, label, newHash, "")
 	}
-	res, err := s.openSession(ctx, u, in.Client, label, newHash, "")
-	if errors.Is(err, errAccountChanged) {
-		return LoginResult{}, s.refuseSignIn(ctx, u, "")
+	switch {
+	case errors.Is(err, errAccountChanged):
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, "")
+	case errors.Is(err, errAccountLocked):
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonLocked)
 	}
 	return res, err
 }
 
-// errAccountChanged: the account is no longer the one whose proof was
-// accepted (another password or none, suspended, erased). The sign-in ends
-// without a session, an R operation without a write (whileProven).
-var errAccountChanged = errors.New("identity: the account changed since its proof was accepted")
+// Why lockProven refuses. The sign-in ends without a session, an R operation
+// without a write (whileProven).
+var (
+	// errAccountChanged: the account is no longer the one whose proof was
+	// accepted (another password or none, suspended, erased).
+	errAccountChanged = errors.New("identity: the account changed since its proof was accepted")
+	// errAccountLocked: failures counted since the proof was checked locked
+	// the account (BE-272).
+	errAccountLocked = errors.New("identity: the account was locked since its proof was accepted")
+)
+
+// proofOver reports whether lockProven refused.
+func proofOver(err error) bool {
+	return errors.Is(err, errAccountChanged) || errors.Is(err, errAccountLocked)
+}
 
 // lockProven locks the row of u, an account whose password, code or
 // challenge was checked without the lock, in the transaction carried by ctx
 // and returns the account as it is now. errAccountChanged when it is not
 // active or its password is another one than u's: whoever changed it held
 // the lock and ended what the earlier password could do (BE-269).
+// errAccountLocked when it is locked out: recordFailure counts under the
+// same lock, so of many guesses sent together none succeeds after the one
+// that reached the threshold, and a success never lifts a lock (BE-272).
 func (s *service) lockProven(ctx context.Context, u User) (User, error) {
 	cur, err := s.users().LockUser(ctx, u.ID)
 	if err != nil {
 		return User{}, err
 	}
-	if cur.Status != StatusActive || cur.PasswordHash != u.PasswordHash {
+	switch {
+	case cur.Status != StatusActive || cur.PasswordHash != u.PasswordHash:
 		return User{}, errAccountChanged
+	case cur.locked(s.now()):
+		return User{}, errAccountLocked
 	}
 	return cur, nil
 }
@@ -159,7 +194,7 @@ func (s *service) lockProven(ctx context.Context, u User) (User, error) {
 // never open a role path that requires MFA (03 §6.4; BE-172, SIM swap).
 // newHash replaces the password hash when the parameters changed (05 §14.1
 // needsRehash). u is the account whose password was proven: once it changed
-// no session opens (lockProven, errAccountChanged; BE-269).
+// or was locked no session opens (lockProven; BE-269, BE-272).
 func (s *service) openSession(ctx context.Context, u User, client ClientKind, label, newHash, factor string) (LoginResult, error) {
 	now := s.now()
 	roles, err := s.roles().PlatformRoles(ctx, u.ID)
@@ -252,8 +287,10 @@ func deviceLabel(raw string) (string, error) {
 // record commit together or not at all), with the count as
 // metadata.failed_attempts. Without an action the caller audits: a refused
 // re-authentication proof is the R operation's own denied record
-// (audit.ReauthFailed).
+// (audit.ReauthFailed). It runs in verdictContext.
 func (s *service) recordFailure(ctx context.Context, userID uuid.UUID, denied audit.Event) error {
+	ctx, cancel := verdictContext(ctx)
+	defer cancel()
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		u, err := s.users().LockUser(ctx, userID)
 		if err != nil {
@@ -284,6 +321,23 @@ func (s *service) recordFailure(ctx context.Context, userID uuid.UUID, denied au
 	})
 }
 
+// verdictTimeout is the time a refused proof has at least to leave its
+// trace, however little is left of the request.
+const verdictTimeout = 5 * time.Second
+
+// verdictContext is the context of what a refused proof leaves behind: the
+// lockout count and its record, the count of the reauth class. The proof was
+// wrong, and a client that hangs up before the answer does not take that
+// back (BE-272). It ends with the request's deadline, or verdictTimeout from
+// now when that is later.
+func verdictContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := verdictTimeout
+	if end, ok := ctx.Deadline(); ok {
+		d = max(d, time.Until(end))
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
+}
+
 // Reasons of a refused password step (createSession).
 const (
 	reasonInvalidCredentials = "invalid_credentials" //nolint:gosec // G101: an audit reason code, not a credential
@@ -296,18 +350,20 @@ const (
 // refuseSignIn ends a refused password step after the argon2id comparison:
 // it writes the record of reason for u ("" writes nothing: no account, one
 // without a password or a suspended one) and answers
-// ErrInvalidCredentials once AnswerFloor passed (pace.go), so neither the
-// answer nor its time tells the state of the account. A wrong password and
+// ErrInvalidCredentials after wait, the AnswerFloor started right after the
+// comparison (pace.go), so neither the answer nor its time tells the state
+// of the account, nor how far the sign-in got. A wrong password and
 // an attempt on a locked account count towards the lockout; the right
 // password of an unverified account does not (its owner may have to try
 // again once the link is used).
-func (s *service) refuseSignIn(ctx context.Context, u User, reason string) error {
-	wait := s.answerFloor()
+func (s *service) refuseSignIn(ctx context.Context, wait func(context.Context), u User, reason string) error {
 	defer wait(ctx)
 	var err error
 	switch reason {
 	case "":
 	case reasonNotVerified:
+		ctx, cancel := verdictContext(ctx)
+		defer cancel()
 		err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error { return s.d.Audit.Log(ctx, signInDenied(u.ID, reason)) })
 	default:
 		err = s.recordFailure(ctx, u.ID, signInDenied(u.ID, reason))
@@ -328,15 +384,22 @@ func signInDenied(userID uuid.UUID, reason string) audit.Event {
 	return e
 }
 
-// resetFailures clears the lockout counter after a proven password.
+// resetFailures accepts a proof of u that was compared without the lock of
+// the row and clears the lockout counter. Failures counted meanwhile may
+// have locked the account: then the proof is refused as on any locked
+// account (429) and the lock stays, so proofs sent together get no more
+// tries than one after another (BE-272; lockProven for the operations that
+// write afterwards).
 func (s *service) resetFailures(ctx context.Context, u User) error {
-	if u.FailedLogins == 0 && u.LockedUntil == nil {
-		return nil
-	}
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		cur, err := s.users().LockUser(ctx, u.ID)
-		if err != nil {
+		switch {
+		case err != nil:
 			return err
+		case cur.locked(s.now()):
+			return problem.ErrRateLimited
+		case cur.FailedLogins == 0 && cur.LockedUntil == nil:
+			return nil
 		}
 		cur.FailedLogins, cur.LockedUntil = 0, nil
 		return s.users().UpdateUser(ctx, cur)

@@ -17,6 +17,7 @@ import (
 	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/platform/httpx"
+	"koro/internal/platform/httpx/op"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/problem/problemtest"
@@ -102,16 +103,20 @@ func countLimits(calls []string) map[string]int {
 	return n
 }
 
-// TestCampus_SignInAndBrowse: a stand's thirty students sign in from one
-// campus IP within the same minute (auth_login allowed ten) and then send
-// more signed-in requests than global_ip allows an address (300 a minute);
-// none is refused. Their requests count per account; the campus IP keeps
-// its anonymous budget and still bounds sign-in attempts at 30 a minute.
+// TestCampus_SignInAndBrowse: forty students sign in from one campus IP
+// within the same minute, more than that IP may fail (BE-272), and then
+// send more signed-in requests than global_ip allows an address (300 a
+// minute); none is refused. Their requests count per account; the campus IP
+// keeps its anonymous budget, has spent none of its failed sign-ins and
+// still has a ceiling on the sign-in requests of a minute.
 func TestCampus_SignInAndBrowse(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	h := newCampusApp(t, e, sessionActors{svc: e.svc})
-	const n = 30
+	const n = 40
+	if n <= identity.RuleSignInFailed.Rate {
+		t.Fatalf("%d sign-ins prove nothing about a limit of %d failures", n, identity.RuleSignInFailed.Rate)
+	}
 	var tokens []string
 	ids := map[string]bool{}
 	for i := range n {
@@ -130,16 +135,25 @@ func TestCampus_SignInAndBrowse(t *testing.T) {
 		}
 		tokens = append(tokens, out.Token)
 	}
-	// The per-IP sign-in ceiling stays: the 31st attempt within the minute
+	if got := e.lim.Taken(identity.RuleSignInFailed, "ip:"+campusIP); got != 0 {
+		t.Fatalf("%d of %d successful sign-ins count as failed", got, n)
+	}
+	// The ceiling on the sign-in requests of an IP stays: past it a request
 	// is refused before any password is checked.
+	login := ratelimit.Rules()[op.RateAuthLogin]
+	for range login.Rate - n {
+		if _, err := e.lim.Allow(t.Context(), login, "ip:"+campusIP); err != nil {
+			t.Fatal(err)
+		}
+	}
 	hashes := e.hasher.argon2()
-	wantRateLimited(t, "31st sign-in attempt from the campus",
+	wantRateLimited(t, "a sign-in request past the campus's ceiling",
 		campusCall(t, h, http.MethodPost, "/auth/sessions", campusIP, "", map[string]string{"email": "late@example.com", "password": goodPassword}))
 	if e.hasher.argon2() != hashes {
 		t.Fatal("a refused sign-in attempt checked a password")
 	}
 
-	const reads = 12 // 360 signed-in requests from the campus IP in a minute
+	const reads = 9 // 360 signed-in requests from the campus IP in a minute
 	for range reads {
 		for i, tok := range tokens {
 			if rec := campusCall(t, h, http.MethodGet, "/me/sessions", campusIP, tok, nil); rec.Code != http.StatusOK {
@@ -168,11 +182,14 @@ func TestCampus_SignInAndBrowse(t *testing.T) {
 	}
 }
 
-// TestCampus_LoginGuessingBounds pins what bounds password guessing now
-// that a campus IP may try 30 sign-ins a minute: the lockout is per
+// TestCampus_LoginGuessingBounds pins what bounds password guessing while
+// a campus IP may send 120 sign-in requests a minute: the lockout is per
 // account, whatever the IPs (5 failures, then 1 minute doubling up to an
 // hour; a correct password is refused while locked), and one IP trying one
-// password on many accounts (spraying) still stops at the per-IP ceiling.
+// password on many accounts stops at 30 failures a minute, as before
+// BE-272. Past them that IP signs nobody in until units come back (one
+// every two seconds in Redis, a minute's window at once in memory); other
+// networks do.
 func TestCampus_LoginGuessingBounds(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -201,13 +218,25 @@ func TestCampus_LoginGuessingBounds(t *testing.T) {
 		t.Fatalf("after the lock = %d %s", rec.Code, rec.Body)
 	}
 
-	// Spraying: one password on many addresses from one IP. No account
-	// sees more than one failure; the IP stops at 30 a minute.
-	for i := range 30 {
+	// One password on many addresses from one IP. No account sees more than
+	// one failure; the IP stops at its failed sign-ins.
+	for i := range identity.RuleSignInFailed.Rate {
 		wantCode("sprayed attempt", login(campusIP, fmt.Sprintf("victim%02d@example.com", i), "Ortak-Parola-2026"),
 			http.StatusUnauthorized, "identity.invalid_credentials")
 	}
-	wantRateLimited(t, "31st sprayed attempt", login(campusIP, "victim99@example.com", "Ortak-Parola-2026"))
+	hashes := e.hasher.argon2()
+	wantRateLimited(t, "attempt past the failed sign-ins", login(campusIP, "victim99@example.com", "Ortak-Parola-2026"))
+	wantRateLimited(t, "right password from the same IP", login(campusIP, "target@example.com", goodPassword))
+	if e.hasher.argon2() != hashes {
+		t.Fatal("a refused sign-in attempt checked a password")
+	}
+	if rec := login("203.0.113.101", "target@example.com", goodPassword); rec.Code != http.StatusOK {
+		t.Fatalf("another network = %d %s", rec.Code, rec.Body)
+	}
+	e.clk.Advance(time.Minute)
+	if rec := login(campusIP, "target@example.com", goodPassword); rec.Code != http.StatusOK {
+		t.Fatalf("a minute later = %d %s", rec.Code, rec.Body)
+	}
 }
 
 // TestCampus_EduVerificationNoPerIPLimit: twenty-five signed-in students on

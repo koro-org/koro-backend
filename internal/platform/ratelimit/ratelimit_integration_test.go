@@ -39,3 +39,10 @@ func TestRedisLimiter_GCRA(t *testing.T) {
 		t.Fatalf("other rule: %+v, %v", res, err)
 	}
 }
+
+// TestRedisLimiter_Contract runs the contract of the in-memory limiter
+// against Redis: Refund is a GCRA cost of -1 (BE-272).
+func TestRedisLimiter_Contract(t *testing.T) {
+	t.Parallel()
+	testLimiterContract(t, func(t *testing.T) ratelimit.Limiter { return ratelimit.NewRedis(testutil.NewRedis(t)) })
+}

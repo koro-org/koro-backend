@@ -1186,6 +1186,17 @@ type matrixCase struct {
 	// statusOnly: the operation declares compare: status; its body is never
 	// compared on the shared application (BE-061).
 	statusOnly bool
+	// addr is the RemoteAddr of the request ("": httptest's).
+	addr string
+}
+
+// sharedAddr is the client address of a case on the shared application: one
+// of its own, so that the denials of all personas do not add up in a limit a
+// service applies per IP (identity's failed sign-ins, BE-272). It depends on
+// the name only, as the request ID does (RFC 2544 benchmarking range).
+func sharedAddr(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("198.%d.%d.%d:40000", 18+sum[0]%2, sum[1], sum[2])
 }
 
 // cases expands every operation, variant and non-API route per persona.
@@ -1352,6 +1363,9 @@ func (a *matrixApp) do(t *testing.T, m *matrix, c matrixCase) (int, string) {
 	}
 	req := httptest.NewRequestWithContext(t.Context(), c.method, p, body)
 	req.Header = hdr
+	if c.addr != "" {
+		req.RemoteAddr = c.addr
+	}
 	rec := httptest.NewRecorder()
 	a.app.Handler().ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
@@ -1612,6 +1626,7 @@ func (env *matrixEnv) runShared(t *testing.T, g *sharedGroup, seed int64) shared
 			for _, c := range cs {
 				t.Run(c.name, func(t *testing.T) {
 					t.Parallel()
+					c.addr = sharedAddr(c.name)
 					got, body := a.do(t, env.m, c)
 					if got != c.want {
 						t.Errorf("%s %s as %s: got %d, want %d (body: %s)", c.method, c.path, c.persona, got, c.want, body)

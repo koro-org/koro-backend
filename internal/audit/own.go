@@ -25,8 +25,8 @@ import (
 // T-326, BE-091), as the support access notification does — to the owner
 // only, still without the staff member's network facts or ticket_ref.
 //
-// Anyone who knows an address can add such rows (auth_login allows 30
-// requests a minute per IP and the lockout does not stop the records), so
+// Anyone who knows an address can add such rows (identity allows 30 failed
+// sign-ins a minute per IP and the lockout does not stop the records), so
 // a burst must not bury the owner's other events: consecutive attempts
 // with the same reason, each at most attemptGap before the next, are one
 // item that counts them. One request reads at most ownScanRows rows; a

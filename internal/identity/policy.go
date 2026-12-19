@@ -108,8 +108,11 @@ func tokenTTL(p TokenPurpose) time.Duration {
 // Account lockout (05 §14.1): from the lockoutThreshold-th consecutive
 // failure (login or re-authentication) the account is locked for
 // lockoutBase, doubling with every further failure up to lockoutMax. A
-// success resets the counter. The lock is per account, never per IP; the
-// IP limits (auth_login) come on top.
+// success resets the counter. The lock is read before a comparison and
+// again under the row's lock before its success takes effect (lockProven,
+// resetFailures), so attempts sent together stop at the threshold too. The
+// lock is per account, never per IP; the IP limits (auth_login,
+// auth_login_fail: sign_in_limit.go) come on top.
 const (
 	lockoutThreshold = 5
 	lockoutBase      = time.Minute

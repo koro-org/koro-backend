@@ -76,7 +76,7 @@ func check(api huma.API, ctx huma.Context, l Limiter, log *slog.Logger, rule Rul
 		return true
 	case !res.Allowed:
 		action, _ := ctx.Operation().Extensions[op.ExtAction].(string)
-		refused(c, log, rule, action)
+		Refused(c, log, rule, action)
 		ctx.SetHeader("Retry-After", problem.RetryAfterSeconds(res.RetryAfter))
 		_ = huma.WriteErr(api, ctx, http.StatusTooManyRequests, "", problem.ErrRateLimited)
 		return false
@@ -84,19 +84,21 @@ func check(api huma.API, ctx huma.Context, l Limiter, log *slog.Logger, rule Rul
 	return true
 }
 
-// refused logs and counts a request refused with 429 by its operation's
-// rule (class). The refusal comes before the handler, so it is no verdict
-// on the request (for the reauth class: no proof was looked at) and no
-// audit record is written (T-322, BE-078): the log line names the rule and
-// the action (actor_id and request_id come from the context), the counter
-// koro_ratelimit_rejected_total{rule,action} (05 §11.4) never the actor.
+// Refused logs and counts a request refused with 429 by its operation's
+// rule (class), or by a rule its service applies itself and reports here
+// (identity's auth_login_fail, BE-272). The refusal comes before the work,
+// so it is no verdict on the request (for the reauth class: no proof was
+// looked at) and no audit record is written (T-322, BE-078): the log line
+// names the rule and the action (actor_id and request_id come from the
+// context), the counter koro_ratelimit_rejected_total{rule,action} (05
+// §11.4) never the actor.
 // The rules that fail closed (Strict: sign-in, tokens, reauth, export,
 // break-glass) are the security-relevant ones and log at WARN; so do
 // koro-web's bucket (WebRule, action "unknown": it is applied before the
 // route's operation), whose refusals mean public pages fail (BE-119), and
 // session_ip (SessionIPRule, also "unknown"), whose refusals mean every
 // signed-in user behind that address fails (BE-264).
-func refused(ctx context.Context, log *slog.Logger, rule Rule, action string) {
+func Refused(ctx context.Context, log *slog.Logger, rule Rule, action string) {
 	if action == "" {
 		action = "unknown"
 	}
@@ -204,7 +206,7 @@ func GlobalIP(l Limiter, log *slog.Logger, typeBase string, web WebKeys) gin.Han
 			log.LogAttrs(ctx, slog.LevelWarn, "rate limiter unavailable (fail open)", slog.String("rule", rule.Name), slog.String("err", err.Error()))
 		case !res.Allowed:
 			if rule.Name != global.Name {
-				refused(ctx, log, rule, "")
+				Refused(ctx, log, rule, "")
 			}
 			p := problem.FromError(problem.ErrRateLimited, typeBase)
 			if rid := obs.RequestID(ctx); rid != "" {

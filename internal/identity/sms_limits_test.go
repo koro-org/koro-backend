@@ -339,11 +339,14 @@ func TestSMSBudget_SharedByProcesses(t *testing.T) {
 	problemtest.WantErr(t, err, identity.ErrSMSUnavailable)
 }
 
-// budgetDown is a limiter whose budget rules fail.
-type budgetDown struct{ identity.Limiter }
+// rulesDown is a limiter whose rules named prefix… fail.
+type rulesDown struct {
+	identity.Limiter
+	prefix string
+}
 
-func (l budgetDown) Allow(ctx context.Context, rule ratelimit.Rule, key string) (ratelimit.Result, error) {
-	if strings.HasPrefix(rule.Name, "sms_budget") {
+func (l rulesDown) Allow(ctx context.Context, rule ratelimit.Rule, key string) (ratelimit.Result, error) {
+	if strings.HasPrefix(rule.Name, l.prefix) {
 		return ratelimit.Result{}, ratelimit.ErrUnavailable
 	}
 	return l.Limiter.Allow(ctx, rule, key)
@@ -353,7 +356,7 @@ func (l budgetDown) Allow(ctx context.Context, rule ratelimit.Rule, key string) 
 // opens: 503 for a phone verification, the e-mail link for a reset.
 func TestSMSBudget_LimiterDownFailsClosed(t *testing.T) {
 	t.Parallel()
-	e, f := smsEnv(t, func(d *identity.Deps) { d.Limiter = budgetDown{d.Limiter} })
+	e, f := smsEnv(t, func(d *identity.Deps) { d.Limiter = rulesDown{Limiter: d.Limiter, prefix: "sms_budget"} })
 	ctx := t.Context()
 	e.seededPhone(t, "reset@example.com", testPhone, false)
 	a := e.loggedIn(t, "down@example.com")

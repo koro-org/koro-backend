@@ -48,7 +48,7 @@ import (
 // (none for the 404). That is about 20 times the requests an address could
 // send before (global_ip, 300 a minute), at the cost of one indexed read
 // each: the price of letting a campus's signed-in students share one
-// address. session_ip's refusals are logged and counted (refused) to tune
+// address. session_ip's refusals are logged and counted (Refused) to tune
 // it.
 //
 // A WebSocket handshake (Upgrade: websocket) keeps the old rule: counted in

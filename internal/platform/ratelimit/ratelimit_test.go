@@ -46,7 +46,7 @@ func TestRateLimit_RulesCoverEveryClass(t *testing.T) {
 	if !slices.Equal(strict, want) {
 		t.Fatalf("strict classes %v, want %v", strict, want)
 	}
-	if r := rules[op.RateAuthLogin]; r.Rate != 30 || r.Per != time.Minute || r.Key != ratelimit.KeyIP { // BE-264: was 10
+	if r := rules[op.RateAuthLogin]; r.Rate != 120 || r.Per != time.Minute || r.Key != ratelimit.KeyIP { // BE-272: was 30; failures have their own rule
 		t.Fatalf("auth_login = %+v", r)
 	}
 	if r := rules[op.RateReauth]; r.Rate != 5 || r.Per != 15*time.Minute || r.Key != ratelimit.KeyActor {
@@ -140,7 +140,7 @@ func TestRateLimit_ClassFromExtension(t *testing.T) {
 		t.Fatalf("limiter calls:\n got  %q\n want %q", got, want)
 	}
 
-	// auth_login allows 30 per minute per IP (BE-264); the 31st is 429 with Retry-After.
+	// auth_login allows 120 per minute per IP (BE-272); the 121st is 429 with Retry-After.
 	for range ratelimit.Rules()[op.RateAuthLogin].Rate - 1 {
 		if rec := do(t, h, http.MethodPost, "/api/v1/auth/sessions", nil); rec.Code >= 300 {
 			t.Fatalf("within limit: %d", rec.Code)

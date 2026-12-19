@@ -112,9 +112,11 @@ type SMSSender interface {
 }
 
 // Limiter is the rate limiter of the classes the middleware cannot key
-// (04 §1.9: auth_email's e-mail digest, reauth's failed attempts; 06 H-6).
+// (04 §1.9: auth_email's e-mail digest, reauth's failed attempts; 06 H-6)
+// and of the failed sign-ins per client IP (sign_in_limit.go).
 type Limiter interface {
 	Allow(ctx context.Context, rule ratelimit.Rule, key string) (ratelimit.Result, error)
+	Refund(ctx context.Context, rule ratelimit.Rule, key string) error
 }
 
 // MFAChallenge is the answer of a login that needs a second factor

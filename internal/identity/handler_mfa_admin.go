@@ -24,7 +24,8 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 			"use) with exactly one of a TOTP code, a recovery code or the SMS code of sendMfaLoginSms (one of the " +
 			"challenge's mfa_methods). TOTP and recovery codes open the session MFA-verified; an SMS code never does " +
 			"(roles that require MFA need TOTP: verifyMfa). Web clients get the cookie, mobile clients the token (the " +
-			"client kind of the password step). Any failure is 401 identity.mfa_login_failed. A recovery code sign-in " +
+			"client kind of the password step). Any failure is 401 identity.mfa_login_failed and counts towards the failed " +
+			"sign-ins of the client network (createSession); a 429 leaves the challenge usable. A recovery code sign-in " +
 			"sends a security notice.",
 	}, op.Meta{Action: string(authz.IdentitySessionCreate), Surface: op.SurfacePublic, RateLimit: op.RateAuthLogin,
 		Idempotency: op.IdempotencyOptional}, h.completeMFALogin)

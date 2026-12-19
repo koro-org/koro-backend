@@ -3,7 +3,6 @@ package identity
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -157,7 +156,7 @@ func (s *service) sendLoginCode(ctx context.Context, id uuid.UUID, c *challenge,
 		code, err = s.issueSMSCode(ctx, u.ID, SMSLogin, f.Phone, minTime(now.Add(smsCodeTTL(SMSLogin)), c.ExpiresAt))
 		return err
 	})
-	if errors.Is(err, errAccountChanged) {
+	if proofOver(err) {
 		return SMSCodeSent{}, ErrMFALoginFailed
 	}
 	if err != nil {

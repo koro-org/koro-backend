@@ -18,7 +18,6 @@ import (
 	"koro/internal/platform/clock"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/httpx"
-	"koro/internal/platform/ratelimit"
 )
 
 // User-Agents of the new sign-in alert tests (BE-209).
@@ -213,10 +212,9 @@ func TestNewSignIn_AlertsPerDayAreCapped(t *testing.T) {
 		t.Fatal("no alert the next day")
 	}
 
-	down := newEnv(t)
+	down := newEnv(t, func(d *identity.Deps) { d.Limiter = rulesDown{Limiter: d.Limiter, prefix: "new_sign_in_alert"} })
 	down.activeUser(t, "down@example.com")
 	down.signInFrom(t, "down@example.com", homeChrome)
-	down.lim.Fail(ratelimit.ErrUnavailable)
 	if !down.alerted(t, down.signInFrom(t, "down@example.com", phoneApp)) {
 		t.Fatal("an unavailable limiter held the alert back")
 	}

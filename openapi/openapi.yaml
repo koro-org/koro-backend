@@ -30510,7 +30510,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/sessions:
     post:
-      description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is not verified yet, its right password included (BE-269). A client offers resendEmailVerification and requestPasswordReset next to the 401; both answer 202 whatever the address. An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first)."
+      description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is not verified yet, its right password included (BE-269). A client offers resendEmailVerification and requestPasswordReset next to the 401; both answer 202 whatever the address. Failed sign-ins count per client network and minute, successful ones do not; past the limit every sign-in of that network is 429 with Retry-After, whatever the account (BE-272). An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first)."
       operationId: createSession
       parameters:
         - description: "web (default): cookie; mobile: bearer token in the body"
@@ -30585,7 +30585,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/auth/sessions/mfa:
     post:
-      description: "Second step of an MFA account's login: the challenge of createSession (valid 5 minutes, single use) with exactly one of a TOTP code, a recovery code or the SMS code of sendMfaLoginSms (one of the challenge's mfa_methods). TOTP and recovery codes open the session MFA-verified; an SMS code never does (roles that require MFA need TOTP: verifyMfa). Web clients get the cookie, mobile clients the token (the client kind of the password step). Any failure is 401 identity.mfa_login_failed. A recovery code sign-in sends a security notice."
+      description: "Second step of an MFA account's login: the challenge of createSession (valid 5 minutes, single use) with exactly one of a TOTP code, a recovery code or the SMS code of sendMfaLoginSms (one of the challenge's mfa_methods). TOTP and recovery codes open the session MFA-verified; an SMS code never does (roles that require MFA need TOTP: verifyMfa). Web clients get the cookie, mobile clients the token (the client kind of the password step). Any failure is 401 identity.mfa_login_failed and counts towards the failed sign-ins of the client network (createSession); a 429 leaves the challenge usable. A recovery code sign-in sends a security notice."
       operationId: completeMfaLogin
       requestBody:
         content:

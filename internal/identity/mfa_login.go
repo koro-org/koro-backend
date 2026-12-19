@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -111,28 +110,23 @@ func (s *service) challengesReady() error {
 // beginMFA answers the password step of an MFA account: a challenge, no
 // session (03 §6.4-1). The lockout counter is NOT reset here: only a
 // completed second factor resets it, so a password holder cannot guess
-// codes without the account locking up (05 §14.1).
+// codes without the account locking up (05 §14.1). lockProven's refusal
+// goes back as it is (passwordStep answers it).
 func (s *service) beginMFA(ctx context.Context, u User, f loginFactors, client ClientKind, label, newHash string) (LoginResult, error) {
 	if err := s.challengesReady(); err != nil {
 		return LoginResult{}, err
 	}
 	password := u.PasswordHash
-	if newHash != "" {
-		err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-			cur, err := s.lockProven(ctx, u)
-			if err != nil {
-				return err
-			}
-			cur.PasswordHash = newHash
-			return s.users().UpdateUser(ctx, cur)
-		})
-		if errors.Is(err, errAccountChanged) {
-			return LoginResult{}, s.refuseSignIn(ctx, u, "")
+	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		cur, err := s.lockProven(ctx, u)
+		if err != nil || newHash == "" {
+			return err
 		}
-		if err != nil {
-			return LoginResult{}, err
-		}
-		password = newHash
+		cur.PasswordHash, password = newHash, newHash
+		return s.users().UpdateUser(ctx, cur)
+	})
+	if err != nil {
+		return LoginResult{}, err
 	}
 	// A random (v4) ID: the challenge is a short-lived bearer secret, so it
 	// must not be a time-ordered UUIDv7 (05 §9.1).
@@ -156,9 +150,10 @@ func (s *service) beginMFA(ctx context.Context, u User, f loginFactors, client C
 // expired or used challenge, one whose password changed since (standsFor)
 // and a wrong code give the same 401 identity.mfa_login_failed. A wrong code counts towards the account
 // lockout (checked before every verification and never reset by the
-// password step, so guessing locks the account with exponential back-off)
-// and the per-user reauth class; the challenge survives up to
-// maxChallengeAttempts wrong codes within its lifetime.
+// password step, so guessing locks the account with exponential back-off),
+// the per-user reauth class and the address's failed sign-ins (limitSignIn,
+// BE-272: a 429 there leaves the challenge usable); the challenge survives
+// up to maxChallengeAttempts wrong codes within its lifetime.
 func (s *service) CompleteMFALogin(ctx context.Context, a authz.Actor, in MFALogin) (LoginResult, error) {
 	if err := authz.Can(ctx, a, authz.IdentitySessionCreate, publicUser); err != nil {
 		return LoginResult{}, err
@@ -170,6 +165,11 @@ func (s *service) CompleteMFALogin(ctx context.Context, a authz.Actor, in MFALog
 		return LoginResult{}, problem.ErrValidation.WithFields(problem.FieldError{
 			Location: "body", Message: "exactly one of totp_code, recovery_code and sms_code is required"})
 	}
+	return s.limitSignIn(ctx, func(try *signInTry) (LoginResult, error) { return s.secondStep(ctx, try, a, in) })
+}
+
+// secondStep takes the challenge, checks its code and opens the session.
+func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor, in MFALogin) (LoginResult, error) {
 	key := challengeKey(in.ChallengeID)
 	raw, found, err := s.d.Challenges.Take(ctx, key)
 	if err != nil {
@@ -216,12 +216,13 @@ func (s *service) CompleteMFALogin(ctx context.Context, a authz.Actor, in MFALog
 	if err != nil {
 		return LoginResult{}, err
 	}
+	try.judged = true
 	if !ok {
 		return LoginResult{}, s.mfaLoginFailed(ctx, codeDenied(authz.IdentitySessionCreate, resourceUser, u.ID, a,
 			map[string]any{"mfa": kind}), u, key, c)
 	}
 	res, err := s.openSession(ctx, u, c.Client, c.DeviceLabel, "", kind)
-	if errors.Is(err, errAccountChanged) {
+	if proofOver(err) {
 		return LoginResult{}, ErrMFALoginFailed
 	}
 	if err != nil {
@@ -247,6 +248,8 @@ func (s *service) CompleteMFALogin(ctx context.Context, a authz.Actor, in MFALog
 // invalid_mfa_code — the owner's security events show it as a sign-in
 // attempt (BE-078); the answer is the same 401 as an unknown challenge.
 func (s *service) mfaLoginFailed(ctx context.Context, denied audit.Event, u User, key string, c challenge) error {
+	ctx, cancel := verdictContext(ctx)
+	defer cancel()
 	if err := s.recordFailure(ctx, u.ID, denied); err != nil {
 		return err
 	}

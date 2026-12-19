@@ -197,6 +197,15 @@ func (s *service) claim(ctx context.Context, id uuid.UUID) (Source, bool, error)
 			_, err := s.pauseOptedOut(ctx, src.ID)
 			return err
 		}
+		// Nor its account, when a club's connection reads it (BE-226).
+		elsewhere, err := s.readElsewhere(ctx, src)
+		if err != nil {
+			return err
+		}
+		if elsewhere != "" {
+			src.Enabled, src.PausedReason, src.NextRunAt = false, &elsewhere, nil
+			return s.d.Store.UpdateSource(ctx, src)
+		}
 		next := now.Add(max(src.Interval(), oneOffLease))
 		src.NextRunAt, src.LastFetchedAt = &next, &now
 		if err := s.d.Store.UpdateSource(ctx, src); err != nil {
@@ -218,6 +227,8 @@ type runState struct {
 	// noFault: a failed outcome that is not the source's fault
 	// (extractor_off): no fail_count, no pause.
 	noFault bool
+	// published: the events of the run that are public at once (social posts).
+	published int
 	// forget: the page went to an extractor that never publishes: the
 	// conditional GET state and the body hash are cleared so that a
 	// publishing extractor reads the page again (BE-216).
@@ -369,7 +380,7 @@ func fetchErrorCode(err error) string {
 func (s *service) finishUnfetched(ctx context.Context, src Source, o Outcome, code string, pause *PausedReason) error {
 	now := s.now()
 	st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: o}, pause: pause,
-		noFault: code == codeExtractorOff || code == codeSpendCap || code == codeProviderOff}
+		noFault: code == codeExtractorOff || code == codeSpendCap || code == codeProviderOff || code == codeClubInactive}
 	if code != "" {
 		st.run.ErrorCode = &code
 	}

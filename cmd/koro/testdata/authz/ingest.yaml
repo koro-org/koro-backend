@@ -1,12 +1,14 @@
 # Authz matrix of the ingest module (03 §5.25, 04 §2.25 doc patches; BE-210, BE-211, BE-231, BE-233, BE-221,
-# BE-222, BE-253). 26 operations × 18 personas.
+# BE-222, BE-253, BE-226). 32 operations × 18 personas.
 # The collected events are public (P): every persona — anonymous included — lists and reads them and may ask
 # that one be removed (202; it is hidden at once). The suggestions are the club's management surface (03 §3.6):
 # the club's club_admin lists, promotes (an ordinary draft, events.event.create) and rejects; a club member
 # without the role 403; everyone else 404; platform staff see the surface (403) and platform_admin lists it
 # (200) but never promotes or rejects for a club. The quick import (BE-211: the club's own post read into draft
 # fields, nothing stored) is the club_admin's alone, like createEvent: a member 403, everyone else 404, platform
-# staff 403 (platform_admin too). Every other operation is the admin surface (03 §7.2-3):
+# staff 403 (platform_admin too). The club's Instagram connection (BE-226) is the club_admin's alone the same way:
+# the club's own account and its owner's consent, no platform role. Meta's two callbacks are public: the signature
+# of the body is the identity, a session is ignored. Every other operation is the admin surface (03 §7.2-3):
 # platform_admin only, 403 without the role. Another club's imported event on a club's path is 404 (06 H-38:
 # the scope comes from the row). The review queue (BE-233, Q-82): an event pending review is off the public
 # surface (404 for everyone); only platform_admin lists, approves and rejects it (ingest.imported_event.moderate).
@@ -114,6 +116,76 @@ operations:
       - name: unknown_org
         path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000e4" }
         expect: { anonymous: 401, "@no_platform_role_ing": 404, "@other_staff_ing": 404, platform_admin: 404 }
+
+  # BE-226: the club's Instagram connection. club_a is connected (fixture ingest_instagram_a).
+  getClubInstagramConnection:
+    method: GET
+    path: /api/v1/orgs/{org_id}/instagram-connection
+    action: ingest.instagram.read
+    path_params: { org_id: club_a }
+    expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, platform_admin: 403,
+              "@other_staff_ing": 403 }
+    variants:
+      - name: unknown_org
+        path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000e5" }
+        expect: { anonymous: 401, "@no_platform_role_ing": 404, "@other_staff_ing": 404, platform_admin: 404 }
+
+  startClubInstagramConnection:
+    method: POST
+    path: /api/v1/orgs/{org_id}/instagram-connection/authorize
+    action: ingest.instagram.connect
+    path_params: { org_id: club_a }
+    note: an attempt; nothing is connected before Instagram sends the owner back
+    expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, platform_admin: 403,
+              "@other_staff_ing": 403 }
+
+  completeClubInstagramConnection:
+    method: POST
+    path: /api/v1/orgs/{org_id}/instagram-connection
+    action: ingest.instagram.connect
+    path_params: { org_id: club_a }
+    body: bodies/ingest/instagram_connect.json
+    note: the state was given to nobody, so the club_admin gets past the authorisation to 422 ingest.instagram_state_invalid
+    expect: { anonymous: 401, club_admin: 422, club_member: 403, "@outsiders_a": 404, platform_admin: 403,
+              "@other_staff_ing": 403 }
+
+  disconnectClubInstagram:
+    method: DELETE
+    path: /api/v1/orgs/{org_id}/instagram-connection
+    action: ingest.instagram.disconnect
+    path_params: { org_id: club_a }
+    expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, platform_admin: 403,
+              "@other_staff_ing": 403 }
+
+  receiveInstagramDeauthorization:
+    method: POST
+    path: /api/v1/webhooks/instagram/deauthorize
+    action: ingest.instagram_webhook.receive
+    public: true
+    body: bodies/ingest/instagram_signed.txt
+    note: >-
+      signed with the fake provider's secret (ingest.FakeInstagramLogin), about an account no club connected; the
+      answer is the same for one that is
+    expect: { "@all": 200 }
+    variants:
+      - name: not_signed
+        body: bodies/ingest/instagram_unsigned.txt
+        expect: { "@all": 401 }
+
+  receiveInstagramDataDeletion:
+    method: POST
+    path: /api/v1/webhooks/instagram/data-deletion
+    action: ingest.instagram_webhook.receive
+    public: true
+    body: bodies/ingest/instagram_signed.txt
+    note: >-
+      Meta's data deletion request: the signature of the body with the app's secret is the identity (as above); without
+      it nothing is looked up, let alone deleted
+    expect: { "@all": 200 }
+    variants:
+      - name: not_signed
+        body: bodies/ingest/instagram_unsigned.txt
+        expect: { "@all": 401 }
 
   adminListIngestSources:
     method: GET

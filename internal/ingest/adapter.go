@@ -107,7 +107,7 @@ func defaultAdapters() map[AdapterName]SourceAdapter {
 	out := map[AdapterName]SourceAdapter{}
 	for _, a := range []SourceAdapter{
 		htmlPageAdapter{}, jsonAPIAdapter{}, rssAdapter{}, sitemapAdapter{},
-		placeholderAdapter{name: AdapterInstagramGraph}, placeholderAdapter{name: AdapterManualPaste},
+		placeholderAdapter{name: AdapterManualPaste},
 		ytuClubList{}, bounClubList{}, sabanciClubList{}, metuClubList{}, ituClubList{}, linktreeAdapter{},
 	} {
 		out[a.Name()] = a
@@ -118,10 +118,9 @@ func defaultAdapters() map[AdapterName]SourceAdapter {
 	return out
 }
 
-// placeholderAdapter holds the place of the adapters of Aşama 2 and 3
-// (research §4): manual_paste (the club pastes its own post) and
-// instagram_graph (the club's own account, Graph API after Meta's review).
-// Neither fetches anything here; a source of theirs is a run "unsupported".
+// placeholderAdapter holds the place of the adapter of Aşama 2 (research §4):
+// manual_paste (the club pastes its own post). It fetches nothing here; a source
+// of it is a run "unsupported".
 type placeholderAdapter struct{ name AdapterName }
 
 func (a placeholderAdapter) Name() AdapterName { return a.name }

@@ -217,6 +217,29 @@ type Ingest struct {
 	// 10,000 a day, reset at midnight Pacific time). A read costs at most 2.
 	YouTubeDailyQuota int `env:"INGEST_YOUTUBE_DAILY_QUOTA" envDefault:"10000"`
 
+	// InstagramProvider selects the ingest.InstagramLogin by which the clubs
+	// connect their own Instagram accounts (INGEST_INSTAGRAM_PROVIDER; BE-226,
+	// Q-72): "meta" (Instagram API with Instagram Login; the default) or "fake"
+	// (development: no Meta app, the consent page is skipped; never in staging
+	// or prod). meta without all of the settings below connects nothing (said at
+	// start; the operations answer 503 ingest.instagram_off).
+	InstagramProvider string `env:"INGEST_INSTAGRAM_PROVIDER" envDefault:"meta"`
+	// InstagramAppID and InstagramAppSecret are the Instagram app ID and secret
+	// of the app's "API setup with Instagram login" (the secret a Docker secret:
+	// INGEST_INSTAGRAM_APP_SECRET_FILE). An app of its own: closing it must not
+	// close Business Discovery's (R-006 R-2).
+	InstagramAppID     string `env:"INGEST_INSTAGRAM_APP_ID"`
+	InstagramAppSecret Secret `env:"INGEST_INSTAGRAM_APP_SECRET"`
+	// InstagramRedirectURL is the one page of the web the account's owner comes
+	// back to (INGEST_INSTAGRAM_REDIRECT_URL; https in staging and prod, no
+	// query). The same address must stand in Meta's App Dashboard; no request can
+	// change it.
+	InstagramRedirectURL string `env:"INGEST_INSTAGRAM_REDIRECT_URL"`
+	// InstagramDeletionURL is the web page that explains a data deletion request
+	// (INGEST_INSTAGRAM_DELETION_URL); Meta shows it to the account's owner with a
+	// confirmation code.
+	InstagramDeletionURL string `env:"INGEST_INSTAGRAM_DELETION_URL"`
+
 	// socialChain, xChain and facebookChain are SocialInstagramChain,
 	// SocialXChain and SocialFacebookChain parsed; socialImagesOn SocialImages
 	// resolved for APP_ENV.
@@ -310,8 +333,37 @@ const (
 // cmd/koro has one constructor per name (wire_ingest.go videoFeeds).
 func YouTubeProviders() []string { return []string{YouTubeProviderDataAPI, YouTubeProviderFake} }
 
-// metaIGUserIDRe is an Instagram user id; graphVersionRe a Graph API
-// version.
+// Instagram connection provider names (INGEST_INSTAGRAM_PROVIDER; BE-226).
+const (
+	InstagramProviderMeta = "meta"
+	InstagramProviderFake = "fake"
+)
+
+// InstagramProviders lists the accepted INGEST_INSTAGRAM_PROVIDER values;
+// cmd/koro has one constructor per name (wire_ingest.go instagramLogins).
+func InstagramProviders() []string { return []string{InstagramProviderMeta, InstagramProviderFake} }
+
+// InstagramMissing lists the settings of the provider meta that are not set
+// (none: accounts can be connected).
+func (g Ingest) InstagramMissing() []string {
+	var out []string
+	for _, s := range []struct {
+		key   string
+		unset bool
+	}{
+		{"INGEST_INSTAGRAM_APP_ID", g.InstagramAppID == ""}, {"INGEST_INSTAGRAM_APP_SECRET", g.InstagramAppSecret.IsZero()},
+		{"INGEST_INSTAGRAM_REDIRECT_URL", g.InstagramRedirectURL == ""},
+		{"INGEST_INSTAGRAM_DELETION_URL", g.InstagramDeletionURL == ""},
+	} {
+		if s.unset {
+			out = append(out, s.key)
+		}
+	}
+	return out
+}
+
+// metaIGUserIDRe is an Instagram user id (and an app's); graphVersionRe a
+// Graph API version.
 var (
 	metaIGUserIDRe = regexp.MustCompile(`^[0-9]{5,32}$`)
 	graphVersionRe = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,2}$`)
@@ -606,7 +658,35 @@ func (g *Ingest) validateProviders(c Common) []error {
 	if g.MetaGraphVersion = strings.TrimSpace(g.MetaGraphVersion); !graphVersionRe.MatchString(g.MetaGraphVersion) {
 		errs = append(errs, errors.New("INGEST_META_GRAPH_VERSION must look like v24.0"))
 	}
-	return append(errs, g.validateYouTube(c)...)
+	return append(append(errs, g.validateYouTube(c)...), g.validateInstagram(c)...)
+}
+
+// validateInstagram checks the clubs' Instagram connection settings (BE-226). A
+// setting that is there must be right; one that is missing turns it off.
+func (g *Ingest) validateInstagram(c Common) []error {
+	var errs []error
+	if err := checkProvider(c, "INGEST_INSTAGRAM_PROVIDER", &g.InstagramProvider, InstagramProviders()); err != nil {
+		errs = append(errs, err)
+	} else if g.InstagramProvider == InstagramProviderFake && c.ProdLike() {
+		errs = append(errs, fmt.Errorf("INGEST_INSTAGRAM_PROVIDER=fake is a development provider, which is not allowed in %s", c.Env))
+	}
+	if g.InstagramAppID = strings.TrimSpace(g.InstagramAppID); g.InstagramAppID != "" && !metaIGUserIDRe.MatchString(g.InstagramAppID) {
+		errs = append(errs, errors.New("INGEST_INSTAGRAM_APP_ID must be the numeric Instagram app ID"))
+	}
+	for _, page := range []struct {
+		key string
+		v   *string
+	}{{"INGEST_INSTAGRAM_REDIRECT_URL", &g.InstagramRedirectURL}, {"INGEST_INSTAGRAM_DELETION_URL", &g.InstagramDeletionURL}} {
+		if *page.v = strings.TrimSpace(*page.v); *page.v == "" {
+			continue
+		}
+		if err := checkOrigin(*page.v, c.ProdLike(), true); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", page.key, err))
+		} else if u, err := url.Parse(*page.v); err != nil || u.User != nil || strings.ContainsAny(*page.v, "?#*") {
+			errs = append(errs, fmt.Errorf("%s must be one page: no credentials, query, fragment or wildcard", page.key))
+		}
+	}
+	return errs
 }
 
 // validateYouTube checks the YouTube channel reads' settings (BE-262).

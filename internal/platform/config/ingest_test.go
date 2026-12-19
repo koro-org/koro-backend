@@ -376,3 +376,44 @@ func TestIngest_YouTubeSettings(t *testing.T) {
 		t.Fatalf("fake in staging: %v", err)
 	}
 }
+
+// TestIngest_InstagramConnectionSettings (BE-226): the clubs' Instagram
+// connection is off until the app's ID and secret and the web's two pages are
+// set, and says which are missing; the secret does not print; the page the
+// account's owner comes back to is one absolute address, https where it counts,
+// without a query, a wildcard or credentials; fake is refused in a prod-like
+// environment.
+func TestIngest_InstagramConnectionSettings(t *testing.T) {
+	t.Parallel()
+	c, err := config.Load[ingestOnly](ingestEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; g.InstagramProvider != config.InstagramProviderMeta || len(g.InstagramMissing()) != 4 {
+		t.Fatalf("defaults: provider %q, missing %v", g.InstagramProvider, g.InstagramMissing())
+	}
+	set := []string{"INGEST_INSTAGRAM_APP_ID", " 990000000000001 ", "INGEST_INSTAGRAM_APP_SECRET", "test-app-key",
+		"INGEST_INSTAGRAM_REDIRECT_URL", "https://koro.example/kulup/instagram", "INGEST_INSTAGRAM_DELETION_URL",
+		"https://koro.example/instagram-veri-silme"}
+	staging := append([]string{"APP_ENV", "staging", "LOG_FORMAT", "json"}, set...)
+	c, err = config.Load[ingestOnly](ingestEnv(staging...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; len(g.InstagramMissing()) != 0 || g.InstagramAppID != "990000000000001" ||
+		g.InstagramAppSecret.Reveal() != "test-app-key" || strings.Contains(fmt.Sprintf("%v", g), "test-app-key") {
+		t.Fatalf("set = %+v", g)
+	}
+	const back = "INGEST_INSTAGRAM_REDIRECT_URL"
+	for _, tc := range [][]string{
+		{"INGEST_INSTAGRAM_PROVIDER", "graph"}, {"INGEST_INSTAGRAM_PROVIDER", "fake"}, {"INGEST_INSTAGRAM_APP_ID", "koro"},
+		{back, "http://koro.example/kulup"}, {back, "/kulup"}, {back, "https://koro.example/x?next=//evil.example"},
+		{back, "https://koro.example/x#y"}, {back, "https://a:b@koro.example/x"}, {back, "https://*.koro.example/x"},
+		{back, "javascript:alert(1)"}, {"INGEST_INSTAGRAM_DELETION_URL", "https://koro.example/x?code=1"},
+	} {
+		if _, err := config.Load[ingestOnly](ingestEnv(append(staging[:len(staging):len(staging)], tc...)...)); err == nil ||
+			!strings.Contains(err.Error(), tc[0]) {
+			t.Errorf("%v: err = %v, want it to name the key", tc, err)
+		}
+	}
+}

@@ -12,7 +12,6 @@ import (
 	"koro/internal/identity"
 	"koro/internal/notify"
 	"koro/internal/parties"
-	"koro/internal/platform/crypto"
 	"koro/internal/platform/crypto/rewrap"
 	"koro/internal/platform/db"
 )
@@ -111,15 +110,11 @@ func (w *partiesWiring) build(c *container) error {
 		}
 	}
 	if d.Indexer == nil {
-		if key := c.infra.platform.Crypto.BlindIndexKey; !key.IsZero() {
-			k, err := crypto.ParseKey(key.Reveal())
-			if err != nil {
-				return fmt.Errorf("parties: blind index key: %w", err)
-			}
-			x, err := crypto.NewIndexer(k)
-			if err != nil {
-				return fmt.Errorf("parties: blind index key: %w", err)
-			}
+		x, err := sharedIndexer(c.infra.platform.Crypto.BlindIndexKey)
+		if err != nil {
+			return fmt.Errorf("parties: %w", err)
+		}
+		if x != nil {
 			d.Indexer = x
 		}
 	}

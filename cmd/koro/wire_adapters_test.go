@@ -37,7 +37,8 @@ func TestWire_EveryConfiguredAdapterIsWired(t *testing.T) {
 		{"INGEST_SOCIAL_FACEBOOK_CHAIN", facebookFeeds(config.Ingest{}, obs.Discard()).names(), config.FacebookProviders()},
 		{"INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", facebookEventFeeds(config.Ingest{}, obs.Discard()).names(),
 			config.FacebookEventProviders()},
-		{"INGEST_YOUTUBE_PROVIDER", videoFeeds(config.Ingest{}, obs.Discard()).names(), config.YouTubeProviders()}, // BE-262
+		{"INGEST_YOUTUBE_PROVIDER", videoFeeds(config.Ingest{}, obs.Discard()).names(), config.YouTubeProviders()},          // BE-262
+		{"INGEST_INSTAGRAM_PROVIDER", instagramLogins(config.Ingest{}, obs.Discard()).names(), config.InstagramProviders()}, // BE-226
 	} {
 		if !slices.Equal(p.wired, sorted(p.want)) {
 			t.Errorf("%s: wired adapters %v, configuration accepts %v", p.key, p.wired, p.want)

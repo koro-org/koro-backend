@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"time"
+	"uuid"
 
 	"koro/internal/authz/authztest"
 	"koro/internal/ingest"
@@ -62,6 +63,14 @@ func (w *ingestWiring) matrixFixtures(fx *matrixFixtures) error {
 			if _, _, err := w.store.InsertSource(ctx, s); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
+		case "instagram_connection": // BE-226
+			club, err := fx.Ref(f, "club")
+			if err != nil {
+				return err
+			}
+			if err := w.connectInstagram(ctx, id, uni, club); err != nil {
+				return fmt.Errorf("fixture %s: %w", f.Name, err)
+			}
 		case "imported_club":
 			club, err := fx.Ref(f, "club")
 			if err != nil {
@@ -76,4 +85,25 @@ func (w *ingestWiring) matrixFixtures(fx *matrixFixtures) error {
 		}
 	}
 	return nil
+}
+
+// connectInstagram seeds a club's connected Instagram account: its source and
+// its connection, the token sealed by the wiring's envelope.
+func (w *ingestWiring) connectInstagram(ctx context.Context, id, uni, club uuid.UUID) error {
+	account, handle := "17841400000000100", "matris.kulup"
+	if _, _, err := w.store.InsertSource(ctx, ingest.Source{ID: id, Kind: ingest.KindSocial, Adapter: ingest.AdapterInstagramGraph,
+		URL: "https://instagram.com/" + handle + "/", Host: "instagram.com", Label: "Matris " + handle, UniversityID: uni,
+		ClubOrgID: &club, ClubVerified: true, IntervalSeconds: 6 * 3600, Enabled: true, Handle: &handle,
+		PlatformAccountID: &account}); err != nil {
+		return err
+	}
+	sealed, err := w.sealer.Seal(ctx, ingest.InstagramPurposePrefix+account, []byte("matrix"))
+	if err != nil {
+		return err
+	}
+	at := matrixIngestStart.Add(-30 * 24 * time.Hour)
+	until := at.Add(60 * 24 * time.Hour)
+	return w.store.PutInstagramConnection(ctx, ingest.InstagramConnection{SourceID: id, ClubOrgID: club, AccountID: account,
+		Username: handle, Status: ingest.ConnectionActive, AccessTokenEnc: sealed, TokenExpiresAt: &until, TokenRenewedAt: &at,
+		ConnectedAt: at})
 }

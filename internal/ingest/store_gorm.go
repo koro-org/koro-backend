@@ -57,6 +57,11 @@ var constraints = db.Constraints{
 	// 000203 (BE-250)
 	"imported_event_records_source_id_fkey":         problem.ErrNotFound,
 	"imported_event_records_imported_event_id_fkey": problem.ErrNotFound,
+	// 000219 (BE-226)
+	"ingest_instagram_connections_club_uq":          problem.ErrConflict,
+	"ingest_instagram_connections_account_uq":       problem.ErrConflict,
+	"ingest_instagram_connections_source_id_fkey":   problem.ErrNotFound,
+	"ingest_instagram_connections_club_org_id_fkey": problem.ErrNotFound,
 }
 
 func wrap(op string, err error) error {
@@ -274,7 +279,8 @@ func (s gormStore) SetClubMatch(ctx context.Context, ids []uuid.UUID, verified, 
 // cross-org: the sources of one club (club_org_id is not a tenant scope here).
 func (s gormStore) PauseClubSources(ctx context.Context, clubOrgID uuid.UUID, reason PausedReason) (int, error) {
 	res := db.Conn(ctx, s.orm).Exec(`UPDATE ingest_sources SET enabled = false, paused_reason = ?
-		WHERE id IN (SELECT id FROM ingest_sources WHERE club_org_id = ? AND enabled ORDER BY id FOR NO KEY UPDATE)`,
+		WHERE id IN (SELECT id FROM ingest_sources WHERE club_org_id = ? AND enabled AND adapter <> 'instagram_graph'
+			ORDER BY id FOR NO KEY UPDATE)`,
 		string(reason), clubOrgID)
 	if res.Error != nil {
 		return 0, wrap("pause club sources", res.Error)

@@ -182,4 +182,14 @@ ingest_social_posts         none      ingest        -
 imported_event_sources      none      ingest        -
 # BE-250: what each source last said of an event: the same masked public facts as imported_events, gone with the event
 imported_event_records      personal  ingest        exempt:public event facts of official pages (as imported_events); persons masked, no subject to export; deleted with the event
+# BE-226: a club's own Instagram account: its number, its public name and the sealed token of the owner's consent. A
+# creator account may carry a person's name, so it is personal; the subject is the account's owner, no Koro user (who
+# connected it is in the audit log alone), so a user's export or erasure finds nothing here. The owner's rights go through
+# Meta's data deletion request (everything read through the connection, at once) and the club's disconnect (the token, at
+# once); a closed club's connection ends within the hour. The rest goes 200 days after the end with its source
+ingest_instagram_connections personal  ingest        exempt:the club's own account, not a Koro user's; the token goes when the connection ends, the rest by Meta's deletion request or after 200 days (instagram_connection)
+ingest_instagram_deletions  personal  ingest        exempt:Meta's deletion request under way holds the account's number until it is done (at once, else hourly), then a code alone
+ingest_instagram_withdrawals personal  ingest        exempt:an objection record (m.11): a keyed digest of the account name it stops, never the name; no user, nothing to export
+# the connect attempts under way: a hash that names nobody and an expiry (ten minutes; ingest.purge_expired)
+ingest_instagram_states     none      ingest        -
 ingest_social_optouts       personal  ingest        exempt:an objection record (m.11) holding only the account name it stops; no user, nothing to export

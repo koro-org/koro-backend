@@ -20,6 +20,8 @@ const (
 	// PurgeExpiredJobName deletes the imported events past expires_at
 	// (imported_event), the posters of an unknown source (BE-257), the runs older than RunRetention and the one-off
 	// sitemap pages fetched more than ChildRetention ago.
+	// The connect attempts nobody finished and the Instagram connections that
+	// ended long ago go too (purgeInstagram, BE-226).
 	PurgeExpiredJobName = "ingest.purge_expired"
 )
 
@@ -37,6 +39,8 @@ func (m Module) Jobs() []queue.Job {
 		// event signal); never two at once.
 		{Name: SocialPollJobName, Cron: m.svc.d.Config.SocialPoll, Queue: queue.Low, Unique: 50 * time.Minute,
 			Timeout: 45 * time.Minute, MaxRetry: 1, Handle: m.svc.socialPoll},
+		{Name: InstagramUpkeepJobName, Cron: "25 * * * *", Queue: queue.Low, Unique: 55 * time.Minute,
+			Timeout: 15 * time.Minute, MaxRetry: 1, Handle: m.svc.instagramUpkeep},
 	}
 }
 
@@ -100,7 +104,12 @@ func (s *service) purgeExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	states, connections, err := s.purgeInstagram(ctx, now)
+	if err != nil {
+		return err
+	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "ingest purge", slog.Int("posters", posters), slog.Int("imported_events", events), slog.Int("runs", runs),
-		slog.Int("sitemap_pages", children), slog.Int("usage_rows", usage), slog.Int("social_posts", posts))
+		slog.Int("sitemap_pages", children), slog.Int("usage_rows", usage), slog.Int("social_posts", posts),
+		slog.Int("instagram_states", states), slog.Int("instagram_connections", connections))
 	return nil
 }

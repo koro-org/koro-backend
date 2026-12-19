@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
 
 // providerHTTP is the outbound HTTP of the social providers (BE-222: apify,
-// graph_discovery; BE-262's data_api): JSON in and out, the token in the
-// Authorization header or the provider's key header (never in a URL, which
-// ends up in logs and errors), a bounded answer and a few retries on a rate
+// graph_discovery; BE-262's data_api; BE-226's Instagram Login): JSON in and
+// out, the token in the Authorization header or the provider's key header (not
+// in a URL, which ends up in logs and errors; withoutURL keeps it out of the
+// errors all the same), a bounded answer and a few retries on a rate
 // limit (429, Retry-After honoured up to maxRetryWait) and, for a GET, a 5xx
 // or a transport error, with a growing wait.
 type providerHTTP struct {
@@ -58,9 +61,19 @@ func (p providerHTTP) do(ctx context.Context, method, url string, in, out, errOu
 			return 0, err
 		}
 	}
+	return p.send(ctx, method, url, "application/json", payload, out, errOut)
+}
+
+// form posts a form (an OAuth token endpoint's) and reads the answer as do does.
+func (p providerHTTP) form(ctx context.Context, endpoint string, fields url.Values, out, errOut any) (int, error) {
+	return p.send(ctx, http.MethodPost, endpoint, "application/x-www-form-urlencoded", []byte(fields.Encode()), out, errOut)
+}
+
+// send sends payload (nil: none) with the retries of providerHTTP.
+func (p providerHTTP) send(ctx context.Context, method, url, contentType string, payload []byte, out, errOut any) (int, error) {
 	backoff := p.backoff
 	for attempt := 0; ; attempt++ {
-		status, wait, err := p.once(ctx, method, url, payload, out, errOut)
+		status, wait, err := p.once(ctx, method, url, contentType, payload, out, errOut)
 		// A POST (an Apify run start) is not idempotent: only a rate
 		// limit, which refused it, is retried.
 		retry := err != nil && ctx.Err() == nil && attempt < p.retries && (status == http.StatusTooManyRequests ||
@@ -80,18 +93,18 @@ func (p providerHTTP) do(ctx context.Context, method, url string, in, out, errOu
 
 // once is one attempt: the status, the Retry-After wait of a 429 and the
 // error (status 0: the request did not get an answer).
-func (p providerHTTP) once(ctx context.Context, method, url string, payload []byte, out, errOut any) (int, time.Duration, error) {
+func (p providerHTTP) once(ctx context.Context, method, url, contentType string, payload []byte, out, errOut any) (int, time.Duration, error) {
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, withoutURL(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	switch {
 	case p.token != "" && p.keyHeader != "":
@@ -101,7 +114,7 @@ func (p providerHTTP) once(ctx context.Context, method, url string, payload []by
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, withoutURL(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -132,4 +145,13 @@ func (p providerHTTP) once(ctx context.Context, method, url string, payload []by
 		return resp.StatusCode, 0, fmt.Errorf("ingest: provider answer is not the expected JSON: %w", err)
 	}
 	return resp.StatusCode, 0, nil
+}
+
+// withoutURL is a failed request's error without its URL, which may name an
+// account or, for the endpoints that take it there, carry a token.
+func withoutURL(err error) error {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		return fmt.Errorf("ingest: provider request: %w", ue.Err)
+	}
+	return err
 }

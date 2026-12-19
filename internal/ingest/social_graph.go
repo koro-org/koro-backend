@@ -192,26 +192,36 @@ func (f *GraphDiscoveryFeed) account(ctx context.Context, a SocialAccount, limit
 	default:
 		return nil, AccountError, nil
 	}
+	posts := graphPosts(ans.BusinessDiscovery.Media.Data, a.Since, limit)
+	for i := range posts {
+		posts[i].Handle = a.Handle
+	}
+	return posts, AccountOK, nil
+}
+
+// graphPosts are the posts of a media answer published after since, newest
+// first, at most limit; their page's account (Handle) is the caller's to set.
+func graphPosts(media []graphMedia, since time.Time, limit int) []SocialPost {
 	var posts []SocialPost
-	for _, m := range ans.BusinessDiscovery.Media.Data {
+	for _, m := range media {
 		at, err := time.Parse(graphTimeLayout, m.Timestamp)
 		if err != nil {
 			if at, err = time.Parse(time.RFC3339, m.Timestamp); err != nil {
 				continue
 			}
 		}
-		if !at.After(a.Since) {
+		if !at.After(since) {
 			continue
 		}
 		code := m.Shortcode
 		if code == "" {
 			code = shortcodeOf(m.Permalink)
 		}
-		posts = append(posts, SocialPost{Handle: a.Handle, Owner: m.Username, ExternalID: code, Permalink: m.Permalink, PostedAt: at,
+		posts = append(posts, SocialPost{Owner: m.Username, ExternalID: code, Permalink: m.Permalink, PostedAt: at,
 			Caption: m.Caption, ImageURLs: graphImages(m)})
 	}
 	slices.SortStableFunc(posts, func(x, y SocialPost) int { return y.PostedAt.Compare(x.PostedAt) })
-	return posts[:min(len(posts), limit)], AccountOK, nil
+	return posts[:min(len(posts), limit)]
 }
 
 // graphImages are a post's images: a carousel's image children, else its

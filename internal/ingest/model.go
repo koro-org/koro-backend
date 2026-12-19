@@ -33,12 +33,15 @@ type AdapterName string
 
 // Adapter names (ingest_sources_adapter_chk).
 const (
-	AdapterHTMLPage       AdapterName = "htmlpage"
-	AdapterJSONAPI        AdapterName = "jsonapi"
-	AdapterRSS            AdapterName = "rss"
-	AdapterSitemap        AdapterName = "sitemap"
-	AdapterInstagramGraph AdapterName = "instagram_graph" // Aşama 3: the club's own account, never fetched here
-	AdapterManualPaste    AdapterName = "manual_paste"    // Aşama 2: "hızlı içe aktar", never fetched here
+	AdapterHTMLPage AdapterName = "htmlpage"
+	AdapterJSONAPI  AdapterName = "jsonapi"
+	AdapterRSS      AdapterName = "rss"
+	AdapterSitemap  AdapterName = "sitemap"
+	// AdapterInstagramGraph is the Instagram account a club connected (BE-226):
+	// a social source read with the club's consent (InstagramConnection),
+	// opened by that alone, never by an admin or the discovery.
+	AdapterInstagramGraph AdapterName = "instagram_graph"
+	AdapterManualPaste    AdapterName = "manual_paste" // Aşama 2: "hızlı içe aktar", never fetched here
 	AdapterClubListYTU    AdapterName = "clublist_ytu"
 	AdapterClubListBOUN   AdapterName = "clublist_boun"
 	AdapterClubListSU     AdapterName = "clublist_sabanci"
@@ -93,6 +96,15 @@ const (
 	// platform admin (adminUpdateIngestSource club_verified): not read, and
 	// not paid for, before.
 	PausedMatchReview PausedReason = "match_review"
+	// PausedConnected: the club connected this account (BE-226): its posts are
+	// read through the connection (the instagram_graph source), not from its
+	// public page.
+	PausedConnected PausedReason = "connected"
+	// PausedDisconnected: the connection ended (the club, the account's owner
+	// in Instagram's settings, Meta, its expiry). The connected source needs a
+	// new consent; the account's public source does not start by itself either
+	// (R-006 §4.9): the owner withdrew from being read. An admin may start it.
+	PausedDisconnected PausedReason = "disconnected"
 )
 
 // FoundVia is ingest_sources.found_via: how discovery found a club's
@@ -127,7 +139,7 @@ const (
 	OutcomeFetchError   Outcome = "fetch_error"   // network, size, time or content type
 	OutcomeParseError   Outcome = "parse_error"   // the adapter could not read the body
 	OutcomeExtractError Outcome = "extract_error" // the extractor failed
-	OutcomeUnsupported  Outcome = "unsupported"   // an adapter that never fetches (instagram_graph, manual_paste)
+	OutcomeUnsupported  Outcome = "unsupported"   // an adapter that never fetches (manual_paste), or no provider reads it
 )
 
 // Failed reports whether the outcome counts towards fail_count.
@@ -575,3 +587,115 @@ type SocialOptOut struct {
 
 // TableName implements gorm's Tabler.
 func (SocialOptOut) TableName() string { return "ingest_social_optouts" }
+
+// ConnectionStatus is ingest_instagram_connections.status.
+type ConnectionStatus string
+
+// Connection statuses.
+const (
+	ConnectionActive ConnectionStatus = "active" // the token is there
+	ConnectionEnded  ConnectionStatus = "ended"  // it is deleted; a new consent starts anew
+)
+
+// EndedReason is ingest_instagram_connections.ended_reason: who or what ended a
+// connection.
+type EndedReason string
+
+// Ended reasons.
+const (
+	EndedByClub       EndedReason = "disconnected" // a club_admin disconnected it
+	EndedOptOut       EndedReason = "optout"       // the account's owner asked that it not be read
+	EndedOrgClosed    EndedReason = "org_closed"   // the club was closed
+	EndedDeauthorized EndedReason = "deauthorized" // Meta said that the owner removed Koro
+	EndedRefused      EndedReason = "refused"      // Meta refused the token
+	EndedExpired      EndedReason = "expired"      // the token was not renewed in time
+	EndedClaimed      EndedReason = "claimed"      // the club's profile went to a new admin
+	EndedIdle         EndedReason = "idle"         // it was not read for idleConnection
+	EndedMoved        EndedReason = "moved"        // the account's owner connected it to another club
+)
+
+// EndedReasons lists the ended reasons
+// (ingest_instagram_connections_ended_reason_chk).
+func EndedReasons() []EndedReason {
+	return []EndedReason{EndedByClub, EndedOptOut, EndedOrgClosed, EndedDeauthorized, EndedRefused, EndedExpired,
+		EndedClaimed, EndedIdle, EndedMoved}
+}
+
+// brokenReasons are the ends the club did not choose: its admins are told.
+var brokenReasons = []EndedReason{EndedDeauthorized, EndedRefused, EndedExpired, EndedClaimed, EndedIdle, EndedMoved}
+
+// Broken reports whether the connection ended without the club's doing.
+func (r EndedReason) Broken() bool { return slices.Contains(brokenReasons, r) }
+
+// InstagramConnection is one ingest_instagram_connections row (BE-226): a
+// club's consent to read its Instagram account, beside the source it opened.
+type InstagramConnection struct {
+	SourceID  uuid.UUID `gorm:"type:uuid;column:source_id;primaryKey"`
+	ClubOrgID uuid.UUID `gorm:"type:uuid;column:club_org_id"`
+	// AccountID and ScopedID are the account's two IDs (InstagramAccount);
+	// Username its name when last read, the source's handle.
+	AccountID string           `gorm:"column:account_id"`
+	ScopedID  *string          `gorm:"column:scoped_id"`
+	Username  string           `gorm:"column:username"`
+	Status    ConnectionStatus `gorm:"column:status"`
+	// IdleSince: the source is not read since then (an admin stopped it, the
+	// club is suspended): its token is not renewed, and it ends after
+	// idleConnection. EndedReason, EndedAt: an ended connection's. ToldAt: its
+	// club's admins were told (Broken).
+	IdleSince   *time.Time   `gorm:"column:idle_since"`
+	EndedReason *EndedReason `gorm:"column:ended_reason"`
+	// AccessTokenEnc is the sealed token (Sealer, InstagramPurposePrefix +
+	// AccountID); nil once ended. TokenRenewedAt is when this token was given: a
+	// run that met a dead token ends the connection only if it is still that one.
+	AccessTokenEnc []byte     `gorm:"column:access_token_enc"`
+	TokenExpiresAt *time.Time `gorm:"column:token_expires_at"`
+	TokenRenewedAt *time.Time `gorm:"column:token_renewed_at"`
+	ConnectedAt    time.Time  `gorm:"column:connected_at"`
+	EndedAt        *time.Time `gorm:"column:ended_at"`
+	ToldAt         *time.Time `gorm:"column:told_at"`
+	CreatedAt      time.Time  `gorm:"column:created_at;->"`
+	UpdatedAt      time.Time  `gorm:"column:updated_at;->"`
+}
+
+// TableName implements gorm's Tabler.
+func (InstagramConnection) TableName() string { return "ingest_instagram_connections" }
+
+// Active reports whether the connection reads its account.
+func (c InstagramConnection) Active() bool { return c.Status == ConnectionActive }
+
+// end returns c ended for why at now: without its token.
+func (c InstagramConnection) end(why EndedReason, now time.Time) InstagramConnection {
+	c.Status, c.EndedReason, c.EndedAt, c.ToldAt = ConnectionEnded, &why, &now, nil
+	c.AccessTokenEnc, c.TokenExpiresAt, c.TokenRenewedAt, c.IdleSince = nil, nil, nil, nil
+	return c
+}
+
+// InstagramWithdrawal is one ingest_instagram_withdrawals row: an account whose
+// connection ended is not read from its public page by itself either, whenever
+// that page becomes a source. Its name is kept as a keyed digest only
+// (withdrawalKey).
+type InstagramWithdrawal struct {
+	AccountKey []byte `gorm:"column:account_key;primaryKey"`
+	// Final: the account's owner had its data deleted: only a new consent lifts
+	// it. Else a platform admin who enables the page does too.
+	Final     bool      `gorm:"column:final"`
+	CreatedAt time.Time `gorm:"column:created_at"`
+}
+
+// TableName implements gorm's Tabler.
+func (InstagramWithdrawal) TableName() string { return "ingest_instagram_withdrawals" }
+
+// InstagramDeletionRequest is one ingest_instagram_deletions row: a data
+// deletion request of Meta, stored before anything is deleted, so that one that
+// fails is tried again (ingest.instagram_upkeep).
+type InstagramDeletionRequest struct {
+	Code string `gorm:"column:code;primaryKey"` // the confirmation code
+	// AccountID is one of the account's two IDs; nil once it is done.
+	AccountID  *string    `gorm:"column:account_id"`
+	SignedAt   time.Time  `gorm:"column:signed_at"`
+	ReceivedAt time.Time  `gorm:"column:received_at"`
+	DoneAt     *time.Time `gorm:"column:done_at"`
+}
+
+// TableName implements gorm's Tabler.
+func (InstagramDeletionRequest) TableName() string { return "ingest_instagram_deletions" }

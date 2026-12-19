@@ -35,6 +35,7 @@ var retentionSeedCodes = []string{
 	"org_logo_dropped",          // 000180 (BE-180, T-401): logos an org replaced while reported, 12 months after the change
 	"imported_event",            // 000187 (BE-210): events collected from official pages, 7 days after the event
 	"unverified_account",        // 000209 (BE-265, T-462): accounts never verified, anonymised 7 days after their registration or last link
+	"instagram_connection",      // 000219 (BE-226): clubs' ended Instagram connections with their sources, 200 days after the end
 }
 
 // TestSchema_RetentionSeedComplete (02 §24.2, T-35): exactly the 44 policies
@@ -44,8 +45,8 @@ var retentionSeedCodes = []string{
 func TestSchema_RetentionSeedComplete(t *testing.T) {
 	t.Parallel()
 	w := newP1aWorld(t)
-	if len(retentionSeedCodes) != 57 {
-		t.Fatalf("the §24.2 list has %d codes, want 57", len(retentionSeedCodes))
+	if len(retentionSeedCodes) != 58 {
+		t.Fatalf("the §24.2 list has %d codes, want 58", len(retentionSeedCodes))
 	}
 	got := queryStrings(t, w, `SELECT code FROM retention_policies ORDER BY code`)
 	want := slices.Sorted(slices.Values(retentionSeedCodes))

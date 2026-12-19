@@ -3,7 +3,7 @@
 # of club_b are public (status imported), ingest_event_hidden of club_a is hidden (a removal request),
 # ingest_event_pending of club_a waits in the review queue (BE-233: pending_review, low_confidence).
 # ingest_source_on is an enabled events source of uni_a, ingest_source_off a disabled one; club_unclaimed
-# has its imported_clubs row (needs_review).
+# has its imported_clubs row (needs_review). ingest_instagram_a is the Instagram account club_a connected (BE-226).
 version: 1
 fixtures:
   ingest_event_a: { kind: imported_event, club: club_a, status: imported }
@@ -12,4 +12,5 @@ fixtures:
   ingest_event_pending: { kind: imported_event, club: club_a, status: pending_review }
   ingest_source_on: { kind: source, enabled: true }
   ingest_source_off: { kind: source, enabled: false }
+  ingest_instagram_a: { kind: instagram_connection, club: club_a }
   ingest_club_unclaimed: { kind: imported_club, club: club_unclaimed }

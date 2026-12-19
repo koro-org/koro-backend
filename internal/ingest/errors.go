@@ -34,6 +34,45 @@ var (
 	// none of its events is made public (BE-253).
 	ErrAccountOptedOut = problem.New(problem.Invalid, "ingest.account_opted_out",
 		"This account's owner asked that it not be read")
+
+	// The clubs' Instagram connections (BE-226).
+
+	// ErrInstagramOff: this environment has no Instagram app (or no key to seal
+	// a token with): nothing can be connected here.
+	ErrInstagramOff = problem.New(problem.Unavailable, "ingest.instagram_off", "Connecting Instagram is not available here")
+	// ErrInstagramState: the state was not given to this session for this club,
+	// was used, or is older than ten minutes: start again.
+	ErrInstagramState = problem.New(problem.Invalid, "ingest.instagram_state_invalid",
+		"This attempt to connect Instagram is no longer valid; start again")
+	// ErrInstagramCode: Instagram does not know the code (used, expired).
+	ErrInstagramCode = problem.New(problem.Invalid, "ingest.instagram_code_refused",
+		"Instagram did not confirm the connection; start again")
+	// ErrInstagramScope: the owner did not allow the account's posts to be read.
+	ErrInstagramScope = problem.New(problem.Invalid, "ingest.instagram_permission_missing",
+		"The permission to read the account's posts was not given")
+	// ErrInstagramTaken: the account is another club's connection now.
+	ErrInstagramTaken = problem.New(problem.Conflict, "ingest.instagram_connected_elsewhere",
+		"This Instagram account is connected to another club")
+	// ErrInstagramOtherAccount: the club is connected to another account: that
+	// one is disconnected first (a browser signed in to the wrong account must
+	// not replace the club's).
+	ErrInstagramOtherAccount = problem.New(problem.Conflict, "ingest.instagram_other_account",
+		"The club is connected to another Instagram account; disconnect it first")
+	// ErrInstagramNotConnected: a connected source cannot be enabled without its
+	// connection: the club connects the account again.
+	ErrInstagramNotConnected = problem.New(problem.Conflict, "ingest.instagram_not_connected",
+		"The club's Instagram connection has ended; the club must connect it again")
+	// ErrInstagramSignature: a callback that Meta did not sign.
+	ErrInstagramSignature = problem.New(problem.Unauthenticated, "ingest.instagram_signature_invalid",
+		"The request is not signed by Meta")
+	// ErrAccountConnected: the account is read through its club's connection,
+	// not from its public page.
+	ErrAccountConnected = problem.New(problem.Conflict, "ingest.account_connected",
+		"The club connected this account; it is read through the connection")
+	// ErrAccountWithdrawn: the account's owner connected it once and then had its
+	// data deleted: its public page is read again only after a new consent.
+	ErrAccountWithdrawn = problem.New(problem.Conflict, "ingest.account_withdrawn",
+		"This account's owner had its data deleted; it is read again only when the club connects it")
 )
 
 // errUnavailable: a late-bound dependency is missing (503).

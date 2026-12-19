@@ -178,7 +178,8 @@ func (s *service) RejectSuggestion(ctx context.Context, a authz.Actor, orgID, id
 }
 
 // handleClaimDecided is ingest.pause_claimed_sources (club_claim.decided):
-// on an approved claim the club's sources stop (claimed) and, when
+// on an approved claim the club's sources stop (claimed), its Instagram
+// connection, which the admins before had consented to, ends (BE-226) and, when
 // imported events of the club wait, its new admin gets one in-app notice
 // (dedupe key: the claim). A rejected or withdrawn claim changes nothing.
 func (s *service) handleClaimDecided(ctx context.Context, e domainevent.Envelope) error {
@@ -188,6 +189,9 @@ func (s *service) handleClaimDecided(ctx context.Context, e domainevent.Envelope
 	}
 	if p.Outcome != "approved" {
 		return nil
+	}
+	if err := s.endClaimed(ctx, p.ClubOrgID, e.OccurredAt); err != nil {
+		return err
 	}
 	n, err := s.d.Store.PauseClubSources(ctx, p.ClubOrgID, PausedClaimed)
 	if err != nil {

@@ -92,3 +92,4 @@ breach_record                 sweeper:kvkk
 dsr_erasure                   none:a destruction_logs category of account erasures, written by the erasure run
 # ingest (BE-210): operational and data-minimising, never deferred to the legal approval
 imported_event                job:ingest.purge_expired
+instagram_connection          job:ingest.purge_expired

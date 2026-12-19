@@ -205,6 +205,9 @@ func (s *service) AdminCreateSource(ctx context.Context, a authz.Actor, in Sourc
 func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, error) {
 	var u, host, handle string
 	var err error
+	if in.Adapter == AdapterInstagramGraph {
+		return Source{}, ErrNotFetchable // the club's consent alone opens one (BE-226)
+	}
 	if in.Kind == KindSocial && platformOf(in.Adapter) != "" {
 		// A social account: its canonical profile URL and handle (BE-221);
 		// never fetched, so the guard's refusal of social hosts is moot.
@@ -277,6 +280,15 @@ func (s *service) checkSource(ctx context.Context, in SourceInput) (Source, erro
 	if handle != "" {
 		src.Handle = &handle
 	}
+	// The account is read through its club's connection, or was withdrawn from one
+	// (BE-226): the source is kept, not read.
+	elsewhere, err := s.readElsewhere(ctx, src)
+	if err != nil {
+		return Source{}, err
+	}
+	if elsewhere != "" {
+		src.Enabled, src.PausedReason, src.NextRunAt = false, &elsewhere, nil
+	}
 	if !runnable(adapter) {
 		src.Enabled, src.NextRunAt = false, nil
 	}
@@ -321,7 +333,21 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 				if out || src.PausedReason != nil && *src.PausedReason == PausedOptOut {
 					return ErrAccountOptedOut
 				}
-				if src.PausedReason != nil && *src.PausedReason == PausedFailures {
+				elsewhere, err := s.readElsewhere(ctx, src)
+				switch {
+				case err != nil:
+					return err
+				case elsewhere == PausedConnected:
+					return ErrAccountConnected
+				case elsewhere == PausedDisconnected && src.Adapter == AdapterInstagramGraph:
+					return ErrInstagramNotConnected
+				case elsewhere == PausedDisconnected:
+					// The admin decides that the public page is read again.
+					if err := s.liftWithdrawal(ctx, deref(src.Handle)); err != nil {
+						return err
+					}
+				}
+				if src.PausedReason != nil && *src.PausedReason == PausedFailures && src.Adapter != AdapterInstagramGraph {
 					// The admin looked at the account that could not be read: its
 					// name is looked up anew (BE-224), it may be a new account's.
 					src.PlatformAccountID = nil

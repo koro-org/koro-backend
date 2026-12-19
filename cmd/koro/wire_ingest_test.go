@@ -11,6 +11,7 @@ import (
 	"koro/internal/directory"
 	"koro/internal/ingest"
 	"koro/internal/platform/config"
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/ratelimit"
@@ -23,6 +24,8 @@ func (w *ingestWiring) useMemStore() {
 	w.tx = db.NopTx{}
 	w.fetcher = ingest.NewMemFetcher()
 	w.extractor = ingest.FakeExtractor{}
+	w.instagram = ingest.NewFakeInstagramLogin("https://koro.example.org/instagram-baglantisi") // BE-226
+	w.sealer, w.indexer = testEnvelope(), testIndexer()
 	w.store = nil
 	w.newStore = func(c *container) ingest.Store { return ingest.NewMemStore(c.infra.clock.Now) }
 }
@@ -47,8 +50,8 @@ func TestWire_IngestBuildsJobsAndSubscription(t *testing.T) {
 		}
 	}
 	slices.Sort(jobs)
-	want := []string{"ingest.fetch_due @every 1m low", "ingest.purge_expired 40 3 * * * low",
-		"ingest.social_poll 0 8,17 * * * low"}
+	want := []string{"ingest.fetch_due @every 1m low", "ingest.instagram_upkeep 25 * * * * low",
+		"ingest.purge_expired 40 3 * * * low", "ingest.social_poll 0 8,17 * * * low"}
 	if !slices.Equal(jobs, want) {
 		t.Fatalf("jobs = %v, want %v", jobs, want)
 	}
@@ -393,4 +396,13 @@ func TestWire_IngestVideoFeedSelectedByConfig(t *testing.T) {
 			t.Errorf("%s: feed = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+// testIndexer is a blind index under a test key (BE-226: the withdrawn accounts).
+func testIndexer() *crypto.Indexer {
+	x, err := crypto.NewIndexer([]byte("koro-wiring-test-blind-index-key"))
+	if err != nil {
+		panic(err)
+	}
+	return x
 }

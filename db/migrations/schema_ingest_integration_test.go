@@ -194,9 +194,11 @@ func TestSchema_Ingest(t *testing.T) {
 		UPDATE ingest_sources SET paused_reason = 'admin' WHERE paused_reason = 'content_mismatch'`); err != nil {
 		t.Fatal(err)
 	}
-	// The later ingest migrations go first: 000203's and 000196's tables refer
-	// to imported_events and ingest_sources, 000195's columns to files.
-	run("000203_ingest_event_records.down.sql", "000196_ingest_social.down.sql", "000195_imported_event_public_fields.down.sql",
+	// The later ingest migrations go first: 000219's, 000203's and 000196's
+	// tables refer to imported_events and ingest_sources, 000195's columns to
+	// files.
+	run("000219_ingest_instagram_connections.down.sql", "000203_ingest_event_records.down.sql",
+		"000196_ingest_social.down.sql", "000195_imported_event_public_fields.down.sql",
 		"000194_ingest_review_queue.down.sql", "000192_ingest_review_and_content_mismatch.down.sql",
 		"000187_create_ingest.down.sql")
 	if n := w.count(`SELECT count(*) FROM information_schema.tables WHERE table_name IN

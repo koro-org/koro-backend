@@ -73,7 +73,7 @@ func (s *service) socialStop() string {
 		return stopOff
 	case s.d.Extractor == nil || !s.d.Extractor.Publishable():
 		return stopExtractor
-	case len(s.d.Social) == 0 && len(s.d.SocialEvents) == 0:
+	case len(s.d.Social) == 0 && len(s.d.SocialEvents) == 0 && !s.instagramOn():
 		return stopNoFeed
 	}
 	return ""
@@ -166,7 +166,19 @@ func (s *service) feeds(a socialAdapter) bool {
 	if a.statesEvents() {
 		return s.d.SocialEvents[a.platform] != nil
 	}
-	return s.d.Social[a.platform] != nil
+	return s.feedOf(a) != nil
+}
+
+// feedOf is the feed that reads the posts of an adapter's accounts, nil for
+// none: the platform's, or the clubs' own connections (BE-226).
+func (s *service) feedOf(a socialAdapter) SocialFeed {
+	if a.name != AdapterInstagramGraph {
+		return s.d.Social[a.platform]
+	}
+	if !s.instagramOn() {
+		return nil
+	}
+	return connectedFeed{s}
 }
 
 // providerOff ends the run of the due sources no provider reads, saying why
@@ -208,6 +220,12 @@ func (s *service) pollAccounts(ctx context.Context, a socialAdapter, srcs []Sour
 			claimed = append(claimed, c)
 		}
 	}
+	if a.name == AdapterInstagramGraph {
+		var err error
+		if claimed, err = s.activeClubs(ctx, claimed); err != nil {
+			return "", err
+		}
+	}
 	if len(claimed) == 0 {
 		return "", nil
 	}
@@ -223,7 +241,7 @@ func (s *service) pollAccounts(ctx context.Context, a socialAdapter, srcs []Sour
 			AccountID: deref(src.PlatformAccountID), Hint: deref(src.ProviderHint)})
 		asked[*src.Handle] = true
 	}
-	feed := s.d.Social[p]
+	feed := s.feedOf(a)
 	fr, err := feed.Recent(ctx, req)
 	s.recordFeedUsage(ctx, fr.Usage)
 	if err != nil {
@@ -266,6 +284,9 @@ func (s *service) pollAccounts(ctx context.Context, a socialAdapter, srcs []Sour
 		}
 		if err := s.finishSocial(ctx, src, st, hint, cursor); err != nil {
 			return "", err
+		}
+		if a.name == AdapterInstagramGraph && st.published > 0 {
+			s.tellSuggestions(ctx, src)
 		}
 		if stop != "" {
 			// The accounts left of this call keep their cursor: their
@@ -344,6 +365,8 @@ func accountOutcome(st AccountStatus) (Outcome, *string, bool) {
 		return OutcomeUnsupported, ptr("account_not_professional"), false
 	case AccountRateLimited:
 		return OutcomeFetchError, ptr("rate_limited"), true
+	case AccountDisconnected:
+		return OutcomeUnsupported, ptr("account_disconnected"), true // paused already (BE-226)
 	}
 	return OutcomeFetchError, ptr("provider"), true
 }

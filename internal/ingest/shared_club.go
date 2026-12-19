@@ -68,7 +68,12 @@ func (s *service) readerFor(ctx context.Context, src Source, owner string) (*pos
 	if err != nil || len(srcs) == 0 {
 		return nil, err
 	}
+	// An account may have two (BE-226: its public page and the club's
+	// connection; a Facebook page's posts and its events): the one that is read.
 	of := srcs[0]
+	if i := slices.IndexFunc(srcs, func(x Source) bool { return x.Enabled && x.Adapter != AdapterFacebookEvents }); i > 0 {
+		of = srcs[i]
+	}
 	of.ProviderHint, of.ClubVerified = src.ProviderHint, of.ClubVerified && of.Enabled
 	return s.readerOf(ctx, of)
 }

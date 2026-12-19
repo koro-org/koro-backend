@@ -138,6 +138,9 @@ func Register(api huma.API, svc Service) {
 		Summary: "Enable, disable, reschedule or confirm the club match of a collection source",
 		Description: "Enabling clears the pause (failures, robots, claimed, match_review) and makes the source due now; " +
 			"disabling records paused_reason admin, also on a source paused for robots or match_review. " +
+			"409 ingest.account_connected: the account's public page is not read while its club's connection reads it; " +
+			"409 ingest.instagram_not_connected: a connected account's source needs the club's connection; " +
+			"409 ingest.account_withdrawn: the account's owner had its data deleted, only a new connection reads it again. " +
 			"club_verified=true confirms a club source's match (the match queue: " +
 			"adminListIngestSources?club_verified=false&club_match_refused=false): what it finds no longer waits for review for its match, a " +
 			"source waiting for it (match_review) starts unless enabled is given, and its events that waited for the " +
@@ -197,6 +200,8 @@ func Register(api huma.API, svc Service) {
 		Idempotency: op.IdempotencyOptional}, h.adminMarkReviewed)
 
 	registerOptOuts(api, h)
+
+	registerInstagram(api, h)
 	registerStats(api, h)
 }
 

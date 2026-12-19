@@ -18,7 +18,8 @@ import (
 // platform, one ingest_sources row of kind social whose adapter names the
 // platform and whose handle names the account. A platform admin adds one
 // with adminCreateIngestSource (the profile URL); discovery adds them in
-// BE-223. It is read by ingest.social_poll through the platform's
+// BE-223; the club itself opens its Instagram account's by connecting it
+// (adapter instagram_graph, BE-226: instagram.go). It is read by ingest.social_poll through the platform's
 // SocialFeed, never by ingest.fetch_due, and only for a club: its events
 // are the club's (R-006 §4.7).
 
@@ -40,7 +41,7 @@ func (socialAdapter) Parse(context.Context, Source, Page) (Parsed, error) {
 // socialAdapters are the social adapters by platform; the first of a platform
 // is the one discovery adds (adapterOf).
 var socialAdapters = []socialAdapter{
-	{AdapterInstagramPublic, PlatformInstagram}, {AdapterXPublic, PlatformX},
+	{AdapterInstagramPublic, PlatformInstagram}, {AdapterInstagramGraph, PlatformInstagram}, {AdapterXPublic, PlatformX},
 	{AdapterFacebookPublic, PlatformFacebook}, {AdapterFacebookEvents, PlatformFacebook},
 	{AdapterTikTokPublic, PlatformTikTok}, {AdapterLinkedInPublic, PlatformLinkedIn},
 }
@@ -192,7 +193,9 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 		return OptOutResult{}, problem.Field("body.handle", accountShapes[in.Platform])
 	}
 	out := OptOutResult{Platform: in.Platform, Handle: handle}
+	var ended []InstagramConnection // BE-226: the club's connection to the account goes too
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		ended = nil
 		created, err := s.d.Store.InsertOptOut(ctx, SocialOptOut{Platform: in.Platform, Handle: handle})
 		if err != nil {
 			return err
@@ -218,6 +221,15 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 			return err
 		}
 		for _, src := range srcs {
+			if src.Adapter == AdapterInstagramGraph {
+				was, err := s.endConnection(ctx, a, src.ID, EndedOptOut, nil)
+				if err != nil {
+					return err
+				}
+				if was != nil {
+					ended = append(ended, *was)
+				}
+			}
 			n, err := s.hideEvents(ctx, a, EventFilter{SourceID: &src.ID})
 			if err != nil {
 				return err
@@ -244,6 +256,9 @@ func (s *service) AdminOptOutSocialAccount(ctx context.Context, a authz.Actor, i
 	})
 	if err != nil {
 		return OptOutResult{}, err
+	}
+	for _, was := range ended {
+		s.revokeSealed(ctx, was)
 	}
 	return out, nil
 }

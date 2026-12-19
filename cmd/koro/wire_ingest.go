@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 	"uuid"
 
@@ -11,6 +13,7 @@ import (
 
 	"koro/internal/ingest"
 	"koro/internal/platform/config"
+	"koro/internal/platform/crypto/rewrap"
 	"koro/internal/platform/db"
 	"koro/internal/platform/obs"
 )
@@ -33,6 +36,10 @@ import (
 //	           INGEST_SOCIAL_<PLATFORM>_CHAIN (socialFeeds; BE-221); tests preset fakes
 //	socialEvs  nil → the INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER adapter under the same
 //	           switch (facebookEventFeeds; BE-224)
+//	instagram  nil → the INGEST_INSTAGRAM_PROVIDER adapter (instagramLogins; BE-226); meta
+//	           without its settings leaves it nil: no club can connect its account
+//	sealer     nil → the shared envelope (c.keys): the connected accounts' tokens
+//	indexer    nil → CRYPTO_BLIND_INDEX_KEY: the digests of the accounts withdrawn
 //	videos     nil → the INGEST_YOUTUBE_PROVIDER adapter (videoFeeds; BE-262); data_api
 //	           without a key leaves it nil: channels are feeds that robots.txt refuses
 //
@@ -47,8 +54,9 @@ import (
 // run time through c.retention).
 //
 // Provided: nothing to other modules. Tasks: ingest.fetch_due, ingest.purge_expired,
-// ingest.social_poll (BE-221) and the club_claim.decided subscription
-// ingest.pause_claimed_sources.
+// ingest.social_poll (BE-221), ingest.instagram_upkeep (BE-226) and the
+// club_claim.decided subscription ingest.pause_claimed_sources. A column of
+// crypto.rewrap: ingest_instagram_connections.access_token_enc.
 type ingestWiring struct {
 	store     ingest.Store
 	newStore  func(c *container) ingest.Store // tests: the in-memory store over the container's clock
@@ -58,6 +66,9 @@ type ingestWiring struct {
 	social    map[ingest.Platform]ingest.SocialFeed
 	socialEvs map[ingest.Platform]ingest.EventFeed
 	videos    ingest.VideoFeed
+	instagram ingest.InstagramLogin
+	sealer    ingest.Sealer
+	indexer   ingest.Indexer
 
 	mod ingest.Module
 	svc ingest.Service // set by build
@@ -139,6 +150,32 @@ func videoFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.VideoFeed] 
 		config.YouTubeProviderFake: func() (ingest.VideoFeed, error) {
 			log.Warn("INGEST_YOUTUBE_PROVIDER=fake: the development video feed knows no channel")
 			return ingest.NewFakeVideoFeed(), nil
+		},
+	}
+}
+
+// instagramLogins is the INGEST_INSTAGRAM_PROVIDER selection map (BE-226). meta
+// with the app's ID and secret and the web's two pages lets the clubs connect
+// their own accounts; without one of them there is no adapter (nil), said at
+// start: the operations answer 503. fake is the development provider: the
+// consent page is skipped.
+func instagramLogins(cfg config.Ingest, log *slog.Logger) adapters[ingest.InstagramLogin] {
+	return adapters[ingest.InstagramLogin]{
+		config.InstagramProviderMeta: func() (ingest.InstagramLogin, error) {
+			if missing := cfg.InstagramMissing(); len(missing) > 0 {
+				log.Info("INGEST_INSTAGRAM_PROVIDER=meta without all of its settings: clubs cannot connect their Instagram "+
+					"accounts (ingest.instagram_off)", "missing", strings.Join(missing, ", "))
+				return nil, nil
+			}
+			return ingest.NewMetaInstagramLogin(ingest.MetaInstagramConfig{AppID: cfg.InstagramAppID,
+				AppSecret: cfg.InstagramAppSecret.Reveal(), RedirectURL: cfg.InstagramRedirectURL, Version: cfg.MetaGraphVersion})
+		},
+		config.InstagramProviderFake: func() (ingest.InstagramLogin, error) {
+			if cfg.InstagramRedirectURL == "" {
+				return nil, errors.New("INGEST_INSTAGRAM_PROVIDER=fake needs INGEST_INSTAGRAM_REDIRECT_URL")
+			}
+			log.Warn("INGEST_INSTAGRAM_PROVIDER=fake: the development provider connects an account that does not exist")
+			return ingest.NewFakeInstagramLogin(cfg.InstagramRedirectURL), nil
 		},
 	}
 }
@@ -360,6 +397,17 @@ func (w *ingestWiring) build(c *container) error {
 			return err
 		}
 	}
+	instagram := w.instagram
+	if instagram == nil {
+		name := cfg.InstagramProvider
+		if name == "" {
+			name = config.InstagramProviderMeta // zero configuration (wiring tests): no settings, no connection
+		}
+		var err error
+		if instagram, err = instagramLogins(cfg, log).pick("INGEST_INSTAGRAM_PROVIDER", name); err != nil {
+			return err
+		}
+	}
 	d := ingest.Deps{
 		Store: store, Tx: tx, Directory: c.directory.svc, Orgs: c.orgs.svc, Fetcher: fetcher, Extractor: extractor,
 		Audit: c.audit.svc, Clock: c.infra.clock, Log: log, Idempotency: c.infra.idempotency,
@@ -374,11 +422,17 @@ func (w *ingestWiring) build(c *container) error {
 			Prices: ingestPrices(cfg), MonthlySpendCap: cfg.MonthlySpendCapMicros(),
 			SocialEnabled: cfg.SocialEnabled() || w.social != nil || w.socialEvs != nil, SocialImages: cfg.SocialImagesEnabled(),
 			SocialPoll: cfg.SocialPoll, YouTubeDailyQuota: cfg.YouTubeDailyQuota,
+			InstagramDeletionURL: cfg.InstagramDeletionURL,
 		},
 		Social:         social,
 		SocialEvents:   events,
 		Videos:         videos,
+		Instagram:      instagram,
+		Sealer:         w.sealer,
+		Indexer:        w.indexer,
 		EventRetention: c.retention("imported_event", cfg.EventRetention, 7*24*time.Hour),
+		// BE-226: the ended connections; the default is the policy's seed (000219).
+		ConnectionRetention: c.retention("instagram_connection", 0, 200*24*time.Hour),
 	}
 	if c.events.svc != nil {
 		d.Drafts = c.events.svc
@@ -392,6 +446,26 @@ func (w *ingestWiring) build(c *container) error {
 	if c.infra.limiter != nil {
 		d.Limiter = c.infra.limiter
 	}
+	if d.Sealer == nil {
+		// No key: no token is stored, nothing can be connected (the billing rule).
+		if env, err := c.keys.envelope(); err == nil {
+			d.Sealer = env
+		}
+	}
+	if d.Indexer == nil {
+		x, err := sharedIndexer(c.infra.platform.Crypto.BlindIndexKey)
+		if err != nil {
+			return fmt.Errorf("ingest: %w", err)
+		}
+		if x != nil {
+			d.Indexer = x
+		}
+	}
+	if err := c.keys.addRewrap(rewrap.Column{Name: "ingest.instagram_connections.access_token_enc",
+		Table: "ingest_instagram_connections", Key: "source_id", Column: "access_token_enc",
+		PurposePrefix: ingest.InstagramPurposePrefix, PurposeColumn: "account_id"}); err != nil {
+		return fmt.Errorf("ingest: %w", err)
+	}
 	mod, err := ingest.New(d)
 	if err != nil {
 		return err
@@ -402,8 +476,8 @@ func (w *ingestWiring) build(c *container) error {
 
 // tasks: ingest.fetch_due (every minute, low), ingest.purge_expired (03:40,
 // low; the imported_event retention, operational), ingest.social_poll
-// (INGEST_SOCIAL_POLL, low; BE-221) and ingest.pause_claimed_sources
-// (club_claim.decided).
+// (INGEST_SOCIAL_POLL, low; BE-221), ingest.instagram_upkeep (hourly, low;
+// BE-226) and ingest.pause_claimed_sources (club_claim.decided).
 func (w *ingestWiring) tasks(c *container) {
 	w.mod.Subscribe(c.infra.subs)
 	for _, j := range w.mod.Jobs() {
@@ -411,7 +485,7 @@ func (w *ingestWiring) tasks(c *container) {
 	}
 }
 
-// routes: the 18 ingest operations (04 §2.25 doc patch); w.svc is nil under
+// routes: the ingest operations (04 §2.25 doc patch); w.svc is nil under
 // `koro openapi`, which Register tolerates.
 func (w *ingestWiring) routes(c *container, api huma.API) { ingest.Register(api, w.svc) }
 
@@ -421,7 +495,8 @@ func (w *ingestWiring) routes(c *container, api huma.API) { ingest.Register(api,
 // koro_ingest_runs_total{outcome}, koro_ingest_tokens_total{kind},
 // koro_ingest_items_total{kind}, koro_ingest_alarms_total{reason} and
 // koro_ingest_quick_imports_total{outcome}, koro_ingest_youtube_calls_total{outcome}
-// and koro_ingest_youtube_units_total{kind} (BE-262). nil m → metrics off.
+// and koro_ingest_youtube_units_total{kind} (BE-262),
+// koro_ingest_instagram_connections_total{event} (BE-226). nil m → metrics off.
 func (w *ingestWiring) metrics(m *obs.Metrics) error {
 	for _, metric := range []struct{ name, label, help string }{
 		{"runs", "outcome", "Ingest source runs by outcome."},
@@ -434,6 +509,7 @@ func (w *ingestWiring) metrics(m *obs.Metrics) error {
 		{"quick_imports", "outcome", "Quick imports by outcome (ok, empty, unreadable, failed, rate_limited)."},
 		{"youtube_calls", "outcome", "YouTube Data API reads by outcome (ok, not_found, quota: the day's quota spent, rate_limited, auth: the key refused, failed, budget: not called, INGEST_YOUTUBE_DAILY_QUOTA reached)."},
 		{"youtube_units", "kind", "YouTube Data API quota units spent (spent)."},
+		{"instagram_connections", "event", "The clubs' Instagram connections by event (connected, ended, broke: ended without the club's doing, renewed, renew_failed)."},
 		{"social_posts", "outcome", "Social posts by outcome (unchanged, filtered: no event signal, no_event, imported, queued: pending review, merged: a known event, rejected, failed: the extractor did not answer)."},
 	} {
 		name := metric.name

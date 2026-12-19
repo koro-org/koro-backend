@@ -162,6 +162,9 @@ func (s *service) stillRead(ctx context.Context, src Source, owner []byte) (bool
 	if err != nil {
 		return false, err
 	}
+	if cur.Adapter == AdapterInstagramGraph && !cur.Enabled {
+		return false, nil // its connection ended meanwhile (BE-226)
+	}
 	out, err := s.sourceOptedOut(ctx, cur)
 	return !out, err
 }

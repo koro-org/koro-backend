@@ -259,6 +259,8 @@ func (s *service) socialPost(ctx context.Context, src Source, post SocialPost, s
 			s.m.created.Add(1)
 			if o == PostQueued {
 				s.m.queued.Add(1)
+			} else {
+				st.published++
 			}
 		default:
 			st.run.Updated++

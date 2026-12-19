@@ -936,16 +936,76 @@
     "type": "urn:koro:problem:identity.weak_password"
   },
   {
+    "code": "ingest.account_connected",
+    "status": 409,
+    "title": "The club connected this account; it is read through the connection",
+    "type": "urn:koro:problem:ingest.account_connected"
+  },
+  {
     "code": "ingest.account_opted_out",
     "status": 422,
     "title": "This account's owner asked that it not be read",
     "type": "urn:koro:problem:ingest.account_opted_out"
   },
   {
+    "code": "ingest.account_withdrawn",
+    "status": 409,
+    "title": "This account's owner had its data deleted; it is read again only when the club connects it",
+    "type": "urn:koro:problem:ingest.account_withdrawn"
+  },
+  {
     "code": "ingest.adapter_mismatch",
     "status": 422,
     "title": "Adapter, kind and scope do not fit together",
     "type": "urn:koro:problem:ingest.adapter_mismatch"
+  },
+  {
+    "code": "ingest.instagram_code_refused",
+    "status": 422,
+    "title": "Instagram did not confirm the connection; start again",
+    "type": "urn:koro:problem:ingest.instagram_code_refused"
+  },
+  {
+    "code": "ingest.instagram_connected_elsewhere",
+    "status": 409,
+    "title": "This Instagram account is connected to another club",
+    "type": "urn:koro:problem:ingest.instagram_connected_elsewhere"
+  },
+  {
+    "code": "ingest.instagram_not_connected",
+    "status": 409,
+    "title": "The club's Instagram connection has ended; the club must connect it again",
+    "type": "urn:koro:problem:ingest.instagram_not_connected"
+  },
+  {
+    "code": "ingest.instagram_off",
+    "status": 503,
+    "title": "Connecting Instagram is not available here",
+    "type": "urn:koro:problem:ingest.instagram_off"
+  },
+  {
+    "code": "ingest.instagram_other_account",
+    "status": 409,
+    "title": "The club is connected to another Instagram account; disconnect it first",
+    "type": "urn:koro:problem:ingest.instagram_other_account"
+  },
+  {
+    "code": "ingest.instagram_permission_missing",
+    "status": 422,
+    "title": "The permission to read the account's posts was not given",
+    "type": "urn:koro:problem:ingest.instagram_permission_missing"
+  },
+  {
+    "code": "ingest.instagram_signature_invalid",
+    "status": 401,
+    "title": "The request is not signed by Meta",
+    "type": "urn:koro:problem:ingest.instagram_signature_invalid"
+  },
+  {
+    "code": "ingest.instagram_state_invalid",
+    "status": 422,
+    "title": "This attempt to connect Instagram is no longer valid; start again",
+    "type": "urn:koro:problem:ingest.instagram_state_invalid"
   },
   {
     "code": "ingest.invalid_state",

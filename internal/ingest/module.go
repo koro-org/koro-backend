@@ -67,9 +67,14 @@
 //     The text is masked first; posters are read only where
 //     INGEST_QUICK_IMPORT_IMAGES allows it. Per-club limits and a
 //     platform-wide daily budget bound the model's cost.
+//   - Instagram connection (BE-226, instagram.go; Aşama 3): a club's admin
+//     connects the club's own account with the owner's consent; its posts are
+//     read through Meta's API instead of its public page, under the same rules.
+//     The token is sealed, renewed hourly ahead of its expiry, and deleted when
+//     the connection ends; Meta's signed callbacks end it too.
 //   - Authorisation (03 §5.25 doc patch): the public reads and the removal
-//     request are P; the suggestions and the quick import are the
-//     club_admin's (org surface); everything else is the platform admin's
+//     request are P; the suggestions, the quick import and the Instagram
+//     connection are the club_admin's (org surface); everything else is the platform admin's
 //     (admin surface).
 package ingest
 
@@ -182,6 +187,28 @@ type Service interface {
 	// BE-253): a mistyped opt-out, or one whose owner returned, is taken back;
 	// nothing becomes public and no source starts by itself.
 	AdminWithdrawOptOut(ctx context.Context, a authz.Actor, in WithdrawInput) (WithdrawResult, error)
+
+	// GetInstagram is getClubInstagramConnection (ingest.instagram.read; BE-226):
+	// how the club's Instagram connection stands.
+	GetInstagram(ctx context.Context, a authz.Actor, orgID uuid.UUID) (InstagramView, error)
+	// StartInstagram is startClubInstagramConnection (ingest.instagram.connect):
+	// the page where the account's owner consents.
+	StartInstagram(ctx context.Context, a authz.Actor, orgID uuid.UUID) (InstagramStart, error)
+	// ConnectInstagram is completeClubInstagramConnection
+	// (ingest.instagram.connect): the code and the state Instagram sent the owner
+	// back with, by the session that started.
+	ConnectInstagram(ctx context.Context, a authz.Actor, orgID uuid.UUID, code, state string) (InstagramView, error)
+	// DisconnectInstagram is disconnectClubInstagram (ingest.instagram.disconnect):
+	// nothing is read any more and the token is deleted. revoked: Meta took it back.
+	DisconnectInstagram(ctx context.Context, a authz.Actor, orgID uuid.UUID) (revoked bool, err error)
+	// InstagramDeauthorized is receiveInstagramDeauthorization
+	// (ingest.instagram_webhook.receive): Meta says that an account's owner
+	// removed Koro. The signature is the identity.
+	InstagramDeauthorized(ctx context.Context, signed string) error
+	// InstagramDataDeletion is receiveInstagramDataDeletion
+	// (ingest.instagram_webhook.receive): what was read through an account's
+	// connection is deleted.
+	InstagramDataDeletion(ctx context.Context, signed string) (InstagramDeletion, error)
 }
 
 // Config is the module's settings (config.Ingest, read by cmd/koro).
@@ -255,6 +282,11 @@ type Config struct {
 	// reads may spend a day (INGEST_YOUTUBE_DAILY_QUOTA; BE-262; default
 	// 10,000, the API's free daily quota).
 	YouTubeDailyQuota int
+
+	// InstagramDeletionURL is the web page that explains a data deletion request
+	// to the account's owner (INGEST_INSTAGRAM_DELETION_URL; BE-226); the
+	// confirmation code is added to it.
+	InstagramDeletionURL string
 }
 
 func (c Config) withDefaults() Config {
@@ -368,6 +400,17 @@ type Deps struct {
 	// INGEST_YOUTUBE_PROVIDER). nil → no API key: a channel's source is
 	// fetched as a feed and pauses on robots.txt (youtube_api_off).
 	Videos VideoFeed
+	// Instagram is the consent by which the clubs connect their own accounts
+	// (BE-226; INGEST_INSTAGRAM_PROVIDER), Sealer the envelope their tokens are
+	// kept in, Indexer the digest of the accounts withdrawn. One of them nil →
+	// nothing can be connected (503 ingest.instagram_off) and no connected account
+	// is read.
+	Instagram InstagramLogin
+	Sealer    Sealer
+	Indexer   Indexer
+	// ConnectionRetention reads the instagram_connection policy at run time
+	// (hooks.retention); nil → 200 days.
+	ConnectionRetention func(ctx context.Context) (time.Duration, error)
 }
 
 func (d Deps) validate() error {
@@ -446,6 +489,7 @@ type counters struct {
 	socialSpendCap, socialOff              atomic.Int64
 	videoCalls                             [len(allVideoOutcomes)]atomic.Int64 // BE-262
 	videoUnits                             atomic.Int64
+	instagram                              [len(instagramEvents)]atomic.Int64 // BE-226
 }
 
 // quickOutcome is the outcome of a quick import (koro_ingest_quick_imports_total).
@@ -487,7 +531,8 @@ type Counter struct {
 // pipeline's input/output, the quick import's quick_import_input/output),
 // koro_ingest_items_total{kind}, koro_ingest_alarms_total{reason} and
 // koro_ingest_quick_imports_total{outcome}, koro_ingest_youtube_calls_total{outcome}
-// and koro_ingest_youtube_units_total{kind} (BE-262).
+// and koro_ingest_youtube_units_total{kind} (BE-262),
+// koro_ingest_instagram_connections_total{event} (BE-226).
 func (m Module) Counters() []Counter {
 	if m.svc == nil {
 		return nil
@@ -505,6 +550,9 @@ func (m Module) Counters() []Counter {
 	}
 	for i, o := range allVideoOutcomes {
 		out = append(out, Counter{"youtube_calls", string(o), c.videoCalls[i].Load()})
+	}
+	for i, e := range instagramEvents {
+		out = append(out, Counter{"instagram_connections", e, c.instagram[i].Load()})
 	}
 	return append(out,
 		Counter{"tokens", "input", c.inputTokens.Load()}, Counter{"tokens", "output", c.outputTokens.Load()},

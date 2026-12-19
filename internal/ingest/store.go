@@ -25,6 +25,7 @@ type Store interface {
 	UsageStore
 	SocialStore
 	OptOutStore
+	InstagramStore
 }
 
 // SourceFilter narrows ListSources (adminListIngestSources).
@@ -78,7 +79,8 @@ type SourceStore interface {
 	// refused or not. Whose decision it was stays as it is.
 	SetClubMatch(ctx context.Context, ids []uuid.UUID, verified, refused bool) error
 	// PauseClubSources disables the enabled sources of a club with reason
-	// and returns how many it changed.
+	// and returns how many it changed; not its connected Instagram account, which
+	// goes by its connection (BE-226).
 	PauseClubSources(ctx context.Context, clubOrgID uuid.UUID, reason PausedReason) (int, error)
 	// DeleteFetchedChildren deletes up to limit one-off sources a sitemap
 	// named (parent_id set, interval 0) last fetched before before. One whose
@@ -332,4 +334,80 @@ type OptOutStore interface {
 	// DeleteOptOut takes an opt-out back; deleted is false when there was none
 	// (BE-253).
 	DeleteOptOut(ctx context.Context, p Platform, handle string) (deleted bool, err error)
+}
+
+// InstagramStore persists the clubs' Instagram connections (BE-226; 000219) and
+// what they ask of the sources.
+type InstagramStore interface {
+	// InsertInstagramState records a connect attempt by the hash that binds its
+	// state to who started it.
+	InsertInstagramState(ctx context.Context, hash []byte, expiresAt time.Time) error
+	// TakeInstagramState uses an attempt up: true once, before its expiry.
+	TakeInstagramState(ctx context.Context, hash []byte, now time.Time) (bool, error)
+	// DeleteInstagramStatesBefore deletes up to limit attempts that expired
+	// before before.
+	DeleteInstagramStatesBefore(ctx context.Context, before time.Time, limit int) (int, error)
+
+	// PutInstagramConnection writes the connection of its source, whole. A club
+	// or an account with another active connection is problem.ErrConflict.
+	PutInstagramConnection(ctx context.Context, c InstagramConnection) error
+	// LockInstagramConnection returns the connection of a source locked against
+	// other writers (in a transaction) or errNotFound.
+	LockInstagramConnection(ctx context.Context, sourceID uuid.UUID) (InstagramConnection, error)
+	// ClubInstagramConnection returns a club's connection: the active one, else
+	// the one that ended last; or errNotFound.
+	ClubInstagramConnection(ctx context.Context, clubOrgID uuid.UUID) (InstagramConnection, error)
+	// InstagramConnectionsOf returns the connections of an account, active or
+	// not, by either of its IDs.
+	InstagramConnectionsOf(ctx context.Context, id string) ([]InstagramConnection, error)
+	// InstagramConnected reports whether an account of that name is connected.
+	InstagramConnected(ctx context.Context, username string) (bool, error)
+	// ActiveInstagramConnections returns the active connections after the source
+	// after, by source.
+	ActiveInstagramConnections(ctx context.Context, after *uuid.UUID, limit int) ([]InstagramConnection, error)
+	// UntoldInstagramBreaks returns the connections that broke
+	// (EndedReason.Broken) and whose club was not told, by source.
+	UntoldInstagramBreaks(ctx context.Context, limit int) ([]InstagramConnection, error)
+	// MarkInstagramBreakTold sets told_at of the break that ended at endedAt.
+	MarkInstagramBreakTold(ctx context.Context, sourceID uuid.UUID, endedAt, now time.Time) error
+	// SetInstagramIdle records since when the active connection of a source is
+	// not read (nil: it is read).
+	SetInstagramIdle(ctx context.Context, sourceID uuid.UUID, since *time.Time) error
+	// DeleteEndedInstagramConnections deletes up to limit connections that ended
+	// before before, with their sources (DeleteSource): nothing keeps the
+	// account's name and number then. One an event was read from waits for the
+	// event to go.
+	DeleteEndedInstagramConnections(ctx context.Context, before time.Time, limit int) (int, error)
+
+	// PutInstagramWithdrawal records that an account is not read by itself; a
+	// final one stays final.
+	PutInstagramWithdrawal(ctx context.Context, w InstagramWithdrawal) error
+	// InstagramWithdrawal returns the record of an account or errNotFound.
+	InstagramWithdrawal(ctx context.Context, key []byte) (InstagramWithdrawal, error)
+	// DeleteInstagramWithdrawal lifts it (no error when there is none).
+	DeleteInstagramWithdrawal(ctx context.Context, key []byte) error
+
+	// InsertInstagramDeletion records a data deletion request.
+	InsertInstagramDeletion(ctx context.Context, d InstagramDeletionRequest) error
+	// PendingInstagramDeletions returns the requests not done, oldest first.
+	PendingInstagramDeletions(ctx context.Context, limit int) ([]InstagramDeletionRequest, error)
+	// PendingInstagramDeletionsOf returns the requests not done of an account, by
+	// either of its IDs ("" none), oldest first.
+	PendingInstagramDeletionsOf(ctx context.Context, ids []string) ([]InstagramDeletionRequest, error)
+	// FinishInstagramDeletion marks a request done and forgets its account.
+	FinishInstagramDeletion(ctx context.Context, code string, now time.Time) error
+	// DeleteInstagramDeletionsBefore deletes up to limit requests done before
+	// before.
+	DeleteInstagramDeletionsBefore(ctx context.Context, before time.Time, limit int) (int, error)
+
+	// RenameSource writes a social source's account name, address and label; a
+	// name another source of the adapter has is ErrSourceExists.
+	RenameSource(ctx context.Context, id uuid.UUID, handle, url, label string) error
+	// DeleteSource deletes a source with its runs, posts, records, sightings and
+	// connection (no error when it is gone); its events stay without one.
+	DeleteSource(ctx context.Context, id uuid.UUID) error
+	// HandOverSource gives a source's events, posters, records and posts to
+	// another one (one account, read another way); what it saw of other sources'
+	// events it keeps.
+	HandOverSource(ctx context.Context, from, to uuid.UUID) error
 }

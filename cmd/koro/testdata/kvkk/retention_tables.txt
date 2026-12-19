@@ -132,3 +132,8 @@ imported_events             policy:imported_event
 imported_event_records      parent:imported_events
 # ingest (BE-221): an account's objection (R-006 §4.8) is kept while it holds; no period decided yet
 ingest_social_optouts       todo:BE-221
+# ingest (BE-226): the period runs from the end of the connection (its token goes at the end itself) and of the deletion
+# request; a withdrawal is an objection like the opt-outs, kept while it holds: the same open decision
+ingest_instagram_connections policy:instagram_connection
+ingest_instagram_deletions  policy:instagram_connection
+ingest_instagram_withdrawals todo:BE-221

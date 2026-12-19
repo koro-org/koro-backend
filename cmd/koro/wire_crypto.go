@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"koro/internal/platform/config"
 	"koro/internal/platform/crypto"
 	"koro/internal/platform/crypto/openbao"
 	"koro/internal/platform/crypto/rewrap"
@@ -102,6 +103,23 @@ func (k *cryptoKeys) envelope() (*crypto.Envelope, error) {
 		return nil, errNoKey
 	}
 	return k.env, nil
+}
+
+// sharedIndexer returns the Indexer over CRYPTO_BLIND_INDEX_KEY, nil without one
+// (wiring tests, `koro openapi`).
+func sharedIndexer(key config.Secret) (*crypto.Indexer, error) {
+	if key.IsZero() {
+		return nil, nil
+	}
+	k, err := crypto.ParseKey(key.Reveal())
+	if err != nil {
+		return nil, fmt.Errorf("blind index key: %w", err)
+	}
+	x, err := crypto.NewIndexer(k)
+	if err != nil {
+		return nil, fmt.Errorf("blind index key: %w", err)
+	}
+	return x, nil
 }
 
 // addRewrap declares an envelope-encrypted column for crypto.rewrap. The

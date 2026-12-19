@@ -35,6 +35,8 @@ type MemStore struct {
 	events  map[uuid.UUID]ImportedEvent
 	usage   map[uuid.UUID]Usage
 	social  memSocial // store_social_mem.go
+
+	instagram memInstagram // store_instagram_mem.go
 }
 
 var _ Store = (*MemStore)(nil)
@@ -43,7 +45,7 @@ var _ Store = (*MemStore)(nil)
 func NewMemStore(now func() time.Time) *MemStore {
 	return &MemStore{now: now, sources: map[uuid.UUID]Source{}, runs: map[uuid.UUID]Run{},
 		clubs: map[uuid.UUID]ImportedClub{}, events: map[uuid.UUID]ImportedEvent{}, usage: map[uuid.UUID]Usage{},
-		social: newMemSocial()}
+		social: newMemSocial(), instagram: newMemInstagram()}
 }
 
 func (s *MemStore) stamp() time.Time { return s.now().UTC().Truncate(time.Microsecond) }
@@ -64,6 +66,7 @@ func checkSource(r Source) error {
 		r.ClubMatchRefused && r.ClubVerified,
 		r.FoundVia != nil && !slices.Contains(FoundVias(), *r.FoundVia),
 		r.ClubMatchScore != nil && (*r.ClubMatchScore < 0 || *r.ClubMatchScore > 100 || r.ClubOrgID == nil),
+		r.Adapter == AdapterInstagramGraph && (r.Kind != KindSocial || r.PlatformAccountID == nil),
 		r.Adapter == AdapterLinktree && (r.Kind != KindEvents || r.IntervalSeconds != 0 || r.ClubOrgID == nil):
 		return errCheck
 	}
@@ -228,7 +231,7 @@ func (s *MemStore) PauseClubSources(_ context.Context, clubOrgID uuid.UUID, reas
 	defer s.mu.Unlock()
 	n := 0
 	for id, r := range s.sources {
-		if r.Enabled && r.ClubOrgID != nil && *r.ClubOrgID == clubOrgID {
+		if r.Enabled && r.ClubOrgID != nil && *r.ClubOrgID == clubOrgID && r.Adapter != AdapterInstagramGraph {
 			r.Enabled, r.PausedReason, r.UpdatedAt = false, &reason, s.stamp()
 			s.sources[id] = r
 			n++

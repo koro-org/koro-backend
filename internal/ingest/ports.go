@@ -207,10 +207,12 @@ type AuditLogger interface {
 
 // Orgs is orgs' org directory (L5; 01 §4.7 OrgDirectory): the club of a
 // suggestion (authorisation: kind and status), the club names of the
-// event cards and the slug of the new admin's notice.
+// event cards, the slug of the new admin's notice and the admins to tell that
+// their club's Instagram connection broke (BE-226).
 type Orgs interface {
 	Get(ctx context.Context, orgID uuid.UUID) (orgs.OrgSummary, error)
 	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error)
+	ActiveRoleHolders(ctx context.Context, orgIDs []uuid.UUID, role authz.MemberRole) (map[uuid.UUID][]uuid.UUID, error)
 }
 
 // SocialFeed reads the recent posts of public social accounts (BE-221,
@@ -220,7 +222,8 @@ type Orgs interface {
 // free, professional accounts only) and apify (the scraper, paid, the
 // rest); BE-224's xapi (the official X API), twitterapiio (its third-party
 // backup, off by default) and Apify's Facebook post scraper; ChainFeed tries
-// a platform's in order. Its answer is untrusted data:
+// a platform's in order; connectedFeed (instagram_feed.go) reads the accounts
+// the clubs connected, over InstagramLogin. Its answer is untrusted data:
 // the service keeps only the posts of the accounts it asked for, with a
 // valid key, link and time (cleanPosts). Adding a provider is one adapter
 // file, its name in the platform's list in config (SocialProviders,
@@ -287,4 +290,54 @@ type VideoFeed interface {
 	// it is no handle), ErrVideoQuota, ErrVideoRateLimited, ErrVideoAuth;
 	// another error is a failure of the provider.
 	ChannelByHandle(ctx context.Context, handle string) (ChannelHandle, error)
+}
+
+// InstagramLogin is the consent by which a club connects its own Instagram
+// account, and what the account's token then allows (BE-226, R-006 §4.9):
+// its name and its own posts, nothing else. Adapters: MetaInstagramLogin
+// (Instagram API with Instagram Login) and FakeInstagramLogin (tests,
+// development); INGEST_INSTAGRAM_PROVIDER selects one. Without the app's
+// settings there is none (Deps.Instagram nil): nothing can be connected
+// (ingest.instagram_off) and a connected source is not read. Its answers are
+// untrusted data, checked as every feed's (connectedFeed, cleanPosts). Both
+// adapters pass one contract suite (instagramlogin_contract_test.go).
+//
+// Errors a caller tells apart: errInstagramCode, errInstagramScope (Exchange);
+// errInstagramRefused (the token is dead); errInstagramRate. No error carries a
+// token, a code or an account.
+type InstagramLogin interface {
+	// AuthorizeURL is the page where the account's owner consents; the owner
+	// comes back to the one configured web page with a code and state.
+	AuthorizeURL(state string) string
+	// Exchange turns the code of a consent into the account and its long-lived
+	// token. A code works once.
+	Exchange(ctx context.Context, code string) (InstagramGrant, error)
+	// Renew returns a token that lives longer (Meta: another 60 days).
+	Renew(ctx context.Context, a InstagramAccess) (InstagramAccess, error)
+	// Account returns the account of a token, under its name now.
+	Account(ctx context.Context, a InstagramAccess) (InstagramAccount, error)
+	// Media returns the posts on the account's page published after since,
+	// newest first, at most limit; Owner is "" for a post of its own.
+	Media(ctx context.Context, a InstagramAccess, accountID string, since time.Time, limit int) ([]SocialPost, error)
+	// Withdraw asks the provider to take the token back; an error means that only
+	// the account's owner can, in Instagram's settings.
+	Withdraw(ctx context.Context, a InstagramAccess) error
+	// Signed verifies a request the provider signed about an account; anything
+	// else is errInstagramSignature.
+	Signed(raw string) (InstagramSigned, error)
+}
+
+// Indexer is platform/crypto's Indexer (02 §0.4): the keyed digest by which an
+// account that was withdrawn is remembered without its name (BE-226;
+// withdrawalKey). nil → nothing can be connected.
+type Indexer interface {
+	BlindIndex(purpose string, v []byte) []byte
+}
+
+// Sealer is platform/crypto's Envelope (02 §0.4): the tokens of the connected
+// accounts are stored sealed, under a purpose that names the account
+// (InstagramPurposePrefix). nil → nothing can be connected.
+type Sealer interface {
+	Seal(ctx context.Context, purpose string, plaintext []byte) ([]byte, error)
+	Open(ctx context.Context, purpose string, sealed []byte) ([]byte, error)
 }

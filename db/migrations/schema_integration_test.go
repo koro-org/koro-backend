@@ -392,7 +392,7 @@ func TestRoleBoundaries_AuditEvents(t *testing.T) {
 
 	// Purge: only through audit_purge_until, only outside the retention
 	// window, only up to a signed daily root.
-	old := time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)
+	old := time.Date(2015, 1, 15, 0, 0, 0, 0, time.UTC) // past the 10 years of audit_events (000220)
 	chained := []uuid.UUID{insertEvent(), insertEvent()}
 	unchained := insertEvent()
 	for i, cid := range chained {
@@ -402,7 +402,7 @@ func TestRoleBoundaries_AuditEvents(t *testing.T) {
 		}
 	}
 	if _, err := d.Pool.Exec(ctx, `INSERT INTO audit_daily_roots (day, last_chain_seq, root_hash, signature, key_id, external_ref)
-		VALUES ($1, 2, $2, '\x00', 'k1', 'roots/2020-01-15')`, old, hash); err != nil {
+		VALUES ($1, 2, $2, '\x00', 'k1', 'roots/2015-01-15')`, old, hash); err != nil {
 		t.Fatalf("app_rw insert daily root: %v", err)
 	}
 	if got := execState(t, d.Pool, `UPDATE audit_daily_roots SET key_id = 'k2'`); got != denied {
@@ -417,7 +417,7 @@ func TestRoleBoundaries_AuditEvents(t *testing.T) {
 	if got := execState(t, d.Pool, `SELECT audit_purge_until(current_date - 30)`); got != "22023" {
 		t.Errorf("purge inside the retention window: SQLSTATE %q, want 22023", got)
 	}
-	if got := execState(t, d.Pool, `SELECT audit_purge_until('2020-01-16')`); got != "22023" {
+	if got := execState(t, d.Pool, `SELECT audit_purge_until('2015-01-16')`); got != "22023" {
 		t.Errorf("purge without a root: SQLSTATE %q, want 22023", got)
 	}
 	var deleted int64

@@ -14,16 +14,22 @@ import (
 // the sweeper; an unapproved policy is a dry run (count only, inside a
 // transaction kvkk rolls back).
 //
-//	audit_events  2 years: the chained rows covered by the daily root of
-//	              each day older than the period are deleted through
-//	              audit_purge_until (000008), one day per transaction,
-//	              oldest first. The chain stays verifiable: it continues
-//	              from the newest purged day's root (BeginChain, Verify).
-//	              A day's rows are its batch (the function deletes up to a
-//	              root, not by count).
+//	audit_events  10 years (000220, BE-278): the chained rows covered by
+//	              the daily root of each day older than the period are
+//	              deleted through audit_purge_until (000008, 000220), one
+//	              day per transaction, oldest first. The chain stays
+//	              verifiable: it continues from the newest purged day's
+//	              root (BeginChain, Verify). A day's rows are its batch
+//	              (the function deletes up to a root, not by count).
 //	audit_roots   10 years: a root goes once a later root whose rows are
 //	              all purged exists (000121 audit_daily_roots_purge), in
-//	              batches of RetentionBatch.
+//	              batches of RetentionBatch. A root therefore never goes
+//	              before the rows it proves, whatever the two periods.
+//
+// The whole log has one period: the chain is purged from its oldest end
+// only, so no kind of event (a sign-in, say) can go earlier than the rest,
+// and no column of a chained row (ip, user_agent, reason) can be cleared
+// earlier, because RowHash covers it.
 //
 // Unchained rows (no root yet) are never touched.
 

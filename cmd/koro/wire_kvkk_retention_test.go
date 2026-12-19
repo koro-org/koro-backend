@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"koro/db/migrations"
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
 	"koro/internal/consent"
@@ -40,7 +41,7 @@ var (
 )
 
 // seedPolicies reads the retention_policies seed of the migrations
-// (000090 and the 000121/000123/000134/000142/000147/000148/000161/000162/000166/000169/000177/000179/000180/000187/000209/000219 additions and updates) as kvkk.Policy rows, none
+// (000090 and the 000121/000123/000134/000142/000147/000148/000161/000162/000166/000169/000177/000179/000180/000187/000209/000219/000220 additions and updates) as kvkk.Policy rows, none
 // legally approved (T-35).
 func seedPolicies(t *testing.T) map[string]kvkk.Policy {
 	t.Helper()
@@ -58,7 +59,8 @@ func seedPolicies(t *testing.T) map[string]kvkk.Policy {
 		"000180_snapshot_reported_orgs.up.sql",                    // BE-180 (T-401): the logos an org replaced while reported
 		"000187_create_ingest.up.sql",                             // BE-210: the events collected from official pages
 		"000209_unverified_account_policy.up.sql",                 // BE-265 (T-462): accounts never verified, 7 days
-		"000219_ingest_instagram_connections.up.sql"} {            // BE-226: the clubs' ended Instagram connections, 200 days
+		"000219_ingest_instagram_connections.up.sql",              // BE-226: the clubs' ended Instagram connections, 200 days
+		"000220_audit_events_retention_10_years.up.sql"} {         // BE-278: audit_events 2 → 10 years
 		b, err := fs.ReadFile(migrations.FS, name)
 		if err != nil {
 			t.Fatal(err)
@@ -105,6 +107,23 @@ func TestTermsAcceptanceRetention_TenYears(t *testing.T) {
 	if p.Period != (kvkk.Period{Years: 10}) || p.Anchor != "withdrawn_or_erased" || p.Method != "hard_delete" ||
 		p.OwnerModule != "consent" || p.Target != "terms_acceptances" || p.LegalApproved {
 		t.Fatalf("terms_acceptance = %+v, want 10 years after the erasure, hard delete, unapproved", p)
+	}
+}
+
+// TestAuditLogRetention_TenYears (BE-278): the seeded period of the audit
+// log is 10 years, still unapproved (T-35), and the signed daily roots are
+// not kept shorter than the rows they prove.
+func TestAuditLogRetention_TenYears(t *testing.T) {
+	t.Parallel()
+	seed := seedPolicies(t)
+	events, roots := seed[audit.PolicyEvents], seed[audit.PolicyRoots]
+	if events.Period != (kvkk.Period{Years: 10}) || events.Anchor != "created_at" || events.Method != "hard_delete" ||
+		events.OwnerModule != "audit" || events.Target != "audit_events" || !events.Enabled || events.LegalApproved {
+		t.Fatalf("audit_events = %+v, want 10 years after the event, hard delete, enabled, unapproved", events)
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	if roots.Period.Duration(now) < events.Period.Duration(now) {
+		t.Fatalf("audit_roots is kept %s, shorter than audit_events (%s)", roots.Period, events.Period)
 	}
 }
 

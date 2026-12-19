@@ -64,7 +64,7 @@ func TestSchema_RetentionSeedComplete(t *testing.T) {
 		"outbox_published":             "7 days published_at hard_delete outbox platform",
 		"webhook_payload":              "90 days created_at null_columns webhook_inbox platform",
 		"idempotency":                  "24:00:00 expires_at hard_delete idempotency_keys platform",
-		"audit_events":                 "2 years created_at hard_delete audit_events audit",
+		"audit_events":                 "10 years created_at hard_delete audit_events audit", // 000220 (BE-278)
 		"audit_roots":                  "10 years created_at hard_delete audit_daily_roots audit",
 		"files_orphan":                 "24:00:00 created_at file_delete files:* files",
 		"consent_proof":                "3 years withdrawn_or_erased hard_delete consents, iys_submissions consent",

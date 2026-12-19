@@ -48,9 +48,10 @@ import (
 // modules follow their own policies, now anchored at the erasure: the
 // consents given at registration (consent_proof, 3 years) and the terms of
 // use acceptance (terms_acceptance, 10 years) are kept as proof, the audit
-// rows 2 years (audit_events; the account's UUID only), the e-mail delivery
-// rows 12 months (notification_delivery). Each batch writes one
-// destruction_logs row (method anonymize) in its own transaction.
+// rows 10 years (audit_events; the account's UUID, the IP address and the
+// User-Agent of the request), the e-mail delivery rows 12 months
+// (notification_delivery). Each batch writes one destruction_logs row
+// (method anonymize) in its own transaction.
 
 // Names and defaults of the cleanup.
 const (

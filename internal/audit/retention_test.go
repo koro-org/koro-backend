@@ -11,10 +11,12 @@ import (
 	"koro/internal/platform/privacy"
 )
 
-// TestSweeper_AuditEvents (audit_events, 2 years; BE-057): unapproved, the
-// sweep counts the chained rows of the days past the period; approved, it
-// deletes them day by day up to their roots and the chain stays
-// verifiable from the newest purged root; unchained and young rows stay.
+// TestSweeper_AuditEvents (audit_events, 10 years; BE-057, BE-278): nothing
+// is due before the period; after it, unapproved, the sweep counts the
+// chained rows of the days past the period; approved, it deletes them day
+// by day up to their roots and the chain stays verifiable from the newest
+// purged root, which audit_roots (10 years as well) keeps; unchained and
+// young rows stay.
 func TestSweeper_AuditEvents(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -31,8 +33,18 @@ func TestSweeper_AuditEvents(t *testing.T) {
 	e.logN(t, ctx, 2, "identity.session.create", authztest.ID("student"), nil) // after the root
 	e.chain(t)
 
-	later := t0.AddDate(2, 0, 3) // the day0 root is past the 2-year period
-	p := privacy.RetentionPolicy{Code: audit.PolicyEvents, Retention: later.Sub(later.AddDate(-2, 0, 0))}
+	years := func(code string, now time.Time) privacy.RetentionPolicy {
+		return privacy.RetentionPolicy{Code: code, Retention: now.Sub(now.AddDate(-10, 0, 0))}
+	}
+	early := t0.AddDate(9, 11, 0) // inside the 10 years: approved, the sweep still deletes nothing
+	p := years(audit.PolicyEvents, early)
+	p.LegalApproved = true
+	if res, err := e.m.Sweeper.Sweep(ctx, p, early); err != nil || res.Count != 0 {
+		t.Fatalf("sweep inside the period = %+v, %v", res, err)
+	}
+
+	later := t0.AddDate(10, 0, 3) // the day0 root is past the 10-year period
+	p = years(audit.PolicyEvents, later)
 	res, err := e.m.Sweeper.Sweep(ctx, p, later)
 	if err != nil || res.Count != 3 || res.Table != "audit_events" {
 		t.Fatalf("dry run = %+v, %v; want the 3 rows of day0", res, err)
@@ -46,6 +58,13 @@ func TestSweeper_AuditEvents(t *testing.T) {
 	}
 	if rows := e.chained(t); len(rows) != 2 || *rows[0].ChainSeq != 4 {
 		t.Fatalf("chained rows after the purge = %d", len(rows))
+	}
+	// The day0 root is past its own 10 years too, but the verification
+	// starts there: it stays.
+	roots := years(audit.PolicyRoots, later)
+	roots.LegalApproved = true
+	if res, err := e.m.Sweeper.Sweep(ctx, roots, later); err != nil || res.Count != 0 {
+		t.Fatalf("sweep of the starting root = %+v, %v", res, err)
 	}
 	// The chain goes on from the root: a new row links and verifies.
 	e.clk.Set(later)

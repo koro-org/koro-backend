@@ -240,9 +240,9 @@ func runStoreContract(t *testing.T, newStore storeFactory) {
 
 // runRetentionContract checks the retention primitives (BE-057): which
 // days a purge may reach, what it would delete, and the purge itself. The
-// days are three years back from the real date: the GORM store's
-// audit_purge_until refuses a day inside the 2-year window of the
-// database clock.
+// days are eleven years back from the real date: the GORM store's
+// audit_purge_until refuses a day inside the 10-year window of the
+// database clock (audit_events, 000220).
 func runRetentionContract(t *testing.T, newStore storeFactory) {
 	t.Helper()
 	t.Run("retention: purge by day up to the roots", func(t *testing.T) {
@@ -276,7 +276,7 @@ func runRetentionContract(t *testing.T, newStore storeFactory) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		dayA := civil.Today(time.Now()).AddDays(-3 * 366)
+		dayA := civil.Today(time.Now()).AddDays(-11 * 366)
 		dayB := dayA.AddDays(1)
 		for _, r := range []audit.DailyRoot{{Day: dayA, LastChainSeq: 2, RootHash: hashes[1]}, {Day: dayB, LastChainSeq: 3, RootHash: hashes[2]}} {
 			r.Signature, r.KeyID, r.ExternalRef, r.CreatedAt = []byte("sig"), "k1", "audit-roots/"+r.Day.String()+".json", time.Now()

@@ -19,7 +19,7 @@ outbox                      personal  platform      exempt:payload holds IDs onl
 webhook_inbox               personal  platform      exempt:provider payloads; nulled after 90 days, rows deleted after 2 years (webhook_payload/row)
 idempotency_keys            personal  platform      exempt:stored responses expire after 24 hours (idempotency)
 # audit (append-only hash chain: rows keep the tombstone UUID, never erased)
-audit_events                personal  audit         exempt:append-only hash chain; actor stays the tombstone UUID, purged after 2 years (audit_events)
+audit_events                personal  audit         exempt:append-only hash chain; actor stays the tombstone UUID, purged after 10 years (audit_events, 000220)
 audit_daily_roots           none      audit         -
 # files
 files                       personal  files         provider:files

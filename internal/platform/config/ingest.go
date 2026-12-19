@@ -116,22 +116,23 @@ type Ingest struct {
 	SocialProvider string `env:"INGEST_SOCIAL_PROVIDER" envDefault:"off"`
 	// SocialInstagramChain lists the providers tried in order for an
 	// Instagram account (INGEST_SOCIAL_INSTAGRAM_CHAIN, comma separated;
-	// SocialProviders): empty, Instagram is not read. The default is
-	// Business Discovery first (free, professional accounts only), Apify
-	// for the rest (BE-222); a provider without its settings is left out
-	// of the chain at start (said in the log). fake is a development
-	// provider (never in staging or prod).
+	// SocialProviders). "off" alone: Instagram is not read; empty is the
+	// default, not off (every chain; BE-275). The default is Business
+	// Discovery first (free, professional accounts only), Apify for the
+	// rest (BE-222); a provider without its settings is left out of the
+	// chain at start (said in the log). fake is a development provider
+	// (never in staging or prod).
 	SocialInstagramChain string `env:"INGEST_SOCIAL_INSTAGRAM_CHAIN" envDefault:"graph_discovery,apify"`
 	// SocialXChain lists the providers tried in order for an X account
 	// (INGEST_SOCIAL_X_CHAIN; XProviders; BE-224): xapi, the official API
 	// (pay per use), the default; twitterapiio, its third-party backup, also
-	// needs TwitterAPIIOEnabled. Empty: X is not read.
+	// needs TwitterAPIIOEnabled. "off" alone: X is not read.
 	SocialXChain string `env:"INGEST_SOCIAL_X_CHAIN" envDefault:"xapi"`
 	// SocialFacebookChain lists the providers tried in order for a Facebook
 	// page's posts (INGEST_SOCIAL_FACEBOOK_CHAIN; FacebookProviders; BE-224):
 	// apify, the default. graph_ppca (Meta's Page Public Content Access) is a
 	// name without an adapter until Meta approves Koro's app: left out of the
-	// chain (said at start).
+	// chain (said at start). "off" alone: the posts are not read.
 	SocialFacebookChain string `env:"INGEST_SOCIAL_FACEBOOK_CHAIN" envDefault:"apify"`
 	// SocialFacebookEvents selects what reads the events a Facebook page hosts
 	// (INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER; FacebookEventProviders;
@@ -271,7 +272,9 @@ const (
 	SocialProviderXAPI           = "xapi"
 	SocialProviderTwitterAPIIO   = "twitterapiio"
 	SocialProviderGraphPPCA      = "graph_ppca"
-	SocialProviderOff            = "off" // INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER
+	// SocialProviderOff turns a platform off: alone in a chain (BE-275), or
+	// in INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER. It has no constructor.
+	SocialProviderOff = "off"
 )
 
 // SocialProviders lists the accepted names of INGEST_SOCIAL_INSTAGRAM_CHAIN;
@@ -318,13 +321,13 @@ var (
 // SocialEnabled is INGEST_SOCIAL_PROVIDER=on.
 func (g Ingest) SocialEnabled() bool { return g.SocialProvider == "on" }
 
-// SocialChain is INGEST_SOCIAL_INSTAGRAM_CHAIN parsed (a copy; empty: off).
+// SocialChain is INGEST_SOCIAL_INSTAGRAM_CHAIN parsed (a copy; none: off).
 func (g Ingest) SocialChain() []string { return append([]string(nil), g.socialChain...) }
 
-// XChain is INGEST_SOCIAL_X_CHAIN parsed (a copy; empty: off).
+// XChain is INGEST_SOCIAL_X_CHAIN parsed (a copy; none: off).
 func (g Ingest) XChain() []string { return append([]string(nil), g.xChain...) }
 
-// FacebookChain is INGEST_SOCIAL_FACEBOOK_CHAIN parsed (a copy; empty: off).
+// FacebookChain is INGEST_SOCIAL_FACEBOOK_CHAIN parsed (a copy; none: off).
 func (g Ingest) FacebookChain() []string { return append([]string(nil), g.facebookChain...) }
 
 // SocialImagesEnabled is INGEST_SOCIAL_IMAGES resolved for APP_ENV. The
@@ -332,16 +335,22 @@ func (g Ingest) FacebookChain() []string { return append([]string(nil), g.facebo
 func (g Ingest) SocialImagesEnabled() bool { return g.socialImagesOn }
 
 // parseSocialChain reads a comma separated chain: names of known, each once,
-// none of development in a prod-like environment.
+// none of development in a prod-like environment; or off alone, no provider.
+// An empty setting never gets here: it is the default (envDefault).
 func parseSocialChain(c Common, key, s string, known []string) ([]string, error) {
+	if strings.EqualFold(strings.TrimSpace(s), SocialProviderOff) {
+		return nil, nil
+	}
 	var out []string
 	for _, n := range strings.Split(s, ",") {
 		n = strings.ToLower(strings.TrimSpace(n))
 		switch {
 		case n == "":
 			continue
+		case n == SocialProviderOff:
+			return nil, fmt.Errorf("%s: off stands alone, not in a chain", key)
 		case !slices.Contains(known, n):
-			return nil, fmt.Errorf("%s: %q is not %s", key, n, orList(known))
+			return nil, fmt.Errorf("%s: %q is not %s (or off alone)", key, n, orList(known))
 		case slices.Contains(out, n):
 			return nil, fmt.Errorf("%s: %s twice", key, n)
 		case n == SocialProviderFake && c.ProdLike():

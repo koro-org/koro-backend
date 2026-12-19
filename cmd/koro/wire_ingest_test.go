@@ -204,7 +204,7 @@ func TestWire_IngestSocialProvidersLeftOutWithoutSettings(t *testing.T) {
 // feed; xapi with its token reads X; twitterapiio needs its own switch besides
 // its key and its place in the chain; the Apify token alone reads Facebook's
 // posts and events; graph_ppca waits for Meta and is left out; off turns the
-// events off; nothing is built without the language model.
+// events, or a platform's chain, off (BE-275); nothing is built without the language model.
 func TestWire_IngestXAndFacebookProviders(t *testing.T) {
 	t.Parallel()
 	const key = "test-token-not-a-real-one"
@@ -221,6 +221,8 @@ func TestWire_IngestXAndFacebookProviders(t *testing.T) {
 			"xapi_twitterapiio", "", ""},
 		{"apify", []string{"INGEST_APIFY_TOKEN", key}, "", "apify", "apify"},
 		{"events off", []string{"INGEST_APIFY_TOKEN", key, "INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", "off"}, "", "apify", ""},
+		{"chains off", []string{"INGEST_APIFY_TOKEN", key, "INGEST_X_BEARER_TOKEN", key, "INGEST_SOCIAL_X_CHAIN", "off",
+			"INGEST_SOCIAL_FACEBOOK_CHAIN", "off"}, "", "", "apify"},
 		{"ppca alone", []string{"INGEST_APIFY_TOKEN", key, "INGEST_SOCIAL_FACEBOOK_CHAIN", "graph_ppca"}, "", "", "apify"},
 	} {
 		env := map[string]string{"APP_ENV": "dev", "INGEST_SOCIAL_PROVIDER": "on"}

@@ -222,6 +222,40 @@ func TestIngest_SocialSwitchChainAndPoll(t *testing.T) {
 	}
 }
 
+// TestIngest_SocialChainOff (BE-275): off alone empties a platform's chain
+// and leaves the others; an empty setting is the default, not off; off beside
+// a provider is an error that names the key.
+func TestIngest_SocialChainOff(t *testing.T) {
+	t.Parallel()
+	for _, p := range []struct {
+		key, def string
+		chain    func(config.Ingest) []string
+	}{
+		{"INGEST_SOCIAL_INSTAGRAM_CHAIN", "graph_discovery,apify", config.Ingest.SocialChain},
+		{"INGEST_SOCIAL_X_CHAIN", "xapi", config.Ingest.XChain},
+		{"INGEST_SOCIAL_FACEBOOK_CHAIN", "apify", config.Ingest.FacebookChain},
+	} {
+		for v, want := range map[string]string{"off": "", " OFF ": "", "": p.def} {
+			c, err := config.Load[ingestOnly](ingestEnv(p.key, v))
+			if err != nil {
+				t.Fatalf("%s=%q: %v", p.key, v, err)
+			}
+			if got := strings.Join(p.chain(c.Ingest), ","); got != want {
+				t.Errorf("%s=%q: chain %q, want %q", p.key, v, got, want)
+			}
+			if all := len(c.Ingest.SocialChain()) + len(c.Ingest.XChain()) + len(c.Ingest.FacebookChain()); want == "" &&
+				all != 4-len(strings.Split(p.def, ",")) {
+				t.Errorf("%s=%q changed another platform's chain", p.key, v)
+			}
+		}
+		for _, v := range []string{"off," + p.def, p.def + ",off"} {
+			if _, err := config.Load[ingestOnly](ingestEnv(p.key, v)); err == nil || !strings.Contains(err.Error(), p.key+": off") {
+				t.Errorf("%s=%q: err = %v, want it to refuse off in a chain", p.key, v, err)
+			}
+		}
+	}
+}
+
 // TestIngest_SocialProviderSettings (BE-222): Apify's actor, price per
 // 1,000 results and run timeout have defaults (the published Free plan
 // price, the post scraper, 5m); the price is parsed without a float; the

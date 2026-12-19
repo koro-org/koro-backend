@@ -256,6 +256,9 @@ const (
 	// it was (BE-250). The source may bring it back; an admin's or a
 	// requester's hide it never undoes.
 	HiddenBySource HiddenReason = "source_withdrawn"
+	// HiddenBySourceCancellation: an explicit cancellation of an event
+	// that was public. A withdrawal of a queued event never carries it.
+	HiddenBySourceCancellation HiddenReason = "source_cancelled"
 )
 
 // Category is imported_events.category: the events.category values (an

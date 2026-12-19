@@ -632,7 +632,7 @@ type reading struct {
 	reader  string // who read them (logs)
 	// gone and series are what a structured source says no longer takes place
 	// (Parsed.Gone, Parsed.Series; BE-250).
-	gone   map[string]time.Time
+	gone   map[string]withdrawal
 	series map[string]dateSpan
 }
 
@@ -731,9 +731,9 @@ func (s *service) sinkCandidates(ctx context.Context, src Source, docs []Documen
 // leave notes that the event id is on a day outside the window.
 func (r *reading) leave(id string, start time.Time) {
 	if r.gone == nil {
-		r.gone = map[string]time.Time{}
+		r.gone = map[string]withdrawal{}
 	}
-	r.gone[id] = start
+	r.gone[id] = withdrawal{start: start}
 }
 
 // candidateStart is the start a structured candidate states.

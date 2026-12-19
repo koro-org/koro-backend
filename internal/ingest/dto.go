@@ -229,6 +229,10 @@ func toAdminEventDTO(v EventView) AdminImportedEventDTO {
 	}
 	if e.HiddenReason != nil {
 		d.HiddenReason = string(*e.HiddenReason)
+		if withdrawn(e) {
+			// Both source reasons have the same moderation and restoration rules.
+			d.HiddenReason = string(HiddenBySource)
+		}
 	}
 	if e.RejectReason != nil {
 		d.RejectReason = string(*e.RejectReason)

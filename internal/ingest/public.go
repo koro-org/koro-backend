@@ -230,13 +230,11 @@ func hostOf(raw string) string {
 	return u.Hostname()
 }
 
-// publicEvent reads an event the public surface shows: imported and within
-// its retention. An event that is over stays readable ("Sona erdi",
+// retainedEvent checks expiry. An event that is over stays readable ("Sona erdi",
 // EventView.Ended; BE-242) until expires_at, when ingest.purge_expired
 // deletes it: a row the job has not reached yet is already 404, so the read
-// never lengthens the retention. Anything else is 404 (hidden, rejected,
-// promoted, waiting for review).
-func (s *service) publicEvent(ctx context.Context, id uuid.UUID) (ImportedEvent, error) {
+// never lengthens the retention. The caller checks visibility.
+func (s *service) retainedEvent(ctx context.Context, id uuid.UUID) (ImportedEvent, error) {
 	e, err := s.d.Store.GetEvent(ctx, id)
 	switch {
 	case errors.Is(err, errNotFound):
@@ -244,7 +242,7 @@ func (s *service) publicEvent(ctx context.Context, id uuid.UUID) (ImportedEvent,
 	case err != nil:
 		return ImportedEvent{}, err
 	}
-	if e.Status != StatusImported || !e.ExpiresAt.After(s.now()) {
+	if !e.ExpiresAt.After(s.now()) {
 		return ImportedEvent{}, ErrNotFound
 	}
 	return e, nil
@@ -255,9 +253,15 @@ func (s *service) GetImportedEvent(ctx context.Context, a authz.Actor, id uuid.U
 	if err := authz.Can(ctx, a, authz.IngestImportedEventRead, catalog); err != nil {
 		return EventView{}, err
 	}
-	e, err := s.publicEvent(ctx, id)
+	e, err := s.retainedEvent(ctx, id)
 	if err != nil {
 		return EventView{}, err
+	}
+	if sourceCancelled(e) {
+		return EventView{}, ErrSourceCancelled
+	}
+	if e.Status != StatusImported {
+		return EventView{}, ErrNotFound
 	}
 	v, err := s.views(ctx, []ImportedEvent{e}, false)
 	if err != nil {
@@ -279,10 +283,14 @@ func (s *service) RequestRemoval(ctx context.Context, a authz.Actor, id uuid.UUI
 	if !slices.Contains(RemovalReasons(), reason) {
 		return problem.Field("body.reason", "unknown reason")
 	}
-	if _, err := s.publicEvent(ctx, id); err != nil {
+	current, err := s.retainedEvent(ctx, id)
+	if err != nil {
 		return err
 	}
-	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	if current.Status != StatusImported {
+		return ErrNotFound
+	}
+	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		e, err := s.d.Store.LockEvent(ctx, id)
 		if errors.Is(err, errNotFound) {
 			return ErrNotFound
@@ -290,7 +298,8 @@ func (s *service) RequestRemoval(ctx context.Context, a authz.Actor, id uuid.UUI
 		if err != nil {
 			return err
 		}
-		if e.Status != StatusImported {
+		// A removal that raced a cancellation also removes the public notice.
+		if e.Status != StatusImported && !sourceCancelled(e) {
 			return nil // hidden meanwhile: the request is already met
 		}
 		hr := HiddenByRequest

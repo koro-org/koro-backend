@@ -121,7 +121,7 @@ func hostedEvents(page Page, p Platform, handle string, events []HostedEvent) Pa
 		}
 		record := recordID(recordItem, ev.ExternalID)
 		if ev.Canceled {
-			set.withdraw(record, time.Time{})
+			set.withdraw(record, cancellation(ev.Title, icalMoment{t: ev.StartsAt}.local().Date))
 			continue
 		}
 		e := structuredEvent{URL: ev.URL, Title: ev.Title, Start: icalMoment{t: ev.StartsAt}.local(), Location: ev.Place,

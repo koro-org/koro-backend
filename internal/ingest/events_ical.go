@@ -271,8 +271,19 @@ func icalEvents(p Page) Parsed {
 	for _, v := range evs {
 		series, record := ids.of(v, span.zones)
 		single := len(v["RECURRENCE-ID"]) > 0
-		if cancelled || v.off() {
-			set.withdraw(record, time.Time{})
+		private := v.private()
+		if private || cancelled || strings.EqualFold(v.text("STATUS"), "CANCELLED") {
+			var w withdrawal
+			if !private {
+				start, ok := span.zones.time(v.line("DTSTART"))
+				switch {
+				case v.line("DTSTART").value == "":
+					w = cancellation(v.text("SUMMARY"), "")
+				case ok && !start.unsure:
+					w = cancellation(v.text("SUMMARY"), start.local().Date)
+				}
+			}
+			set.withdraw(record, w)
 			if !single && series != "" {
 				whole[series] = span.to
 			}
@@ -289,7 +300,7 @@ func icalEvents(p Page) Parsed {
 			whole[series] = oc.until
 		}
 		if len(oc.at) == 0 && !oc.repeats && !oc.refused {
-			set.withdraw(record, e.start.minute()) // outside the span: moved there, or the calendar's history
+			set.withdraw(record, withdrawal{start: e.start.minute()}) // outside the span: moved there, or the calendar's history
 		}
 		for _, m := range oc.at {
 			found = append(found, e.at(m, oc.repeats))
@@ -371,11 +382,10 @@ func (ids icalIDs) spans(whole map[string]time.Time, from time.Time, cut string)
 	return out
 }
 
-// off reports whether a VEVENT is cancelled, or no longer public (its owner
-// marks it private).
-func (v vevent) off() bool {
+// private takes precedence even if the same VEVENT also says CANCELLED.
+func (v vevent) private() bool {
 	class := strings.ToUpper(v.text("CLASS"))
-	return strings.EqualFold(v.text("STATUS"), "CANCELLED") || class == "PRIVATE" || class == "CONFIDENTIAL"
+	return class == "PRIVATE" || class == "CONFIDENTIAL"
 }
 
 // icalItem is a VEVENT as read: its facts and its own start and length.

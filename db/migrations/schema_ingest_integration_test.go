@@ -166,6 +166,26 @@ func TestSchema_Ingest(t *testing.T) {
 			}
 		}
 	}
+	// 000221: older withdrawals never gain a public cancellation notice.
+	// Rolling back loses the distinction but must not unhide an event.
+	const hide = "UPDATE imported_events SET status = 'hidden', hidden_reason = 'source_cancelled' WHERE status = 'imported'"
+	if _, err := owner.Exec(t.Context(), hide); err != nil {
+		t.Fatal(err)
+	}
+	const hidden = "SELECT count(*) FROM imported_events WHERE status = 'hidden' AND hidden_reason = 'source_withdrawn'"
+	run("000221_ingest_source_cancelled.down.sql")
+	if n := w.count(hidden); n == 0 {
+		t.Fatal("down lost the source withdrawal")
+	}
+	expectFail(t, w.d.Pool, []p1aCase{
+		{name: "cancellation on the old schema", sql: "UPDATE imported_events SET hidden_reason = 'source_cancelled' WHERE status = 'hidden'",
+			state: db.CodeCheckViolation, constraint: "imported_events_hidden_reason_chk"},
+	})
+	run("000221_ingest_source_cancelled.up.sql")
+	if n := w.count(hidden); n == 0 {
+		t.Fatal("up relabelled an old withdrawal")
+	}
+
 	// 000194's backfill: an event 000192 left waiting and a club source of
 	// before 000194.
 	run("000194_ingest_review_queue.down.sql")
@@ -197,7 +217,7 @@ func TestSchema_Ingest(t *testing.T) {
 	// The later ingest migrations go first: 000219's, 000203's and 000196's
 	// tables refer to imported_events and ingest_sources, 000195's columns to
 	// files.
-	run("000219_ingest_instagram_connections.down.sql", "000203_ingest_event_records.down.sql",
+	run("000221_ingest_source_cancelled.down.sql", "000219_ingest_instagram_connections.down.sql", "000203_ingest_event_records.down.sql",
 		"000196_ingest_social.down.sql", "000195_imported_event_public_fields.down.sql",
 		"000194_ingest_review_queue.down.sql", "000192_ingest_review_and_content_mismatch.down.sql",
 		"000187_create_ingest.down.sql")
@@ -209,6 +229,7 @@ func TestSchema_Ingest(t *testing.T) {
 		t.Fatal("down kept the imported_event policy")
 	}
 	run("000187_create_ingest.up.sql", "000192_ingest_review_and_content_mismatch.up.sql", "000194_ingest_review_queue.up.sql",
-		"000195_imported_event_public_fields.up.sql", "000196_ingest_social.up.sql", "000203_ingest_event_records.up.sql")
+		"000195_imported_event_public_fields.up.sql", "000196_ingest_social.up.sql", "000203_ingest_event_records.up.sql",
+		"000221_ingest_source_cancelled.up.sql")
 	check(t)
 }

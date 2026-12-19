@@ -34,10 +34,12 @@ func TestChanges_Gorm(t *testing.T) {
 	if err != nil || len(sources.Items) != 1 {
 		t.Fatalf("sources = %+v %v", sources, err)
 	}
+	const moved = "UID:1@k\nSUMMARY:Robotik Atölyesi\nDTSTART:20261127T150000Z"
 	for _, step := range []struct{ vevent, want string }{
 		{atolye, "2026-11-20 imported"},
-		{"UID:1@k\nSUMMARY:Robotik Atölyesi\nDTSTART:20261127T150000Z", "2026-11-27 imported"},
-		{atolye + "\nSTATUS:CANCELLED", "2026-11-27 hidden"},
+		{moved, "2026-11-27 imported"},
+		{moved + "\nSTATUS:CANCELLED", "2026-11-27 hidden:source_cancelled"},
+		{moved + "\nCLASS:PRIVATE", "2026-11-27 hidden:source_withdrawn"},
 		{atolye, "2026-11-20 imported"},
 	} {
 		fetch.Set(lumaFeed, calendar(step.vevent))
@@ -49,7 +51,7 @@ func TestChanges_Gorm(t *testing.T) {
 			t.Fatalf("%q: events = %d", step.vevent, n)
 		}
 		if n := pgCount(t, p, `SELECT count(*) FROM imported_events WHERE university_id = $1
-			AND to_char(starts_at, 'YYYY-MM-DD') || ' ' || status = $2`, uni, step.want); n != 1 {
+			AND to_char(starts_at, 'YYYY-MM-DD') || ' ' || status || coalesce(':' || hidden_reason, '') = $2`, uni, step.want); n != 1 {
 			t.Fatalf("%q: not %s", step.vevent, step.want)
 		}
 	}

@@ -117,10 +117,12 @@ func TestOptOut_SourceCannotBringBack(t *testing.T) {
 	}
 	withdrawn := s.storedEvent(t, &s.source.ID, 3, hide(ingest.HiddenBySource))
 	byAdmin := s.storedEvent(t, &s.source.ID, 4, hide(ingest.HiddenByAdmin))
+	cancelled := s.storedEvent(t, &s.source.ID, 5, hide(ingest.HiddenBySourceCancellation))
 	if out := s.optOut(t, ingest.PlatformInstagram, "robotik"); out.EventsHidden != 0 {
 		t.Errorf("events hidden = %d, none was public or waiting", out.EventsHidden)
 	}
-	for id, want := range map[uuid.UUID]ingest.HiddenReason{withdrawn.ID: ingest.HiddenByRequest, byAdmin.ID: ingest.HiddenByAdmin} {
+	for id, want := range map[uuid.UUID]ingest.HiddenReason{withdrawn.ID: ingest.HiddenByRequest,
+		cancelled.ID: ingest.HiddenByRequest, byAdmin.ID: ingest.HiddenByAdmin} {
 		if e := s.event(t, id); e.Status != ingest.StatusHidden || deref(e.HiddenReason) != want {
 			t.Errorf("event = %s %s, want hidden %s", e.Status, deref(e.HiddenReason), want)
 		}

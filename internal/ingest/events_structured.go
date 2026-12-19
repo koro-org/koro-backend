@@ -50,6 +50,7 @@ type structuredEvent struct {
 	// Record and Series identify the event in its source (identity.go); "" when
 	// the source gives no identifier.
 	Record, Series string
+	EventStatus    string // schema.org eventStatus, when stated
 }
 
 // eventTime is a local (Europe/Istanbul) date with an optional clock time.
@@ -77,13 +78,26 @@ func newEventSet(p Page) *eventSet { return &eventSet{page: p, seen: map[string]
 // title or a start, is dropped; one whose title says that it is off is noted
 // as gone).
 func (s *eventSet) add(e structuredEvent) {
-	title, off := offTitle(tidyTitle(e.Title))
-	if e.Title = title; e.Title == "" || e.Start.zero() {
+	rawTitle := tidyTitle(e.Title)
+	title, off := offTitle(rawTitle)
+	e.Title = title
+	if e.Record == "" && title != "" && !e.Start.zero() {
+		e.Record = recordOfDay(e.Start.Date, clip(title, maxStructTitle))
+	}
+	if off || offStatus(e.EventStatus) {
+		var w withdrawal
+		// A conflicting status, a postponement, or no identifying facts
+		// at a reusable URL cannot establish a cancellation.
+		if title != "" || !e.Start.zero() {
+			switch e.EventStatus {
+			case "", "EventCancelled", "https://schema.org/EventCancelled", "http://schema.org/EventCancelled":
+				w = cancellation(rawTitle, e.Start.Date)
+			}
+		}
+		s.withdraw(e.Record, w)
 		return
 	}
-	e.Record = cmp.Or(e.Record, recordOfDay(e.Start.Date, clip(e.Title, maxStructTitle)))
-	if off {
-		s.withdraw(e.Record, time.Time{})
+	if title == "" || e.Start.zero() {
 		return
 	}
 	if len(s.out.Events) >= maxItems {

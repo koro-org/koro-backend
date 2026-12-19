@@ -78,10 +78,7 @@ func jsonStructuredEvents(p Page, items []map[string]any) Parsed {
 				e.URL = sameHostURL(base, v)
 			}
 			e.Record = cmp.Or(recordID(recordItem, jsonID(m[sh.id])), ownRecord(p, e.URL))
-			if status, _ := m["eventStatus"].(string); offStatus(status) {
-				set.withdraw(cmp.Or(e.Record, recordOfDay(st.Date, tidyTitle(title))), time.Time{})
-				break
-			}
+			e.EventStatus, _ = m["eventStatus"].(string)
 			set.add(e)
 			break
 		}

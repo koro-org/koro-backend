@@ -1,10 +1,8 @@
 package ingest
 
 import (
-	"cmp"
 	"encoding/json"
 	"strings"
-	"time"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -39,10 +37,8 @@ func jsonLDEvents(p Page, root *html.Node) Parsed {
 				e.URL = sameHostURL(base, u)
 				e.Record = ownRecord(p, e.URL)
 			}
-			switch {
-			case off && (e.Record != "" || !e.Start.zero()):
-				set.withdraw(cmp.Or(e.Record, recordOfDay(e.Start.Date, tidyTitle(e.Title))), time.Time{})
-			case ok:
+			if off || ok {
+				e.EventStatus, _ = m["eventStatus"].(string)
 				set.add(e)
 			}
 		})

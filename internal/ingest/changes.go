@@ -22,8 +22,8 @@ import (
 //     that always said something else than another is not a change.
 //   - A change read for sure (a calendar, JSON-LD, a known list or page) is
 //     applied at once: another day, time, place or title updates the event, a
-//     cancellation hides it (hidden, source_withdrawn: 404 on the public
-//     surface, like every event that is gone). The source may bring it back.
+//     cancellation hides it (404, a distinct problem only if it was
+//     published and the cancellation explicit). The source may bring it back.
 //   - Doubt about the facts (a tentative date, a time the language model read
 //     but the text does not settle, a text that speaks of a cancellation)
 //     takes the event off the public list into the review queue
@@ -51,7 +51,12 @@ func listed(e ImportedEvent) bool {
 
 // withdrawn reports whether the source took the event off the public list.
 func withdrawn(e ImportedEvent) bool {
-	return e.Status == StatusHidden && e.HiddenReason != nil && *e.HiddenReason == HiddenBySource
+	return e.Status == StatusHidden && e.HiddenReason != nil &&
+		(*e.HiddenReason == HiddenBySource || *e.HiddenReason == HiddenBySourceCancellation)
+}
+
+func sourceCancelled(e ImportedEvent) bool {
+	return e.Status == StatusHidden && e.HiddenReason != nil && *e.HiddenReason == HiddenBySourceCancellation
 }
 
 // sameOccasion reports whether a record that names an event still speaks of
@@ -249,10 +254,10 @@ func (s *service) rewrite(ctx context.Context, src Source, old, next ImportedEve
 					return changeNone, err
 				}
 			}
-			if withdrawn(old) {
+			if withdrawn(old) && !sourceCancelled(old) {
 				return changeNone, nil // gone already: its source lists the other one
 			}
-			return changeWithdrawn, s.hideWithdrawn(ctx, src, old, "moved_onto_known")
+			return changeWithdrawn, s.hideWithdrawn(ctx, src, old, HiddenBySource, "moved_onto_known")
 		}
 		if maybe && next.Status == StatusImported {
 			hold(&next, []string{string(ReviewPossibleDuplicate)})
@@ -345,8 +350,8 @@ func (s *service) twin(ctx context.Context, old, next ImportedEvent) (twin *Impo
 
 // hideWithdrawn takes an event its source withdrew off the public list and
 // out of the review queue.
-func (s *service) hideWithdrawn(ctx context.Context, src Source, e ImportedEvent, why string) error {
-	if err := s.d.Store.SetEventStatus(ctx, e.ID, StatusHidden, ptr(HiddenBySource), nil); err != nil {
+func (s *service) hideWithdrawn(ctx context.Context, src Source, e ImportedEvent, reason HiddenReason, why string) error {
+	if err := s.d.Store.SetEventStatus(ctx, e.ID, StatusHidden, &reason, nil); err != nil {
 		return err
 	}
 	if err := s.unpublishPoster(ctx, authz.SystemActor(jobOf(src)), e); err != nil {
@@ -440,40 +445,64 @@ func keepUnconfirmed(rec, prev EventRecord, changed facts) EventRecord {
 // sweep withdraws the known events of a source that it says are gone: named
 // as such (gone), or an occurrence its series, read whole, no longer has.
 // An event any record of this run still states stays.
-func (s *service) sweep(ctx context.Context, src Source, b *recordBook, gone map[string]time.Time, series map[string]dateSpan) error {
+func (s *service) sweep(ctx context.Context, src Source, b *recordBook, gone map[string]withdrawal, series map[string]dateSpan) error {
 	if len(gone)+len(series) == 0 {
 		return nil
 	}
-	byKey := make(map[string]time.Time, len(gone))
-	for id, start := range gone {
-		byKey[string(b.recordKey(id))] = start
+	byKey := make(map[string]withdrawal, len(gone))
+	for id, w := range gone {
+		byKey[string(b.recordKey(id))] = w
 	}
-	spans := make(map[string]dateSpan, len(series))
+	type seriesState struct {
+		span   dateSpan
+		master withdrawal
+		opaque bool
+	}
+	spans := make(map[string]seriesState, len(series))
 	for id, span := range series {
-		spans[string(b.seriesKey(id))] = span
+		w, off := gone[id]
+		if !w.start.IsZero() {
+			// An out-of-window start belongs to its record, not the series.
+			w, off = withdrawal{}, false
+		}
+		w.day = "" // a recurring master gives the first date only
+		spans[string(b.seriesKey(id))] = seriesState{span, w, off && !w.cancelled}
 	}
 	for key, rec := range b.known {
-		if rec.Withdrawn || b.stated[rec.ImportedEventID] {
+		if b.stated[rec.ImportedEventID] {
 			continue
 		}
-		start, named := byKey[key]
-		switch span, whole := spans[string(rec.GroupKey)]; {
-		case named && !start.IsZero() && start.Equal(rec.StartsAt): // the same day as ever: it is only over
-			continue
-		case !named && (!whole || rec.GroupKey == nil || !span.holds(rec.StartsAt)):
-			continue
+		w, named := byKey[key]
+		group, whole := spans[string(rec.GroupKey)]
+		switch {
+		case named && group.opaque:
+			// A private series also hides any explicitly cancelled occurrence.
+			w = withdrawal{}
+		case !named:
+			if !whole || rec.GroupKey == nil || !group.span.holds(rec.StartsAt) {
+				continue
+			}
+			// EXDATE or a shortened rule is not an explicit cancellation.
+			w = group.master
 		}
-		if named && !start.IsZero() {
-			rec.StartsAt, rec.EndsAt = start, nil
+		if !w.start.IsZero() {
+			if w.start.Equal(rec.StartsAt) && !rec.Withdrawn {
+				continue // the same day as ever: it is only over
+			}
+			rec.StartsAt, rec.EndsAt = w.start, nil
 		}
-		if err := s.withdrawRecord(ctx, src, rec); err != nil {
+		cancelled := w.confirms(rec, s.loc)
+		if rec.Withdrawn && cancelled {
+			continue // no new evidence that it was ever public
+		}
+		if err := s.withdrawRecord(ctx, src, rec, cancelled); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *service) withdrawRecord(ctx context.Context, src Source, rec EventRecord) error {
+func (s *service) withdrawRecord(ctx context.Context, src Source, rec EventRecord, cancelled bool) error {
 	done := changeNone
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		e, err := s.d.Store.LockEvent(ctx, rec.ImportedEventID)
@@ -483,15 +512,27 @@ func (s *service) withdrawRecord(ctx context.Context, src Source, rec EventRecor
 		if err != nil {
 			return err
 		}
-		rec.Withdrawn, rec.SeenAt = true, s.now()
-		if err := s.d.Store.UpsertRecord(ctx, rec); err != nil {
-			return err
+		if !rec.Withdrawn {
+			rec.Withdrawn, rec.SeenAt = true, s.now()
+			if err := s.d.Store.UpsertRecord(ctx, rec); err != nil {
+				return err
+			}
+		} else if !sourceCancelled(e) {
+			return nil // preserve a moderator's decision on an unchanged record
+		}
+		if sourceCancelled(e) && !cancelled {
+			// A later private mark, postponement or move supersedes the notice.
+			done = changeWithdrawn
+			return s.hideWithdrawn(ctx, src, e, HiddenBySource, "withdrawn_by_source")
 		}
 		if !listed(e) || e.Ended(s.now()) {
 			return nil
 		}
 		done = changeWithdrawn
-		return s.hideWithdrawn(ctx, src, e, "withdrawn_by_source")
+		if cancelled && e.Status == StatusImported && sameDay(e.StartsAt, rec.StartsAt, s.loc) {
+			return s.hideWithdrawn(ctx, src, e, HiddenBySourceCancellation, "cancelled_by_source")
+		}
+		return s.hideWithdrawn(ctx, src, e, HiddenBySource, "withdrawn_by_source")
 	})
 	if err == nil {
 		s.count(done)

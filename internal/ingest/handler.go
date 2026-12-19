@@ -34,7 +34,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "getImportedEvent", Method: http.MethodGet, Path: "/imported-events/{imported_event_id}",
 		Summary: "Get an event collected from an official page",
 		Description: "An event that is over is still answered, with ended true, until its retention deletes it (7 days " +
-			"after its end by default); then, and for a hidden, rejected or promoted event, 404.",
+			"after its end by default). Until expiry, an explicit source cancellation of a published event returns " +
+			"404 ingest.source_cancelled without event data. Other hidden, rejected, promoted, pending or expired events return 404 ingest.not_found.",
 	}, op.Meta{Action: string(authz.IngestImportedEventRead), Surface: op.SurfacePublic}, h.getEvent)
 
 	op.Register(api, "ingest", huma.Operation{

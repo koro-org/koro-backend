@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -46,17 +47,60 @@ type dateSpan struct{ from, to time.Time }
 
 func (d dateSpan) holds(t time.Time) bool { return !t.Before(d.from) && !t.After(d.to) }
 
-// withdraw notes that the source names the event id but does not list it as
-// one that takes place: cancelled (start zero), or on a day the pipeline does
-// not take (start: that day).
-func (s *eventSet) withdraw(id string, start time.Time) {
+// A withdrawal hides the event. Only a positive cancellation signal may
+// tell a visitor why. Privacy changes, postponements and moves stay opaque.
+type withdrawal struct {
+	start     time.Time // only for a date outside the import window
+	cancelled bool
+	// The source may reuse a URL or an identifier for another event.
+	// These hints are compared in memory only, never persisted or displayed.
+	title, day string
+}
+
+// cancellation keeps only evidence that agrees. A postponed title beats a
+// conflicting cancellation flag; two markers in one title are ambiguous.
+func cancellation(title, day string) withdrawal {
+	clean, mark := markedTitle(tidyTitle(title))
+	if mark != "" && !cancelMark(mark) {
+		return withdrawal{}
+	}
+	if _, another := offTitle(clean); another {
+		return withdrawal{}
+	}
+	return withdrawal{cancelled: true, title: maskPersonalData(clip(clean, maxStructTitle)), day: day}
+}
+
+func cancelMark(mark string) bool {
+	word := textx.LowerTR(mark)
+	return strings.HasPrefix(word, "iptal") || strings.HasPrefix(word, "ıptal") || strings.HasPrefix(word, "cancel")
+}
+
+// confirms compares an explicit cancellation with the last statement of the
+// same record. A bare calendar UID is valid in a METHOD:CANCEL message.
+func (w withdrawal) confirms(rec EventRecord, loc *time.Location) bool {
+	if !w.cancelled || w.day != "" && w.day != rec.StartsAt.In(loc).Format(time.DateOnly) {
+		return false
+	}
+	if w.title == "" || w.title == rec.Title {
+		return true
+	}
+	// Similar titles may identify different editions. Ignore only spelling
+	// and punctuation differences, not a changed word or number.
+	key := textx.Slug(w.title, 0)
+	return key != "" && key == textx.Slug(rec.Title, 0)
+}
+
+func (s *eventSet) withdraw(id string, w withdrawal) {
 	if id == "" {
 		return
 	}
 	if s.out.Gone == nil {
-		s.out.Gone = map[string]time.Time{}
+		s.out.Gone = map[string]withdrawal{}
 	}
-	s.out.Gone[id] = start
+	if prev, ok := s.out.Gone[id]; ok && prev != w {
+		w = withdrawal{} // conflicting signals for one ID
+	}
+	s.out.Gone[id] = w
 }
 
 // parsed ends the page: an identifier two of its events share names neither
@@ -89,16 +133,16 @@ func ownPage(src Source, out *Parsed) {
 	for i := range out.Events {
 		out.Events[i].Record = id
 	}
-	for old, start := range out.Gone {
+	for old, w := range out.Gone {
 		delete(out.Gone, old)
-		out.Gone[id] = start
+		out.Gone[id] = w
 	}
 }
 
 // A title that says itself that the event is off: "İPTAL: …", "[Ertelendi] …",
 // "… (iptal edildi)". The word must stand apart (brackets, a colon, a dash): a
 // talk named "İptal Kültürü" is not cancelled.
-const offWord = `(?:[iıİ]ptal(?:\s+(?:ed[iıİ]ld[iıİ]|ed[iıİ]lm[iıİ]şt[iıİ]r|oldu))?|ertelend[iıİ]|ertelenm[iıİ]şt[iıİ]r|cancell?ed|postponed)`
+const offWord = `([iıİ]ptal(?:\s+(?:ed[iıİ]ld[iıİ]|ed[iıİ]lm[iıİ]şt[iıİ]r|oldu))?|ertelend[iıİ]|ertelenm[iıİ]şt[iıİ]r|cancell?ed|postponed)`
 
 var (
 	offPrefixRe = regexp.MustCompile(`(?i)^\s*(?:[\[(*]+\s*` + offWord + `\s*[\])*]+\s*[:!|–—-]*|` + offWord + `\s*[:!|–—-]+)\s*(\S.*)$`)
@@ -108,12 +152,20 @@ var (
 // offTitle returns a title without the mark that the event is cancelled or
 // postponed, and whether it had one.
 func offTitle(title string) (string, bool) {
-	for _, re := range []*regexp.Regexp{offPrefixRe, offSuffixRe} {
-		if m := re.FindStringSubmatch(title); m != nil {
-			return tidyTitle(m[1]), true
-		}
+	clean, mark := markedTitle(title)
+	return clean, mark != ""
+}
+
+// markedTitle separates the marker from the title so that "postponed"
+// never produces a cancellation notice, even for a talk about cancellation.
+func markedTitle(title string) (string, string) {
+	if m := offPrefixRe.FindStringSubmatch(title); m != nil {
+		return tidyTitle(m[3]), cmp.Or(m[1], m[2])
 	}
-	return title, false
+	if m := offSuffixRe.FindStringSubmatch(title); m != nil {
+		return tidyTitle(m[1]), cmp.Or(m[2], m[3])
+	}
+	return title, ""
 }
 
 // changeWords are the ways a text says that an event is off or has changed

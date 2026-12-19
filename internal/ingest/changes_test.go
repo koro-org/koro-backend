@@ -1,7 +1,6 @@
 package ingest_test
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -107,20 +106,23 @@ func TestChanges_ExactRecord(t *testing.T) {
 		return strings.Replace(atolye, "20261120T150000Z\nDTEND:20261120T170000Z", s, 1)
 	}
 	const gone = "Robotik Atölyesi|11-20 18:00|A Salonu|hidden:source_withdrawn"
+	const cancelled = "Robotik Atölyesi|11-20 18:00|A Salonu|hidden:source_cancelled"
 	for name, tc := range map[string]struct {
 		url         string
 		first, then ingest.Page
 		want        string
 	}{
-		"calendar: day":       {lumaFeed, calendar(atolye), calendar(at("20261127T150000Z")), "Robotik Atölyesi|11-27 18:00|A Salonu|imported"},
-		"calendar: time":      {lumaFeed, calendar(atolye), calendar(at("20261120T163000Z")), "Robotik Atölyesi|11-20 19:30|A Salonu|imported"},
-		"calendar: all day":   {lumaFeed, calendar(atolye), calendar(strings.Replace(at("20261120"), "DTSTART:", "DTSTART;VALUE=DATE:", 1)), "Robotik Atölyesi|11-20|A Salonu|imported"},
-		"calendar: place":     {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "A Salonu", "B Salonu", 1)), "Robotik Atölyesi|11-20 18:00|B Salonu|imported"},
-		"calendar: title":     {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Atölyesi", "Atölyesi 2", 1)), "Robotik Atölyesi 2|11-20 18:00|A Salonu|imported"},
-		"calendar: cancelled": {lumaFeed, calendar(atolye), calendar(atolye + "\nSTATUS:CANCELLED"), gone},
-		"calendar: private":   {lumaFeed, calendar(atolye), calendar(atolye + "\nCLASS:PRIVATE"), gone},
-		"calendar: title off": {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Robotik", "İPTAL: Robotik", 1)), gone},
-		"calendar: next year": {lumaFeed, calendar(atolye), calendar(at("20271120T150000Z")), gone},
+		"calendar: day":                        {lumaFeed, calendar(atolye), calendar(at("20261127T150000Z")), "Robotik Atölyesi|11-27 18:00|A Salonu|imported"},
+		"calendar: time":                       {lumaFeed, calendar(atolye), calendar(at("20261120T163000Z")), "Robotik Atölyesi|11-20 19:30|A Salonu|imported"},
+		"calendar: all day":                    {lumaFeed, calendar(atolye), calendar(strings.Replace(at("20261120"), "DTSTART:", "DTSTART;VALUE=DATE:", 1)), "Robotik Atölyesi|11-20|A Salonu|imported"},
+		"calendar: place":                      {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "A Salonu", "B Salonu", 1)), "Robotik Atölyesi|11-20 18:00|B Salonu|imported"},
+		"calendar: title":                      {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Atölyesi", "Atölyesi 2", 1)), "Robotik Atölyesi 2|11-20 18:00|A Salonu|imported"},
+		"calendar: cancelled":                  {lumaFeed, calendar(atolye), calendar(atolye + "\nSTATUS:CANCELLED"), cancelled},
+		"calendar: confidential and cancelled": {lumaFeed, calendar(atolye), calendar(atolye + "\nSTATUS:CANCELLED\nCLASS:CONFIDENTIAL"), gone},
+		"calendar: title postponed":            {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Robotik", "[ERTELENDİ] Robotik", 1)), gone},
+		"calendar: private":                    {lumaFeed, calendar(atolye), calendar(atolye + "\nCLASS:PRIVATE"), gone},
+		"calendar: title off":                  {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Robotik", "İPTAL: Robotik", 1)), cancelled},
+		"calendar: next year":                  {lumaFeed, calendar(atolye), calendar(at("20271120T150000Z")), gone},
 		"json-ld: day": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
 			ld("Robotik Atölyesi", "2026-11-27T18:00:00+03:00", "A Salonu", "EventRescheduled"), "Robotik Atölyesi|11-27 18:00|A Salonu|imported"},
 		"json-ld: time and place": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
@@ -128,7 +130,18 @@ func TestChanges_ExactRecord(t *testing.T) {
 		"json-ld: online": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
 			ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventMovedOnline"), "Robotik Atölyesi|11-20 18:00|online|imported"},
 		"json-ld: cancelled": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
-			ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventCancelled"), gone},
+			ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventCancelled"), cancelled},
+		"json-ld: day and title": {jsonLDPage, jsonLD(ldEvent("", "Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled")),
+			jsonLD(ldEvent("", "İPTAL: Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventCancelled")), cancelled},
+		"json-ld: rescheduled with cancellation marker": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
+			ld("İPTAL: Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventRescheduled"), gone},
+		"json-ld: reused URL": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
+			ld("Şiir Gecesi", "2026-11-27T18:00:00+03:00", "B Salonu", "EventCancelled"), gone},
+		"json-ld: conflicting signals": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
+			ld("Ertelendi: Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventCancelled"), gone},
+		"calendar: another edition":     {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Atölyesi", "Atölyesi 2", 1) + "\nSTATUS:CANCELLED"), gone},
+		"calendar: reused UID":          {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Robotik Atölyesi", "Şiir Gecesi", 1) + "\nSTATUS:CANCELLED"), gone},
+		"calendar: conflicting markers": {lumaFeed, calendar(atolye), calendar(strings.Replace(atolye, "Robotik Atölyesi", "İPTAL: Robotik Atölyesi (ertelendi)", 1)), gone},
 		"json-ld: postponed": {jsonLDPage, ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventScheduled"),
 			ld("Robotik Atölyesi", "2026-11-20T18:00:00+03:00", "A Salonu", "EventPostponed"), gone},
 	} {
@@ -152,8 +165,15 @@ func TestChanges_ExactRecord(t *testing.T) {
 				t.Fatalf("event = %+v", ev)
 			}
 			_, err := e.svc.GetImportedEvent(t.Context(), authz.Anonymous(), id)
-			if hidden := ev.Status == ingest.StatusHidden; hidden != errors.Is(err, ingest.ErrNotFound) {
-				t.Fatalf("public read = %v", err)
+			switch tc.want {
+			case gone:
+				problemtest.WantProblem(t, err, 404, "ingest.not_found")
+			case cancelled:
+				problemtest.WantProblem(t, err, 404, "ingest.source_cancelled")
+			default:
+				if err != nil {
+					t.Fatalf("public read = %v", err)
+				}
 			}
 			decision := "source_changed"
 			if ev.Status == ingest.StatusHidden {
@@ -173,8 +193,8 @@ func TestChanges_ExactRecord(t *testing.T) {
 			}
 			e.next(t, tc.url, tc.first)
 			e.want(t, "back", atolyeBefore)
-			if e.onlyEvent(t).ID != id {
-				t.Fatal("the event came back as another one")
+			if restored, err := e.svc.GetImportedEvent(t.Context(), authz.Anonymous(), id); err != nil || restored.Event.ID != id {
+				t.Fatalf("public read after restoration = %s, %v", restored.Event.ID, err)
 			}
 		})
 	}
@@ -211,6 +231,9 @@ func TestChanges_DecisionsStand(t *testing.T) {
 			_, err := e.svc.AdminRejectImportedEvent(t.Context(), admin(t), id, ingest.RejectNotAnEvent)
 			return err
 		}},
+		"reported as cancelled": {atolye, func(t *testing.T, e *env, _, id uuid.UUID) error {
+			return e.svc.RequestRemoval(t.Context(), authz.Anonymous(), id, ingest.RemovalCancelled)
+		}},
 		"removed on request": {atolye, func(t *testing.T, e *env, _, id uuid.UUID) error {
 			return e.svc.RequestRemoval(t.Context(), authz.Anonymous(), id, ingest.RemovalIncorrect)
 		}},
@@ -236,6 +259,8 @@ func TestChanges_DecisionsStand(t *testing.T) {
 			e.want(t, "moved", before...)
 			e.next(t, lumaFeed, calendar(atolye+"\nSTATUS:CANCELLED"))
 			e.want(t, "cancelled", before...)
+			_, err := e.svc.GetImportedEvent(t.Context(), authz.Anonymous(), e.onlyEvent(t).ID)
+			problemtest.WantProblem(t, err, 404, "ingest.not_found")
 			e.next(t, lumaFeed, moved)
 			e.want(t, "listed again", before...)
 			if d := e.decisions(); len(d) != 0 {
@@ -312,6 +337,7 @@ func TestChanges_Series(t *testing.T) {
 	const own = head + "RECURRENCE-ID;TZID=Europe/Istanbul:20261119T180000\n"
 	day := func(d, st string) string { return "Haftalık Buluşma|" + d + "|A Salonu|" + st }
 	const off = "hidden:source_withdrawn"
+	const cancelled = "hidden:source_cancelled"
 	all := []string{day("11-12 18:00", "imported"), day("11-19 18:00", "imported"), day("11-26 18:00", "imported"), day("12-03 18:00", "imported")}
 	oneGone := []string{all[0], day("11-19 18:00", off), all[2], all[3]}
 	for name, tc := range map[string]struct {
@@ -319,12 +345,14 @@ func TestChanges_Series(t *testing.T) {
 		want []string
 	}{
 		"excluded":      {[]string{series + "\nEXDATE;TZID=Europe/Istanbul:20261119T180000"}, oneGone},
-		"cancelled":     {[]string{series, own + "DTSTART;TZID=Europe/Istanbul:20261119T180000\nSTATUS:CANCELLED"}, oneGone},
+		"cancelled":     {[]string{series, own + "DTSTART;TZID=Europe/Istanbul:20261119T180000\nSTATUS:CANCELLED"}, []string{all[0], day("11-19 18:00", cancelled), all[2], all[3]}},
 		"moved":         {[]string{series, own + "DTSTART;TZID=Europe/Istanbul:20261120T190000"}, []string{all[0], day("11-20 19:00", "imported"), all[2], all[3]}},
 		"ends earlier":  {[]string{strings.Replace(series, "COUNT=4", "UNTIL=20261119T235959Z", 1)}, []string{all[0], all[1], day("11-26 18:00", off), day("12-03 18:00", off)}},
 		"another hour":  {[]string{strings.Replace(series, "T180000", "T190000", 1)}, []string{day("11-12 19:00", "imported"), day("11-19 19:00", "imported"), day("11-26 19:00", "imported"), day("12-03 19:00", "imported")}},
-		"all cancelled": {[]string{series + "\nSTATUS:CANCELLED"}, []string{day("11-12 18:00", off), day("11-19 18:00", off), day("11-26 18:00", off), day("12-03 18:00", off)}},
+		"all cancelled": {[]string{series + "\nSTATUS:CANCELLED"}, []string{day("11-12 18:00", cancelled), day("11-19 18:00", cancelled), day("11-26 18:00", cancelled), day("12-03 18:00", cancelled)}},
 
+		"private series with a cancelled exception": {[]string{series + "\nCLASS:PRIVATE", own + "DTSTART;TZID=Europe/Istanbul:20261119T180000\nSTATUS:CANCELLED"},
+			[]string{day("11-12 18:00", off), day("11-19 18:00", off), day("11-26 18:00", off), day("12-03 18:00", off)}},
 		"a rule not known":              {[]string{strings.Replace(series, "COUNT=4", "BYSETPOS=1", 1)}, all},
 		"an unread exception":           {[]string{series + "\nEXDATE;TZID=Uydurma:20261119T180000"}, all},
 		"an occurrence nobody can read": {[]string{series, "UID:s@k\nRECURRENCE-ID;TZID=Europe/Istanbul:20261119T180000"}, all},
@@ -503,7 +531,7 @@ func TestChanges_WithoutAnIdentifier(t *testing.T) {
 		want []string
 	}{
 		"time and place": {[]string{strings.NewReplacer("18:00-20:00", "19:00-21:00", "U-2", "U-3").Replace(film)}, []string{"FİLM GÖSTERİMİ|11-20 19:00|U-3|imported"}},
-		"cancelled":      {[]string{strings.Replace(film, `GÖSTERİMİ"`, `GÖSTERİMİ (İPTAL)"`, 1)}, []string{"FİLM GÖSTERİMİ|11-20 18:00|U-2|hidden:source_withdrawn"}},
+		"cancelled":      {[]string{strings.Replace(film, `GÖSTERİMİ"`, `GÖSTERİMİ (İPTAL)"`, 1)}, []string{"FİLM GÖSTERİMİ|11-20 18:00|U-2|hidden:source_cancelled"}},
 		"another day": {[]string{strings.Replace(film, "20 KASIM", "27 KASIM", 1)}, []string{
 			"FİLM GÖSTERİMİ|11-20 18:00|U-2|pending_review:source_changed", "FİLM GÖSTERİMİ|11-27 18:00|U-2|imported"}},
 		"one more day": {[]string{film, strings.Replace(film, "20 KASIM", "27 KASIM", 1)}, []string{before, "FİLM GÖSTERİMİ|11-27 18:00|U-2|imported"}},

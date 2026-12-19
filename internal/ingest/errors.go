@@ -7,6 +7,9 @@ var (
 	// ErrNotFound: no such imported event, source or imported club (or not
 	// visible: a hidden event on the public surface).
 	ErrNotFound = problem.New(problem.NotFound, "ingest.not_found", "Not found")
+	// ErrSourceCancelled is only for the public detail of a previously
+	// published event, with no event data attached.
+	ErrSourceCancelled = problem.New(problem.NotFound, "ingest.source_cancelled", "Event cancelled at source")
 	// ErrSourceExists: another source has this URL.
 	ErrSourceExists = problem.New(problem.Conflict, "ingest.source_exists", "A source with this URL exists")
 	// ErrURLNotAllowed: the URL is not a public http(s) address the

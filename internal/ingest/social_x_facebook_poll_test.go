@@ -151,7 +151,7 @@ func TestSocialPoll_FacebookEventsNeedNoLanguageModel(t *testing.T) {
 	if e := evs["3000001"]; !e.StartsAt.Equal(at.Add(2*time.Hour)) || e.Status != ingest.StatusImported {
 		t.Errorf("a moved event = %+v", e)
 	}
-	if e := evs["3000002"]; e.Status != ingest.StatusHidden || deref(e.HiddenReason) != ingest.HiddenBySource {
+	if e := evs["3000002"]; e.Status != ingest.StatusHidden || deref(e.HiddenReason) != ingest.HiddenBySourceCancellation {
 		t.Errorf("a cancelled event = %+v", e)
 	}
 	if e := evs["3000003"]; e.Status != ingest.StatusPendingReview {

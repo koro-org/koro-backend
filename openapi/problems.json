@@ -1032,6 +1032,12 @@
     "type": "urn:koro:problem:ingest.quick_import_images_off"
   },
   {
+    "code": "ingest.source_cancelled",
+    "status": 404,
+    "title": "Event cancelled at source",
+    "type": "urn:koro:problem:ingest.source_cancelled"
+  },
+  {
     "code": "ingest.source_exists",
     "status": 409,
     "title": "A source with this URL exists",

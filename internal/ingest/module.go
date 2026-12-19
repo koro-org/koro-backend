@@ -361,6 +361,9 @@ type Deps struct {
 	// Social are the feeds of the social sources by platform (BE-221;
 	// INGEST_SOCIAL_<PLATFORM>_CHAIN). A platform without one is not read.
 	Social map[Platform]SocialFeed
+	// SocialEvents are the feeds of the platforms that state a page's events
+	// field by field (BE-224; INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER).
+	SocialEvents map[Platform]EventFeed
 	// Videos reads the YouTube channels' uploads (BE-262;
 	// INGEST_YOUTUBE_PROVIDER). nil → no API key: a channel's source is
 	// fetched as a feed and pauses on robots.txt (youtube_api_off).

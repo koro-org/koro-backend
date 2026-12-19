@@ -39,6 +39,10 @@ const (
 	// codeLinktreeOff: a Linktree page while reading them is off
 	// (Config.LinktreeEnabled): nothing was requested, the source pauses.
 	codeLinktreeOff = "linktree_off"
+	// codeProviderOff: no provider reads the platform of a social source (none
+	// is configured, or its key is missing; said at start): nothing was asked
+	// for. Not the source's failure: it runs once there is one.
+	codeProviderOff = "provider_off"
 )
 
 // TickResult summarises one fetch_due run.
@@ -365,7 +369,7 @@ func fetchErrorCode(err error) string {
 func (s *service) finishUnfetched(ctx context.Context, src Source, o Outcome, code string, pause *PausedReason) error {
 	now := s.now()
 	st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: o}, pause: pause,
-		noFault: code == codeExtractorOff || code == codeSpendCap}
+		noFault: code == codeExtractorOff || code == codeSpendCap || code == codeProviderOff}
 	if code != "" {
 		st.run.ErrorCode = &code
 	}
@@ -794,7 +798,7 @@ type dedupe struct {
 }
 
 func (s *service) webDedupe(src Source) dedupe {
-	if src.Adapter == AdapterRSS && src.ClubOrgID != nil {
+	if (src.Adapter == AdapterRSS || src.Adapter == AdapterFacebookEvents) && src.ClubOrgID != nil {
 		return dedupe{near: true, except: &src.ID}
 	}
 	return dedupe{}
@@ -1196,6 +1200,9 @@ func (s *service) newSource(in SourceInput, host string) Source {
 			interval = s.d.Config.ListInterval
 		case KindSocial:
 			interval = s.d.Config.SocialInterval
+			if in.Adapter == AdapterFacebookEvents {
+				interval = eventPageInterval
+			}
 		default:
 			interval = s.d.Config.EventsInterval
 		}

@@ -31,6 +31,8 @@ import (
 //	           without a key leaves it nil: no language model, fail closed (BE-216)
 //	social     nil → INGEST_SOCIAL_PROVIDER=on builds each platform's chain from
 //	           INGEST_SOCIAL_<PLATFORM>_CHAIN (socialFeeds; BE-221); tests preset fakes
+//	socialEvs  nil → the INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER adapter under the same
+//	           switch (facebookEventFeeds; BE-224)
 //	videos     nil → the INGEST_YOUTUBE_PROVIDER adapter (videoFeeds; BE-262); data_api
 //	           without a key leaves it nil: channels are feeds that robots.txt refuses
 //
@@ -54,6 +56,7 @@ type ingestWiring struct {
 	fetcher   ingest.Fetcher
 	extractor ingest.Extractor
 	social    map[ingest.Platform]ingest.SocialFeed
+	socialEvs map[ingest.Platform]ingest.EventFeed
 	videos    ingest.VideoFeed
 
 	mod ingest.Module
@@ -88,8 +91,9 @@ func extractors(cfg config.Ingest, log *slog.Logger) adapters[ingest.Extractor] 
 	}
 }
 
-// socialFeeds is the INGEST_SOCIAL_<PLATFORM>_CHAIN selection map (BE-221,
-// BE-222): each name builds one link of a platform's ingest.ChainFeed. A
+// socialFeeds is the INGEST_SOCIAL_INSTAGRAM_CHAIN selection map (BE-221,
+// BE-222; xFeeds and facebookFeeds are the other platforms'): each name builds
+// one link of the platform's ingest.ChainFeed. A
 // provider without its settings builds nil: it is left out of the chain
 // (said at start), so the default chain graph_discovery,apify runs on
 // Apify alone until Koro's Meta account is set. fake is the development
@@ -112,10 +116,7 @@ func socialFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.SocialFeed
 				log.Warn("INGEST_SOCIAL_INSTAGRAM_CHAIN names apify without INGEST_APIFY_TOKEN: left out of the chain")
 				return nil, nil
 			}
-			return ingest.NewApifyFeed(ingest.ApifyConfig{
-				Token: cfg.ApifyToken.Reveal(), Actor: cfg.ApifyActor, PricePer1000Micros: cfg.ApifyPricePer1000Micros(),
-				Timeout: cfg.ApifyTimeout, Wait: time.Minute,
-			})
+			return ingest.NewApifyFeed(apifyConfig(cfg, cfg.ApifyActor, cfg.SocialPrices().ApifyInstagram))
 		},
 	}
 }
@@ -142,24 +143,116 @@ func videoFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.VideoFeed] 
 	}
 }
 
-// socialChains builds the platforms' feeds when the social collection is
-// on: a chain per configured platform (Instagram for now). It is forced off
-// without a publishing extractor (the language model with its key; saha
-// testi B-03), said at start; ingest checks it again at every poll.
-func socialChains(cfg config.Ingest, extractor ingest.Extractor, log *slog.Logger) (map[ingest.Platform]ingest.SocialFeed, error) {
-	if !cfg.SocialEnabled() {
-		return nil, nil
+// xFeeds is the INGEST_SOCIAL_X_CHAIN selection map (BE-224): xapi is the
+// official API; twitterapiio, a third party's, needs its own switch besides its
+// key and its place in the chain. One without its settings is left out (nil),
+// said at start.
+func xFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.SocialFeed] {
+	return adapters[ingest.SocialFeed]{
+		config.SocialProviderFake: func() (ingest.SocialFeed, error) { return ingest.NewFakeFeed(config.SocialProviderFake), nil },
+		config.SocialProviderXAPI: func() (ingest.SocialFeed, error) {
+			if cfg.XBearerToken.IsZero() {
+				log.Warn("INGEST_SOCIAL_X_CHAIN names xapi without INGEST_X_BEARER_TOKEN: left out of the chain")
+				return nil, nil
+			}
+			p := cfg.SocialPrices()
+			return ingest.NewXFeed(ingest.XConfig{
+				BearerToken: cfg.XBearerToken.Reveal(), PostPricePer1000Micros: p.XPosts, UserPricePer1000Micros: p.XUsers,
+			})
+		},
+		config.SocialProviderTwitterAPIIO: func() (ingest.SocialFeed, error) {
+			switch {
+			case !cfg.TwitterAPIIOEnabled:
+				log.Warn("INGEST_SOCIAL_X_CHAIN names twitterapiio without INGEST_TWITTERAPIIO_ENABLED=true (not an " +
+					"official API): left out of the chain")
+				return nil, nil
+			case cfg.TwitterAPIIOKey.IsZero():
+				log.Warn("INGEST_SOCIAL_X_CHAIN names twitterapiio without INGEST_TWITTERAPIIO_API_KEY: left out of the chain")
+				return nil, nil
+			}
+			p := cfg.SocialPrices()
+			return ingest.NewTwitterAPIIOFeed(ingest.TwitterAPIIOConfig{APIKey: cfg.TwitterAPIIOKey.Reveal(),
+				PostPricePer1000Micros: p.TwitterAPIIOPosts, UserPricePer1000Micros: p.TwitterAPIIOUsers})
+		},
 	}
-	if extractor == nil || !extractor.Publishable() {
-		log.Warn("INGEST_SOCIAL_PROVIDER=on without a publishing extractor (claude with INGEST_ANTHROPIC_API_KEY): " +
-			"the social collection stays off")
+}
+
+// facebookFeeds is the INGEST_SOCIAL_FACEBOOK_CHAIN selection map (BE-224): a
+// page's posts. graph_ppca holds the place of Meta's Page Public Content Access:
+// no adapter until Meta approves Koro's app, left out of the chain.
+func facebookFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.SocialFeed] {
+	return adapters[ingest.SocialFeed]{
+		config.SocialProviderFake: func() (ingest.SocialFeed, error) { return ingest.NewFakeFeed(config.SocialProviderFake), nil },
+		config.SocialProviderApify: func() (ingest.SocialFeed, error) {
+			if cfg.ApifyToken.IsZero() {
+				log.Warn("INGEST_SOCIAL_FACEBOOK_CHAIN names apify without INGEST_APIFY_TOKEN: left out of the chain")
+				return nil, nil
+			}
+			return ingest.NewFacebookPostsFeed(apifyConfig(cfg, cfg.ApifyFacebookPostsActor, cfg.SocialPrices().ApifyFacebookPosts))
+		},
+		config.SocialProviderGraphPPCA: func() (ingest.SocialFeed, error) {
+			log.Warn("INGEST_SOCIAL_FACEBOOK_CHAIN names graph_ppca, which waits for Meta's Page Public Content Access " +
+				"approval: left out of the chain")
+			return nil, nil
+		},
+	}
+}
+
+// facebookEventFeeds is the INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER selection map
+// (BE-224): the events a page hosts; nil: none is read.
+func facebookEventFeeds(cfg config.Ingest, log *slog.Logger) adapters[ingest.EventFeed] {
+	return adapters[ingest.EventFeed]{
+		config.SocialProviderFake: func() (ingest.EventFeed, error) { return ingest.NewFakeEventFeed(), nil },
+		config.SocialProviderApify: func() (ingest.EventFeed, error) {
+			if cfg.ApifyToken.IsZero() {
+				log.Warn("INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER=apify without INGEST_APIFY_TOKEN: no page's events are read")
+				return nil, nil
+			}
+			return ingest.NewFacebookEventsFeed(apifyConfig(cfg, cfg.ApifyFacebookEventsActor, cfg.SocialPrices().ApifyFacebookEvents))
+		},
+		config.SocialProviderOff: func() (ingest.EventFeed, error) { return nil, nil },
+	}
+}
+
+// apifyConfig is one Apify actor's settings (the token and the timeout are
+// every actor's).
+func apifyConfig(cfg config.Ingest, actor string, price int64) ingest.ApifyConfig {
+	return ingest.ApifyConfig{Token: cfg.ApifyToken.Reveal(), Actor: actor, PricePer1000Micros: price,
+		Timeout: cfg.ApifyTimeout, Wait: time.Minute}
+}
+
+// socialRuns reports whether the social collection may run: it is on and the
+// extractor publishes (the language model with its key; saha testi B-03).
+// ingest checks it again at every poll.
+func socialRuns(cfg config.Ingest, extractor ingest.Extractor) bool {
+	return cfg.SocialEnabled() && extractor != nil && extractor.Publishable()
+}
+
+// socialChains builds the platforms' feeds when the social collection is
+// on: a chain per configured platform (Instagram, X, Facebook's posts). It is
+// forced off without a publishing extractor, said at start.
+func socialChains(cfg config.Ingest, extractor ingest.Extractor, log *slog.Logger) (map[ingest.Platform]ingest.SocialFeed, error) {
+	if !socialRuns(cfg, extractor) {
+		if cfg.SocialEnabled() {
+			log.Warn("INGEST_SOCIAL_PROVIDER=on without a publishing extractor (claude with INGEST_ANTHROPIC_API_KEY): " +
+				"the social collection stays off")
+		}
 		return nil, nil
 	}
 	out := map[ingest.Platform]ingest.SocialFeed{}
-	if names := cfg.SocialChain(); len(names) > 0 {
-		links := make([]ingest.SocialFeed, 0, len(names))
-		for _, n := range names {
-			f, err := socialFeeds(cfg, log).pick("INGEST_SOCIAL_INSTAGRAM_CHAIN", n)
+	for _, p := range []struct {
+		platform ingest.Platform
+		key      string
+		names    []string
+		feeds    adapters[ingest.SocialFeed]
+	}{
+		{ingest.PlatformInstagram, "INGEST_SOCIAL_INSTAGRAM_CHAIN", cfg.SocialChain(), socialFeeds(cfg, log)},
+		{ingest.PlatformX, "INGEST_SOCIAL_X_CHAIN", cfg.XChain(), xFeeds(cfg, log)},
+		{ingest.PlatformFacebook, "INGEST_SOCIAL_FACEBOOK_CHAIN", cfg.FacebookChain(), facebookFeeds(cfg, log)},
+	} {
+		links := make([]ingest.SocialFeed, 0, len(p.names))
+		for _, n := range p.names {
+			f, err := p.feeds.pick(p.key, n)
 			if err != nil {
 				return nil, err
 			}
@@ -167,18 +260,31 @@ func socialChains(cfg config.Ingest, extractor ingest.Extractor, log *slog.Logge
 				links = append(links, f)
 			}
 		}
-		if len(links) > 0 {
-			chain, err := ingest.NewChainFeed(links...)
-			if err != nil {
-				return nil, err
-			}
-			out[ingest.PlatformInstagram] = chain
+		if len(links) == 0 {
+			log.Warn("INGEST_SOCIAL_PROVIDER=on without a provider for a platform: its sources end unsupported/provider_off",
+				"platform", string(p.platform), "key", p.key)
+			continue
 		}
-	}
-	if len(out) == 0 {
-		log.Warn("INGEST_SOCIAL_PROVIDER=on without a platform chain (INGEST_SOCIAL_INSTAGRAM_CHAIN): nothing is read")
+		chain, err := ingest.NewChainFeed(links...)
+		if err != nil {
+			return nil, err
+		}
+		out[p.platform] = chain
 	}
 	return out, nil
+}
+
+// socialEvents builds the feeds of the pages that state their events (BE-224:
+// Facebook's), under the same switch as socialChains.
+func socialEvents(cfg config.Ingest, extractor ingest.Extractor, log *slog.Logger) (map[ingest.Platform]ingest.EventFeed, error) {
+	if !socialRuns(cfg, extractor) {
+		return nil, nil
+	}
+	f, err := facebookEventFeeds(cfg, log).pick("INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", cfg.SocialFacebookEvents)
+	if err != nil || f == nil {
+		return nil, err
+	}
+	return map[ingest.Platform]ingest.EventFeed{ingest.PlatformFacebook: f}, nil
 }
 
 // ingestPrices is INGEST_LLM_PRICES as ingest's price table (BE-231).
@@ -236,6 +342,13 @@ func (w *ingestWiring) build(c *container) error {
 			return err
 		}
 	}
+	events := w.socialEvs
+	if events == nil {
+		var err error
+		if events, err = socialEvents(cfg, extractor, log); err != nil {
+			return err
+		}
+	}
 	videos := w.videos
 	if videos == nil {
 		name := cfg.YouTubeProvider
@@ -259,10 +372,11 @@ func (w *ingestWiring) build(c *container) error {
 			QuickImportImages: cfg.QuickImportImagesEnabled(), QuickImportOrgHourly: cfg.QuickImportOrgHourly,
 			QuickImportOrgDaily: cfg.QuickImportOrgDaily, QuickImportDailyBudget: cfg.QuickImportDailyBudget,
 			Prices: ingestPrices(cfg), MonthlySpendCap: cfg.MonthlySpendCapMicros(),
-			SocialEnabled: cfg.SocialEnabled() || w.social != nil, SocialImages: cfg.SocialImagesEnabled(),
+			SocialEnabled: cfg.SocialEnabled() || w.social != nil || w.socialEvs != nil, SocialImages: cfg.SocialImagesEnabled(),
 			SocialPoll: cfg.SocialPoll, YouTubeDailyQuota: cfg.YouTubeDailyQuota,
 		},
 		Social:         social,
+		SocialEvents:   events,
 		Videos:         videos,
 		EventRetention: c.retention("imported_event", cfg.EventRetention, 7*24*time.Hour),
 	}

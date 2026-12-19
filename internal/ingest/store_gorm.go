@@ -27,7 +27,8 @@ type gormStore struct{ orm *gorm.DB }
 const (
 	sourceCols = `id, kind, adapter, url, host, label, university_id, club_org_id, parent_id, interval_seconds, enabled,
 		paused_reason, next_run_at, etag, last_modified, content_hash, fail_count, zero_yield_runs, last_error,
-		last_status, last_yield, last_fetched_at, last_ok_at, club_verified, club_match_refused, club_match_decided, found_via, club_match_score, handle, provider_hint, cursor_at,
+		last_status, last_yield, last_fetched_at, last_ok_at, club_verified, club_match_refused, club_match_decided, found_via, club_match_score, handle, provider_hint,
+		platform_account_id, cursor_at,
 		created_at, updated_at`
 	runCols = `id, source_id, started_at, finished_at, outcome, http_status, bytes, found, created, updated, rejected,
 		input_tokens, output_tokens, error_code`
@@ -201,7 +202,7 @@ func (s gormStore) UpdateSource(ctx context.Context, r Source) error {
 		paused_reason = @paused, next_run_at = @next, etag = @etag, last_modified = @last_modified,
 		content_hash = @hash, fail_count = @fails, zero_yield_runs = @zero, last_error = @last_error,
 		last_status = @last_status, last_yield = @last_yield, last_fetched_at = @fetched, last_ok_at = @ok,
-		provider_hint = @hint, cursor_at = @cursor, club_verified = @verified,
+		provider_hint = @hint, platform_account_id = @account, cursor_at = @cursor, club_verified = @verified,
 		club_match_refused = @refused, club_match_decided = @decided
 		WHERE id = @id`, map[string]any{
 		"id": r.ID, "interval": r.IntervalSeconds, "enabled": r.Enabled, "paused": pausedArg(r.PausedReason),
@@ -209,7 +210,7 @@ func (s gormStore) UpdateSource(ctx context.Context, r Source) error {
 		"fails": r.FailCount, "zero": r.ZeroYieldRuns, "last_error": r.LastError, "last_status": r.LastStatus,
 		"last_yield": r.LastYield, "fetched": r.LastFetchedAt, "ok": r.LastOKAt, "hint": r.ProviderHint,
 		"cursor": r.CursorAt, "verified": r.ClubVerified, "refused": r.ClubMatchRefused,
-		"decided": r.ClubMatchDecided,
+		"decided": r.ClubMatchDecided, "account": r.PlatformAccountID,
 	})
 	if res.Error != nil {
 		return wrap("update source", res.Error)

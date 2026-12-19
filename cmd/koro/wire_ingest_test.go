@@ -200,6 +200,67 @@ func TestWire_IngestSocialProvidersLeftOutWithoutSettings(t *testing.T) {
 	}
 }
 
+// TestWire_IngestXAndFacebookProviders (BE-224): without keys no platform has a
+// feed; xapi with its token reads X; twitterapiio needs its own switch besides
+// its key and its place in the chain; the Apify token alone reads Facebook's
+// posts and events; graph_ppca waits for Meta and is left out; off turns the
+// events off; nothing is built without the language model.
+func TestWire_IngestXAndFacebookProviders(t *testing.T) {
+	t.Parallel()
+	const key = "test-token-not-a-real-one"
+	both := []string{"INGEST_SOCIAL_X_CHAIN", "xapi,twitterapiio", "INGEST_TWITTERAPIIO_API_KEY", key}
+	for _, tc := range []struct {
+		name            string
+		kv              []string
+		x, posts, event string // the feeds' names, "" none
+	}{
+		{"no keys", nil, "", "", ""},
+		{"x", []string{"INGEST_X_BEARER_TOKEN", key}, "xapi", "", ""},
+		{"twitterapiio not switched on", both, "", "", ""},
+		{"twitterapiio", append([]string{"INGEST_TWITTERAPIIO_ENABLED", "true", "INGEST_X_BEARER_TOKEN", key}, both...),
+			"xapi_twitterapiio", "", ""},
+		{"apify", []string{"INGEST_APIFY_TOKEN", key}, "", "apify", "apify"},
+		{"events off", []string{"INGEST_APIFY_TOKEN", key, "INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", "off"}, "", "apify", ""},
+		{"ppca alone", []string{"INGEST_APIFY_TOKEN", key, "INGEST_SOCIAL_FACEBOOK_CHAIN", "graph_ppca"}, "", "", "apify"},
+	} {
+		env := map[string]string{"APP_ENV": "dev", "INGEST_SOCIAL_PROVIDER": "on"}
+		for i := 0; i+1 < len(tc.kv); i += 2 {
+			env[tc.kv[i]] = tc.kv[i+1]
+		}
+		cfg, err := config.Load[struct {
+			config.Common
+			Ingest config.Ingest
+		}](env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		feeds, err := socialChains(cfg.Ingest, publishingExtractor{}, obs.Discard())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		events, err := socialEvents(cfg.Ingest, publishingExtractor{}, obs.Discard())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var x, posts, event string
+		if f := feeds[ingest.PlatformX]; f != nil {
+			x = f.Name()
+		}
+		if f := feeds[ingest.PlatformFacebook]; f != nil {
+			posts = f.Name()
+		}
+		if f := events[ingest.PlatformFacebook]; f != nil {
+			event = f.Name()
+		}
+		if x != tc.x || posts != tc.posts || event != tc.event {
+			t.Errorf("%s: x %q, posts %q, events %q", tc.name, x, posts, event)
+		}
+		if f, err := socialEvents(cfg.Ingest, nil, obs.Discard()); err != nil || f != nil {
+			t.Errorf("%s: events without a language model = %v %v", tc.name, f, err)
+		}
+	}
+}
+
 // TestWire_IngestPromotesThroughEvents (BE-210): over the real wiring a club
 // of an official list (directory.ClubImports) gets its imported event as a
 // suggestion, and its club_admin's promotion creates an ordinary events

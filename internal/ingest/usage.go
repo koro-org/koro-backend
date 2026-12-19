@@ -22,14 +22,7 @@ type UsagePurpose string
 const (
 	PurposeExtract     UsagePurpose = "extract"      // the pipeline's extraction of a fetched page
 	PurposeQuickImport UsagePurpose = "quick_import" // a club's quick import (BE-211)
-	PurposeSocial      UsagePurpose = "social"       // the social collection's runs (Apify; BE-221/222)
-)
-
-// Provider names of the ledger that are not an extractor's Name().
-const (
-	// ProviderApify is the social collection's scraper (BE-221/222 record
-	// its runs with their cost; the field is ready, nothing writes it yet).
-	ProviderApify = "apify"
+	PurposeSocial      UsagePurpose = "social"       // the social collection's provider calls (BE-221, BE-222, BE-224)
 )
 
 // Usage is one ingest_usage row. InputTokens are the uncached input tokens;

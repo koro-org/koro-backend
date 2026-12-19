@@ -122,6 +122,22 @@ type Ingest struct {
 	// of the chain at start (said in the log). fake is a development
 	// provider (never in staging or prod).
 	SocialInstagramChain string `env:"INGEST_SOCIAL_INSTAGRAM_CHAIN" envDefault:"graph_discovery,apify"`
+	// SocialXChain lists the providers tried in order for an X account
+	// (INGEST_SOCIAL_X_CHAIN; XProviders; BE-224): xapi, the official API
+	// (pay per use), the default; twitterapiio, its third-party backup, also
+	// needs TwitterAPIIOEnabled. Empty: X is not read.
+	SocialXChain string `env:"INGEST_SOCIAL_X_CHAIN" envDefault:"xapi"`
+	// SocialFacebookChain lists the providers tried in order for a Facebook
+	// page's posts (INGEST_SOCIAL_FACEBOOK_CHAIN; FacebookProviders; BE-224):
+	// apify, the default. graph_ppca (Meta's Page Public Content Access) is a
+	// name without an adapter until Meta approves Koro's app: left out of the
+	// chain (said at start).
+	SocialFacebookChain string `env:"INGEST_SOCIAL_FACEBOOK_CHAIN" envDefault:"apify"`
+	// SocialFacebookEvents selects what reads the events a Facebook page hosts
+	// (INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER; FacebookEventProviders;
+	// BE-224): apify (the default), off, or fake (development). Only sources of
+	// adapter facebook_events are read by it.
+	SocialFacebookEvents string `env:"INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER" envDefault:"apify"`
 	// SocialPoll is the cron of ingest.social_poll (Europe/Istanbul; R-006
 	// K-10: twice a day). Its runs must be at least an hour apart.
 	SocialPoll string `env:"INGEST_SOCIAL_POLL" envDefault:"0 8,17 * * *"`
@@ -147,6 +163,35 @@ type Ingest struct {
 	// ApifyTimeout bounds one run, start to dataset; a run past it is
 	// aborted (INGEST_APIFY_TIMEOUT, 1m–40m: ingest.social_poll has 45m).
 	ApifyTimeout time.Duration `env:"INGEST_APIFY_TIMEOUT" envDefault:"5m"`
+	// The Facebook scrapers, run with the same token and timeout (BE-224):
+	// their actors and what 1,000 results cost (the Free plan's published
+	// prices in 2026-12: posts $5 and $2 more for the date filter, which is
+	// always used; events $13).
+	ApifyFacebookPostsActor  string `env:"INGEST_APIFY_FACEBOOK_POSTS_ACTOR" envDefault:"apify~facebook-posts-scraper"`
+	ApifyFacebookPostsUSD    string `env:"INGEST_APIFY_FACEBOOK_POSTS_USD_PER_1000" envDefault:"7"`
+	ApifyFacebookEventsActor string `env:"INGEST_APIFY_FACEBOOK_EVENTS_ACTOR" envDefault:"apify~facebook-events-scraper"`
+	ApifyFacebookEventsUSD   string `env:"INGEST_APIFY_FACEBOOK_EVENTS_USD_PER_1000" envDefault:"13"`
+
+	// XBearerToken is the app-only token of Koro's X developer app (BE-224; a
+	// Docker secret: INGEST_X_BEARER_TOKEN_FILE). Empty: xapi is left out of
+	// the chain.
+	XBearerToken Secret `env:"INGEST_X_BEARER_TOKEN"`
+	// XUSDPer1000Posts and XUSDPer1000Users are the API's published prices per
+	// 1,000 posts and users read ($5 and $10 in 2026-12): every one it answers
+	// with is written to the usage ledger at them.
+	XUSDPer1000Posts string `env:"INGEST_X_USD_PER_1000_POSTS" envDefault:"5"`
+	XUSDPer1000Users string `env:"INGEST_X_USD_PER_1000_USERS" envDefault:"10"`
+	// TwitterAPIIOEnabled allows the twitterapiio provider
+	// (INGEST_TWITTERAPIIO_ENABLED; BE-224): not an official API, against X's
+	// terms, so naming it in INGEST_SOCIAL_X_CHAIN is not enough. Off (the
+	// default), it is left out of the chain, key or not.
+	TwitterAPIIOEnabled bool `env:"INGEST_TWITTERAPIIO_ENABLED" envDefault:"false"`
+	// TwitterAPIIOKey is its API key (INGEST_TWITTERAPIIO_API_KEY_FILE); the
+	// prices are the published ones ($0.15 and $0.18 in 2026-12).
+	TwitterAPIIOKey             Secret `env:"INGEST_TWITTERAPIIO_API_KEY"`
+	TwitterAPIIOUSDPer1000Posts string `env:"INGEST_TWITTERAPIIO_USD_PER_1000_POSTS" envDefault:"0.15"`
+	TwitterAPIIOUSDPer1000Users string `env:"INGEST_TWITTERAPIIO_USD_PER_1000_USERS" envDefault:"0.18"`
+
 	// MetaIGUserID is Koro's own Instagram professional account that asks
 	// Business Discovery (INGEST_META_IG_USER_ID); MetaAccessToken its
 	// user token (INGEST_META_ACCESS_TOKEN_FILE). Either empty:
@@ -171,16 +216,18 @@ type Ingest struct {
 	// 10,000 a day, reset at midnight Pacific time). A read costs at most 2.
 	YouTubeDailyQuota int `env:"INGEST_YOUTUBE_DAILY_QUOTA" envDefault:"10000"`
 
-	// socialChain is SocialInstagramChain parsed; socialImagesOn
-	// SocialImages resolved for APP_ENV.
-	socialChain    []string
-	socialImagesOn bool
+	// socialChain, xChain and facebookChain are SocialInstagramChain,
+	// SocialXChain and SocialFacebookChain parsed; socialImagesOn SocialImages
+	// resolved for APP_ENV.
+	socialChain, xChain, facebookChain []string
+	socialImagesOn                     bool
 
 	// prices is LLMPrices parsed by validate; capMicros MonthlySpendCapUSD;
-	// apifyPriceMicros ApifyUSDPer1000Posts.
-	prices           map[string]LLMPrice
-	capMicros        int64
-	apifyPriceMicros int64
+	// social the social providers' prices per 1,000 results (a pointer: the
+	// configuration's walk visits the fields that are structs).
+	prices    map[string]LLMPrice
+	capMicros int64
+	social    *SocialPrices
 
 	// defaultOn is SourceDefault resolved for APP_ENV by validate.
 	defaultOn bool
@@ -198,17 +245,56 @@ const (
 // cmd/koro has one constructor per name (wire_ingest.go).
 func ExtractorProviders() []string { return []string{ExtractorFake, ExtractorClaude} }
 
-// Social provider names (INGEST_SOCIAL_<PLATFORM>_CHAIN; BE-221, BE-222).
+// SocialPrices are the social providers' prices per 1,000 results in
+// micro-USD.
+type SocialPrices struct {
+	ApifyInstagram, ApifyFacebookPosts, ApifyFacebookEvents int64
+	XPosts, XUsers                                          int64
+	TwitterAPIIOPosts, TwitterAPIIOUsers                    int64
+}
+
+// SocialPrices returns the prices validate parsed. The zero value (no
+// configuration) has none: no paid provider is built.
+func (g Ingest) SocialPrices() SocialPrices {
+	if g.social == nil {
+		return SocialPrices{}
+	}
+	return *g.social
+}
+
+// Social provider names (INGEST_SOCIAL_<PLATFORM>_CHAIN; BE-221, BE-222,
+// BE-224).
 const (
 	SocialProviderFake           = "fake"
 	SocialProviderGraphDiscovery = "graph_discovery"
 	SocialProviderApify          = "apify"
+	SocialProviderXAPI           = "xapi"
+	SocialProviderTwitterAPIIO   = "twitterapiio"
+	SocialProviderGraphPPCA      = "graph_ppca"
+	SocialProviderOff            = "off" // INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER
 )
 
-// SocialProviders lists the accepted names of a social chain; cmd/koro has
-// one constructor per name (wire_ingest.go socialFeeds).
+// SocialProviders lists the accepted names of INGEST_SOCIAL_INSTAGRAM_CHAIN;
+// cmd/koro has one constructor per name (wire_ingest.go socialFeeds).
 func SocialProviders() []string {
 	return []string{SocialProviderFake, SocialProviderGraphDiscovery, SocialProviderApify}
+}
+
+// XProviders lists the accepted names of INGEST_SOCIAL_X_CHAIN (xFeeds).
+func XProviders() []string {
+	return []string{SocialProviderFake, SocialProviderXAPI, SocialProviderTwitterAPIIO}
+}
+
+// FacebookProviders lists the accepted names of INGEST_SOCIAL_FACEBOOK_CHAIN
+// (facebookFeeds).
+func FacebookProviders() []string {
+	return []string{SocialProviderFake, SocialProviderApify, SocialProviderGraphPPCA}
+}
+
+// FacebookEventProviders lists the accepted values of
+// INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER (facebookEventFeeds).
+func FacebookEventProviders() []string {
+	return []string{SocialProviderFake, SocialProviderApify, SocialProviderOff}
 }
 
 // YouTube provider names (INGEST_YOUTUBE_PROVIDER; BE-262).
@@ -220,9 +306,6 @@ const (
 // YouTubeProviders lists the accepted INGEST_YOUTUBE_PROVIDER values;
 // cmd/koro has one constructor per name (wire_ingest.go videoFeeds).
 func YouTubeProviders() []string { return []string{YouTubeProviderDataAPI, YouTubeProviderFake} }
-
-// ApifyPricePer1000Micros is INGEST_APIFY_USD_PER_1000_POSTS in micro-USD.
-func (g Ingest) ApifyPricePer1000Micros() int64 { return g.apifyPriceMicros }
 
 // metaIGUserIDRe is an Instagram user id; graphVersionRe a Graph API
 // version.
@@ -238,21 +321,27 @@ func (g Ingest) SocialEnabled() bool { return g.SocialProvider == "on" }
 // SocialChain is INGEST_SOCIAL_INSTAGRAM_CHAIN parsed (a copy; empty: off).
 func (g Ingest) SocialChain() []string { return append([]string(nil), g.socialChain...) }
 
+// XChain is INGEST_SOCIAL_X_CHAIN parsed (a copy; empty: off).
+func (g Ingest) XChain() []string { return append([]string(nil), g.xChain...) }
+
+// FacebookChain is INGEST_SOCIAL_FACEBOOK_CHAIN parsed (a copy; empty: off).
+func (g Ingest) FacebookChain() []string { return append([]string(nil), g.facebookChain...) }
+
 // SocialImagesEnabled is INGEST_SOCIAL_IMAGES resolved for APP_ENV. The
 // zero value (no configuration) is false.
 func (g Ingest) SocialImagesEnabled() bool { return g.socialImagesOn }
 
-// parseSocialChain reads a comma separated chain: known names, each once,
+// parseSocialChain reads a comma separated chain: names of known, each once,
 // none of development in a prod-like environment.
-func parseSocialChain(c Common, key, s string) ([]string, error) {
+func parseSocialChain(c Common, key, s string, known []string) ([]string, error) {
 	var out []string
 	for _, n := range strings.Split(s, ",") {
 		n = strings.ToLower(strings.TrimSpace(n))
 		switch {
 		case n == "":
 			continue
-		case !slices.Contains(SocialProviders(), n):
-			return nil, fmt.Errorf("%s: %q is not %s", key, n, orList(SocialProviders()))
+		case !slices.Contains(known, n):
+			return nil, fmt.Errorf("%s: %q is not %s", key, n, orList(known))
 		case slices.Contains(out, n):
 			return nil, fmt.Errorf("%s: %s twice", key, n)
 		case n == SocialProviderFake && c.ProdLike():
@@ -378,8 +467,18 @@ func (g *Ingest) validate(c Common) error {
 		g.SocialProvider != "off" {
 		errs = append(errs, fmt.Errorf("INGEST_SOCIAL_PROVIDER must be on or off (got %q)", g.SocialProvider))
 	}
-	if g.socialChain, err = parseSocialChain(c, "INGEST_SOCIAL_INSTAGRAM_CHAIN", g.SocialInstagramChain); err != nil {
-		errs = append(errs, err)
+	for _, chain := range []struct {
+		key, v string
+		known  []string
+		out    *[]string
+	}{
+		{"INGEST_SOCIAL_INSTAGRAM_CHAIN", g.SocialInstagramChain, SocialProviders(), &g.socialChain},
+		{"INGEST_SOCIAL_X_CHAIN", g.SocialXChain, XProviders(), &g.xChain},
+		{"INGEST_SOCIAL_FACEBOOK_CHAIN", g.SocialFacebookChain, FacebookProviders(), &g.facebookChain},
+	} {
+		if *chain.out, err = parseSocialChain(c, chain.key, chain.v, chain.known); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if f := strings.Fields(g.SocialPoll); len(f) != 5 || f[0] == "*" || strings.Contains(f[0], "/") ||
 		strings.Contains(f[0], ",") || strings.Contains(f[0], "-") {
@@ -449,17 +548,45 @@ func (g *Ingest) validate(c Common) error {
 	return errors.Join(errs...)
 }
 
-// validateProviders checks the social providers' settings (BE-222) and the
+// validateProviders checks the social providers' settings (BE-222, BE-224) and the
 // YouTube channel reads' (BE-262).
 func (g *Ingest) validateProviders(c Common) []error {
 	var errs []error
 	var err error
-	if g.apifyPriceMicros, err = usdMicros(g.ApifyUSDPer1000Posts); err != nil || g.apifyPriceMicros == 0 {
-		// The usage ledger and the spend cap need a price for every run.
-		errs = append(errs, errors.New("INGEST_APIFY_USD_PER_1000_POSTS must be a USD amount above 0"))
+	// The usage ledger and the spend cap need a price for every call.
+	g.social = &SocialPrices{}
+	for _, p := range []struct {
+		key, v string
+		out    *int64
+	}{
+		{"INGEST_APIFY_USD_PER_1000_POSTS", g.ApifyUSDPer1000Posts, &g.social.ApifyInstagram},
+		{"INGEST_APIFY_FACEBOOK_POSTS_USD_PER_1000", g.ApifyFacebookPostsUSD, &g.social.ApifyFacebookPosts},
+		{"INGEST_APIFY_FACEBOOK_EVENTS_USD_PER_1000", g.ApifyFacebookEventsUSD, &g.social.ApifyFacebookEvents},
+		{"INGEST_X_USD_PER_1000_POSTS", g.XUSDPer1000Posts, &g.social.XPosts},
+		{"INGEST_X_USD_PER_1000_USERS", g.XUSDPer1000Users, &g.social.XUsers},
+		{"INGEST_TWITTERAPIIO_USD_PER_1000_POSTS", g.TwitterAPIIOUSDPer1000Posts, &g.social.TwitterAPIIOPosts},
+		{"INGEST_TWITTERAPIIO_USD_PER_1000_USERS", g.TwitterAPIIOUSDPer1000Users, &g.social.TwitterAPIIOUsers},
+	} {
+		if *p.out, err = usdMicros(p.v); err != nil || *p.out == 0 {
+			errs = append(errs, fmt.Errorf("%s must be a USD amount above 0", p.key))
+		}
 	}
-	if g.ApifyActor = strings.TrimSpace(g.ApifyActor); !apifyActorRe.MatchString(g.ApifyActor) {
-		errs = append(errs, errors.New("INGEST_APIFY_ACTOR must be <owner>~<name> or an actor ID"))
+	for _, a := range []struct {
+		key string
+		v   *string
+	}{
+		{"INGEST_APIFY_ACTOR", &g.ApifyActor}, {"INGEST_APIFY_FACEBOOK_POSTS_ACTOR", &g.ApifyFacebookPostsActor},
+		{"INGEST_APIFY_FACEBOOK_EVENTS_ACTOR", &g.ApifyFacebookEventsActor},
+	} {
+		if *a.v = strings.TrimSpace(*a.v); !apifyActorRe.MatchString(*a.v) {
+			errs = append(errs, fmt.Errorf("%s must be <owner>~<name> or an actor ID", a.key))
+		}
+	}
+	const eventsKey = "INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER"
+	if err := checkProvider(c, eventsKey, &g.SocialFacebookEvents, FacebookEventProviders()); err != nil {
+		errs = append(errs, err)
+	} else if g.SocialFacebookEvents == SocialProviderFake && c.ProdLike() {
+		errs = append(errs, fmt.Errorf("%s=fake is a development provider, which is not allowed in %s", eventsKey, c.Env))
 	}
 	if g.ApifyTimeout < time.Minute || g.ApifyTimeout > 40*time.Minute {
 		errs = append(errs, errors.New("INGEST_APIFY_TIMEOUT must be between 1m and 40m"))

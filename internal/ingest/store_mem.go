@@ -58,7 +58,8 @@ func checkSource(r Source) error {
 		r.Enabled && r.PausedReason != nil, r.ParentID != nil && r.Kind != KindEvents,
 		r.ContentHash != nil && len(r.ContentHash) != 32, r.FailCount < 0, r.ZeroYieldRuns < 0,
 		r.Kind == KindSocial && (r.Handle == nil || !handleRe.MatchString(*r.Handle)),
-		r.Kind != KindSocial && (r.Handle != nil || r.ProviderHint != nil || r.CursorAt != nil),
+		r.Kind != KindSocial && (r.Handle != nil || r.ProviderHint != nil || r.CursorAt != nil || r.PlatformAccountID != nil),
+		r.PlatformAccountID != nil && !platformAccountIDRe.MatchString(*r.PlatformAccountID),
 		r.ProviderHint != nil && !providerRe.MatchString(*r.ProviderHint),
 		r.ClubMatchRefused && r.ClubVerified,
 		r.FoundVia != nil && !slices.Contains(FoundVias(), *r.FoundVia),
@@ -182,7 +183,8 @@ func (s *MemStore) UpdateSource(_ context.Context, r Source) error {
 	old.ETag, old.LastModified, old.ContentHash, old.FailCount = r.ETag, r.LastModified, r.ContentHash, r.FailCount
 	old.ZeroYieldRuns, old.LastError, old.LastStatus, old.LastYield = r.ZeroYieldRuns, r.LastError, r.LastStatus, r.LastYield
 	old.LastFetchedAt, old.LastOKAt, old.UpdatedAt = r.LastFetchedAt, r.LastOKAt, s.stamp()
-	old.ProviderHint, old.CursorAt, old.ClubVerified = r.ProviderHint, r.CursorAt, r.ClubVerified
+	old.ProviderHint, old.CursorAt, old.PlatformAccountID = r.ProviderHint, r.CursorAt, r.PlatformAccountID
+	old.ClubVerified = r.ClubVerified
 	old.ClubMatchRefused, old.ClubMatchDecided = r.ClubMatchRefused, r.ClubMatchDecided
 	s.sources[r.ID] = old
 	return nil

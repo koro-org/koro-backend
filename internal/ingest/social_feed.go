@@ -39,6 +39,9 @@ type SocialAccount struct {
 	// Since: only posts published after it (the account's cursor, else
 	// the oldest post age the poll reads).
 	Since time.Time
+	// AccountID is the account's numeric ID on its platform when a provider
+	// named it before (AccountResult.AccountID; "" not known).
+	AccountID string
 	// Hint is the provider that last read the account
 	// (ingest_sources.provider_hint): a ChainFeed starts at that link.
 	Hint string
@@ -88,6 +91,10 @@ type AccountResult struct {
 	// account is tried from the first link again, so it is classified once
 	// Business Discovery is on.
 	Hint string
+	// AccountID is the account's numeric ID on its platform, when the provider
+	// reads by it (X: looked up once, then kept in
+	// ingest_sources.platform_account_id; BE-224). "" not said.
+	AccountID string
 }
 
 // FeedUsage is what one provider's call cost (the usage ledger; Q-76).
@@ -159,6 +166,10 @@ var handleRe = regexp.MustCompile(`^[a-z0-9._-]{1,64}$`)
 // providerRe is a provider name (ingest_sources_provider_hint_chk, the
 // usage ledger's provider).
 var providerRe = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+
+// platformAccountIDRe is an account's numeric ID as stored
+// (ingest_sources_platform_account_id_chk).
+var platformAccountIDRe = regexp.MustCompile(`^[0-9]{1,19}$`)
 
 // platformHosts are the hosts of a platform's permalinks.
 var platformHosts = map[Platform][]string{

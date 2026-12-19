@@ -637,6 +637,7 @@ components:
             - instagram_public
             - x_public
             - facebook_public
+            - facebook_events
             - tiktok_public
             - linkedin_public
             - linktree
@@ -649,7 +650,7 @@ components:
           description: "Default: the environment's (INGEST_SOURCE_DEFAULT)"
           type: boolean
         interval_hours:
-          description: "0: the kind's default (lists 24, events 6, social 6)"
+          description: "0: the kind's default (lists 24, events 6, social 6, facebook_events 20)"
           format: int64
           maximum: 720
           minimum: 0
@@ -668,7 +669,7 @@ components:
           format: uuid
           type: string
         url:
-          description: "A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed. Of a YouTube channel also its page (youtube.com/channel/UC…, stored as its feed) or its handle (youtube.com/@name: found through the YouTube Data API, one unit of its daily quota; 422 without an API key, 503 when the quota is spent)"
+          description: "A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter facebook_events reads the events the page hosts, facebook_public its posts: two sources of one page. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed. Of a YouTube channel also its page (youtube.com/channel/UC…, stored as its feed) or its handle (youtube.com/@name: found through the YouTube Data API, one unit of its daily quota; 422 without an API key, 503 when the quota is spent)"
           maxLength: 2048
           type: string
       required:

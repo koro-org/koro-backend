@@ -234,7 +234,7 @@ func TestIngest_SocialProviderSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := c.Ingest
-	if g.ApifyActor != "apify~instagram-post-scraper" || g.ApifyPricePer1000Micros() != 2_700_000 ||
+	if g.ApifyActor != "apify~instagram-post-scraper" || g.SocialPrices().ApifyInstagram != 2_700_000 ||
 		g.ApifyTimeout != 5*time.Minute || !g.ApifyToken.IsZero() || g.MetaIGUserID != "" || g.MetaGraphVersion != "v24.0" {
 		t.Fatalf("defaults = %+v", g)
 	}
@@ -244,7 +244,7 @@ func TestIngest_SocialProviderSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := c.Ingest; g.ApifyPricePer1000Micros() != 2_300_000 || g.ApifyToken.Reveal() != "test-token-not-a-real-one" ||
+	if g := c.Ingest; g.SocialPrices().ApifyInstagram != 2_300_000 || g.ApifyToken.Reveal() != "test-token-not-a-real-one" ||
 		strings.Contains(fmt.Sprintf("%v", g), "test-token-not-a-real-one") || g.MetaIGUserID != "17841400000000000" {
 		t.Fatalf("set = %+v", g)
 	}
@@ -267,6 +267,50 @@ func TestIngest_SocialProviderSettings(t *testing.T) {
 		_, err := config.Load[ingestOnly](ingestEnv(tc.kv...))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want it to name %s", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestIngest_XAndFacebookSettings (BE-224): X is read through the official API
+// alone by default, twitterapi.io is off whatever the chain says until its own
+// switch, Facebook's posts and events through Apify; the tokens are secrets; the
+// prices are the published ones, without a float; a platform's chain takes its
+// own providers only and a bad value names its key.
+func TestIngest_XAndFacebookSettings(t *testing.T) {
+	t.Parallel()
+	c, err := config.Load[ingestOnly](ingestEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Ingest
+	if strings.Join(g.XChain(), ",") != "xapi" || strings.Join(g.FacebookChain(), ",") != "apify" ||
+		g.SocialFacebookEvents != "apify" || g.TwitterAPIIOEnabled || !g.XBearerToken.IsZero() || !g.TwitterAPIIOKey.IsZero() {
+		t.Fatalf("defaults = %+v", g)
+	}
+	if want := (config.SocialPrices{ApifyInstagram: 2_700_000, ApifyFacebookPosts: 7_000_000, ApifyFacebookEvents: 13_000_000,
+		XPosts: 5_000_000, XUsers: 10_000_000, TwitterAPIIOPosts: 150_000, TwitterAPIIOUsers: 180_000}); g.SocialPrices() != want {
+		t.Fatalf("prices = %+v, want %+v", g.SocialPrices(), want)
+	}
+	c, err = config.Load[ingestOnly](ingestEnv("INGEST_SOCIAL_X_CHAIN", "xapi, twitterapiio", "INGEST_X_BEARER_TOKEN",
+		"test-token-not-a-real-one", "INGEST_SOCIAL_FACEBOOK_CHAIN", "graph_ppca,apify", "INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", "off"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Ingest; strings.Join(g.XChain(), ",") != "xapi,twitterapiio" || strings.Join(g.FacebookChain(), ",") != "graph_ppca,apify" ||
+		g.SocialFacebookEvents != "off" || strings.Contains(fmt.Sprintf("%v", g), "test-token-not-a-real-one") {
+		t.Fatalf("set = %+v", g)
+	}
+	for _, tc := range [][]string{
+		{"INGEST_SOCIAL_X_CHAIN", "apify"}, {"INGEST_SOCIAL_FACEBOOK_CHAIN", "xapi"},
+		{"INGEST_SOCIAL_INSTAGRAM_CHAIN", "xapi"}, {"INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", "graph_ppca"},
+		{"INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", "fake", "APP_ENV", "staging", "LOG_FORMAT", "json"},
+		{"INGEST_SOCIAL_X_CHAIN", "fake", "APP_ENV", "staging", "LOG_FORMAT", "json"},
+		{"INGEST_X_USD_PER_1000_POSTS", "0"}, {"INGEST_X_USD_PER_1000_USERS", "on"},
+		{"INGEST_TWITTERAPIIO_USD_PER_1000_POSTS", "0.15$"}, {"INGEST_APIFY_FACEBOOK_EVENTS_USD_PER_1000", "-1"},
+		{"INGEST_APIFY_FACEBOOK_POSTS_ACTOR", "facebook posts"},
+	} {
+		if _, err := config.Load[ingestOnly](ingestEnv(tc...)); err == nil || !strings.Contains(err.Error(), tc[0]) {
+			t.Errorf("%v: err = %v, want it to name the key", tc, err)
 		}
 	}
 }

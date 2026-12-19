@@ -588,12 +588,12 @@ func (h handler) adminGetSource(ctx context.Context, in *SourcePath) (*sourceOut
 type adminCreateSourceInput struct {
 	Body struct {
 		Kind          string `json:"kind" enum:"club_list,events,social"`
-		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,tiktok_public,linkedin_public,linktree"`
-		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed. Of a YouTube channel also its page (youtube.com/channel/UC…, stored as its feed) or its handle (youtube.com/@name: found through the YouTube Data API, one unit of its daily quota; 422 without an API key, 503 when the quota is spent)"`
+		Adapter       string `json:"adapter" enum:"htmlpage,jsonapi,rss,sitemap,instagram_graph,manual_paste,clublist_ytu,clublist_boun,clublist_sabanci,clublist_metu,clublist_itu,instagram_public,x_public,facebook_public,facebook_events,tiktok_public,linkedin_public,linktree"`
+		URL           string `json:"url" maxLength:"2048" doc:"A social source (kind social): the club's profile URL on the adapter's platform; the account is read from it. Adapter facebook_events reads the events the page hosts, facebook_public its posts: two sources of one page. Adapter rss: the feed's address, webcal:// accepted; on Luma, Meetup and YouTube only a calendar's, a group's or a channel's public feed. Of a YouTube channel also its page (youtube.com/channel/UC…, stored as its feed) or its handle (youtube.com/@name: found through the YouTube Data API, one unit of its daily quota; 422 without an API key, 503 when the quota is spent)"`
 		Label         string `json:"label" minLength:"1" maxLength:"120"`
 		UniversityID  string `json:"university_id" format:"uuid"`
 		ClubID        string `json:"club_id,omitempty" format:"uuid" doc:"The club whose own page this is"`
-		IntervalHours int    `json:"interval_hours,omitempty" minimum:"0" maximum:"720" doc:"0: the kind's default (lists 24, events 6, social 6)"`
+		IntervalHours int    `json:"interval_hours,omitempty" minimum:"0" maximum:"720" doc:"0: the kind's default (lists 24, events 6, social 6, facebook_events 20)"`
 		Enabled       *bool  `json:"enabled,omitempty" doc:"Default: the environment's (INGEST_SOURCE_DEFAULT)"`
 	}
 }

@@ -154,11 +154,14 @@ func storeSocialContract(t *testing.T, mk func(t *testing.T) (ingest.Store, worl
 			t.Fatalf("due for x = %d, want 0", len(due))
 		}
 		cur := now.Add(-time.Hour)
-		due[0].ProviderHint, due[0].CursorAt = new("apify"), &cur
+		due[0].ProviderHint, due[0].CursorAt, due[0].PlatformAccountID = new("apify"), &cur, new("1234567890123456789")
 		if err := st.UpdateSource(ctx, due[0]); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := st.GetSource(ctx, a.ID)
+		if deref(got.PlatformAccountID) != "1234567890123456789" {
+			t.Fatalf("platform account = %v", got.PlatformAccountID)
+		}
 		if deref(got.ProviderHint) != "apify" || got.CursorAt == nil || !got.CursorAt.Equal(cur) {
 			t.Fatalf("hint/cursor = %v %v", got.ProviderHint, got.CursorAt)
 		}

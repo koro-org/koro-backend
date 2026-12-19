@@ -321,6 +321,11 @@ func (s *service) AdminUpdateSource(ctx context.Context, a authz.Actor, id uuid.
 				if out || src.PausedReason != nil && *src.PausedReason == PausedOptOut {
 					return ErrAccountOptedOut
 				}
+				if src.PausedReason != nil && *src.PausedReason == PausedFailures {
+					// The admin looked at the account that could not be read: its
+					// name is looked up anew (BE-224), it may be a new account's.
+					src.PlatformAccountID = nil
+				}
 				now := s.now()
 				src.Enabled, src.PausedReason, src.FailCount, src.NextRunAt = true, nil, 0, &now
 			} else {

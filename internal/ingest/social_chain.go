@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -81,7 +82,8 @@ func (c *ChainFeed) Recent(ctx context.Context, req FeedRequest) (FeedResult, er
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", link.Name(), err))
 			for _, a := range ask {
-				out.Accounts[a.Handle] = AccountResult{Status: AccountError, Provider: link.Name()}
+				out.Accounts[a.Handle] = AccountResult{Status: AccountError, Provider: link.Name(),
+					AccountID: cmp.Or(res.Accounts[a.Handle].AccountID, out.Accounts[a.Handle].AccountID)}
 			}
 			pending = append(wait, ask...)
 			continue
@@ -101,6 +103,7 @@ func (c *ChainFeed) Recent(ctx context.Context, req FeedRequest) (FeedResult, er
 			} else if sticky[a.Handle] && !r.Status.fallsThrough() {
 				r.Hint = link.Name()
 			}
+			r.AccountID = cmp.Or(r.AccountID, out.Accounts[a.Handle].AccountID)
 			out.Accounts[a.Handle] = r
 			if r.Status.fallsThrough() {
 				wait = append(wait, a)

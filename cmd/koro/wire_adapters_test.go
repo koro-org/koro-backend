@@ -33,7 +33,11 @@ func TestWire_EveryConfiguredAdapterIsWired(t *testing.T) {
 		{"SMS_PROVIDER", smsSenders(c, config.SMS{}).names(), config.SMSProviders()}, // BE-172
 		{"ERRORS_PROVIDER", errorReporters(config.ErrTrack{}, "koro-api", config.EnvDev).names(), config.ErrorsProviders()},
 		{"INGEST_SOCIAL_INSTAGRAM_CHAIN", socialFeeds(config.Ingest{}, obs.Discard()).names(), config.SocialProviders()}, // BE-221, BE-222
-		{"INGEST_YOUTUBE_PROVIDER", videoFeeds(config.Ingest{}, obs.Discard()).names(), config.YouTubeProviders()},       // BE-262
+		{"INGEST_SOCIAL_X_CHAIN", xFeeds(config.Ingest{}, obs.Discard()).names(), config.XProviders()},                   // BE-224
+		{"INGEST_SOCIAL_FACEBOOK_CHAIN", facebookFeeds(config.Ingest{}, obs.Discard()).names(), config.FacebookProviders()},
+		{"INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER", facebookEventFeeds(config.Ingest{}, obs.Discard()).names(),
+			config.FacebookEventProviders()},
+		{"INGEST_YOUTUBE_PROVIDER", videoFeeds(config.Ingest{}, obs.Discard()).names(), config.YouTubeProviders()}, // BE-262
 	} {
 		if !slices.Equal(p.wired, sorted(p.want)) {
 			t.Errorf("%s: wired adapters %v, configuration accepts %v", p.key, p.wired, p.want)

@@ -49,8 +49,11 @@ const (
 	AdapterInstagramPublic AdapterName = "instagram_public"
 	AdapterXPublic         AdapterName = "x_public"
 	AdapterFacebookPublic  AdapterName = "facebook_public"
-	AdapterTikTokPublic    AdapterName = "tiktok_public"
-	AdapterLinkedInPublic  AdapterName = "linkedin_public"
+	// AdapterFacebookEvents reads the events a Facebook page hosts, stated
+	// field by field (BE-224): the page's other source, beside its posts'.
+	AdapterFacebookEvents AdapterName = "facebook_events"
+	AdapterTikTokPublic   AdapterName = "tiktok_public"
+	AdapterLinkedInPublic AdapterName = "linkedin_public"
 	// AdapterLinktree reads a club's Linktree page once for the social
 	// accounts it links (BE-223, R-006 §4.4 discovery path 3; K-8): a
 	// one-off events source of a club that yields no event. Paused unless
@@ -62,8 +65,8 @@ const (
 func AdapterNames() []AdapterName {
 	return []AdapterName{AdapterHTMLPage, AdapterJSONAPI, AdapterRSS, AdapterSitemap, AdapterInstagramGraph,
 		AdapterManualPaste, AdapterClubListYTU, AdapterClubListBOUN, AdapterClubListSU, AdapterClubListMETU,
-		AdapterClubListITU, AdapterInstagramPublic, AdapterXPublic, AdapterFacebookPublic, AdapterTikTokPublic,
-		AdapterLinkedInPublic, AdapterLinktree}
+		AdapterClubListITU, AdapterInstagramPublic, AdapterXPublic, AdapterFacebookPublic,
+		AdapterFacebookEvents, AdapterTikTokPublic, AdapterLinkedInPublic, AdapterLinktree}
 }
 
 // Valid reports whether a is a known adapter name.
@@ -350,6 +353,10 @@ type Source struct {
 	// earlier one cannot (Business Discovery's not_professional; BE-222):
 	// a chain starts there next time. KindSocial only.
 	ProviderHint *string `gorm:"column:provider_hint"`
+	// PlatformAccountID is the account's numeric ID on its platform (BE-224;
+	// X reads by it): looked up once, so that it is paid for once and the
+	// account stays the same one should its name change hands. KindSocial only.
+	PlatformAccountID *string `gorm:"column:platform_account_id"`
 	// CursorAt is the time of the newest post of the account processed so
 	// far: the next poll asks only for later ones (KindSocial only).
 	CursorAt  *time.Time `gorm:"column:cursor_at"`

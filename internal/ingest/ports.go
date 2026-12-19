@@ -218,10 +218,13 @@ type Orgs interface {
 // goes through Fetcher or robots.txt. Adapters (social_*.go): fake (tests,
 // development), and BE-222's graph_discovery (Meta Business Discovery,
 // free, professional accounts only) and apify (the scraper, paid, the
-// rest); ChainFeed tries them in order. Its answer is untrusted data:
+// rest); BE-224's xapi (the official X API), twitterapiio (its third-party
+// backup, off by default) and Apify's Facebook post scraper; ChainFeed tries
+// a platform's in order. Its answer is untrusted data:
 // the service keeps only the posts of the accounts it asked for, with a
 // valid key, link and time (cleanPosts). Adding a provider is one adapter
-// file, its name in config.SocialProviders, one line in the wiring's
+// file, its name in the platform's list in config (SocialProviders,
+// XProviders, FacebookProviders), one line in the wiring's
 // adapters[ingest.SocialFeed] map and the contract suite
 // (socialfeed_contract_test.go).
 type SocialFeed interface {
@@ -234,6 +237,23 @@ type SocialFeed interface {
 	// whole (the provider is down) is an error; FeedResult.Usage still
 	// says what it cost (the provider may bill a failed run).
 	Recent(ctx context.Context, req FeedRequest) (FeedResult, error)
+}
+
+// EventFeed reads the events a platform states field by field on public pages
+// (BE-224, R-006 §2.3: the ones a Facebook page hosts): a provider call like
+// SocialFeed's, whose answer needs no language model (social_events.go).
+// Adapters: FacebookEventsFeed (Apify's event scraper, paid per event) and
+// FakeEventFeed (tests, development); INGEST_SOCIAL_FACEBOOK_EVENTS_PROVIDER
+// selects one. Its answer is untrusted data: the service keeps only the events
+// of the pages it asked for, with a public address and a start.
+type EventFeed interface {
+	// Name is the provider's name (the usage ledger's provider).
+	Name() string
+	// Upcoming returns the events the pages of req list, and how each account
+	// answered: every one asked for has an entry in EventsResult.Accounts. A
+	// call that fails as a whole is an error; EventsResult.Usage still says
+	// what it cost.
+	Upcoming(ctx context.Context, req EventsRequest) (EventsResult, error)
 }
 
 // VideoFeed reads a YouTube channel's recent public uploads through the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 	"uuid"
 )
@@ -30,6 +31,7 @@ const SocialPollJobName = "ingest.social_poll"
 // Why a social poll stopped early (SocialResult.Stopped).
 const (
 	stopOff       = "off"           // INGEST_SOCIAL_PROVIDER off, or no platform feed
+	stopNoFeed    = "no_feed"       // no platform feed (reported as off)
 	stopExtractor = "extractor_off" // no publishing extractor
 	stopSpendCap  = "spend_cap"     // the month's spend reached the cap (or no cap is set)
 )
@@ -48,6 +50,7 @@ const defaultSpendCap = 50_000_000
 type SocialResult struct {
 	Accounts int    // social sources read
 	Posts    int    // posts processed (new, or edited since)
+	Events   int    // events read from pages that state them (BE-224)
 	Calls    int    // extractor calls
 	Stopped  string // "" or why the poll stopped: off, extractor_off, spend_cap
 }
@@ -66,10 +69,12 @@ const (
 // socialStop says why the social collection may not run now ("" it may).
 func (s *service) socialStop() string {
 	switch {
-	case !s.d.Config.SocialEnabled || len(s.d.Social) == 0:
+	case !s.d.Config.SocialEnabled:
 		return stopOff
 	case s.d.Extractor == nil || !s.d.Extractor.Publishable():
 		return stopExtractor
+	case len(s.d.Social) == 0 && len(s.d.SocialEvents) == 0:
+		return stopNoFeed
 	}
 	return ""
 }
@@ -101,6 +106,10 @@ func (s *service) RunSocialPoll(ctx context.Context) (SocialResult, error) {
 	var res SocialResult
 	if why := s.socialStop(); why != "" {
 		res.Stopped = why
+		if why == stopNoFeed {
+			res.Stopped = stopOff
+			return res, s.providerOff(ctx)
+		}
 		if why == stopExtractor {
 			s.m.socialOff.Add(1)
 		}
@@ -112,9 +121,12 @@ func (s *service) RunSocialPoll(ctx context.Context) (SocialResult, error) {
 		s.spendCapAlarm(ctx, SocialPollJobName)
 		return res, err
 	}
+	if err := s.providerOff(ctx); err != nil {
+		return res, err
+	}
 	var adapters []AdapterName
 	for _, a := range socialAdapters {
-		if s.d.Social[a.platform] != nil {
+		if s.feeds(a) {
 			adapters = append(adapters, a.name)
 		}
 	}
@@ -122,16 +134,20 @@ func (s *service) RunSocialPoll(ctx context.Context) (SocialResult, error) {
 	if err != nil {
 		return res, err
 	}
-	groups := map[Platform][]Source{}
+	groups := map[AdapterName][]Source{}
 	for _, src := range due {
-		p := platformOf(src.Adapter)
-		groups[p] = append(groups[p], src)
+		groups[src.Adapter] = append(groups[src.Adapter], src)
 	}
-	for _, p := range Platforms() {
-		srcs := groups[p]
-		for len(srcs) > 0 && ctx.Err() == nil {
-			n := min(len(srcs), maxAccountsPerCall)
-			stop, err := s.pollAccounts(ctx, p, srcs[:n], &res)
+	for _, a := range socialAdapters {
+		size := maxAccountsPerCall
+		if a.statesEvents() {
+			size = maxEventPagesAtOnce
+		}
+		for srcs := range slices.Chunk(groups[a.name], size) {
+			if ctx.Err() != nil {
+				break
+			}
+			stop, err := s.pollAccounts(ctx, a, srcs, &res)
 			if err != nil {
 				return res, err
 			}
@@ -140,14 +156,44 @@ func (s *service) RunSocialPoll(ctx context.Context) (SocialResult, error) {
 				s.spendCapAlarm(ctx, SocialPollJobName)
 				return res, nil
 			}
-			srcs = srcs[n:]
 		}
 	}
 	return res, ctx.Err()
 }
 
-// pollAccounts reads one provider call's accounts and processes their posts.
-func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, res *SocialResult) (string, error) {
+// feeds reports whether a provider reads the accounts of an adapter.
+func (s *service) feeds(a socialAdapter) bool {
+	if a.statesEvents() {
+		return s.d.SocialEvents[a.platform] != nil
+	}
+	return s.d.Social[a.platform] != nil
+}
+
+// providerOff ends the run of the due sources no provider reads, saying why
+// (provider_off): an admin sees it on the source, and nothing counts as its
+// failure (BE-224).
+func (s *service) providerOff(ctx context.Context) error {
+	var off []AdapterName
+	for _, a := range socialAdapters {
+		if !s.feeds(a) {
+			off = append(off, a.name)
+		}
+	}
+	due, err := s.d.Store.DueSocialSources(ctx, off, s.now(), socialBatch)
+	if err != nil {
+		return err
+	}
+	for _, src := range due {
+		if err := s.finishUnfetched(ctx, src, OutcomeUnsupported, codeProviderOff, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pollAccounts reads one provider call's accounts and processes their posts (or
+// their pages' events).
+func (s *service) pollAccounts(ctx context.Context, a socialAdapter, srcs []Source, res *SocialResult) (string, error) {
 	// Q-76: the cap is checked before every provider call too.
 	if over, err := s.overSpendCap(ctx); err != nil || over {
 		return stopSpendCap, err
@@ -165,28 +211,23 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 	if len(claimed) == 0 {
 		return "", nil
 	}
+	if a.statesEvents() {
+		return "", s.pollEventPages(ctx, a.platform, s.d.SocialEvents[a.platform], claimed, res)
+	}
+	p := a.platform
 	now := s.now()
 	req := FeedRequest{Platform: p, MaxPosts: maxPostsPerAccount}
 	asked := map[string]bool{}
 	for _, src := range claimed {
 		req.Accounts = append(req.Accounts, SocialAccount{Handle: *src.Handle, Since: socialSince(src, now),
-			Hint: deref(src.ProviderHint)})
+			AccountID: deref(src.PlatformAccountID), Hint: deref(src.ProviderHint)})
 		asked[*src.Handle] = true
 	}
 	feed := s.d.Social[p]
 	fr, err := feed.Recent(ctx, req)
 	s.recordFeedUsage(ctx, fr.Usage)
 	if err != nil {
-		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest social provider failed", slog.String("platform", string(p)),
-			slog.String("provider", feed.Name()), slog.Int("accounts", len(claimed)), slog.String("err", err.Error()))
-		for _, src := range claimed {
-			st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: OutcomeFetchError,
-				ErrorCode: ptr("provider")}, noFault: true}
-			if err := s.finishSocial(ctx, src, st, "", nil); err != nil {
-				return "", err
-			}
-		}
-		return "", nil
+		return "", s.feedFailed(ctx, p, feed.Name(), claimed, fr.Accounts, now, err)
 	}
 	posts := cleanPosts(p, fr.Posts, asked, now)
 	for i, src := range claimed {
@@ -195,6 +236,7 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 		if !ok {
 			ar.Status = AccountError
 		}
+		learnAccount(&src, ar)
 		// The hint is kept only when the chain says the account cannot be
 		// read by its earlier links (BE-222). The provider that answered
 		// sets the trust of what is read now: this copy of the source
@@ -239,6 +281,31 @@ func (s *service) pollAccounts(ctx context.Context, p Platform, srcs []Source, r
 		}
 	}
 	return "", nil
+}
+
+// feedFailed ends the runs of a provider call that failed as a whole: not the
+// sources' fault. What it learned of the accounts is kept.
+func (s *service) feedFailed(ctx context.Context, p Platform, provider string, claimed []Source,
+	accounts map[string]AccountResult, now time.Time, cause error) error {
+	s.d.Log.LogAttrs(ctx, slog.LevelWarn, "ingest social provider failed", slog.String("platform", string(p)),
+		slog.String("provider", provider), slog.Int("accounts", len(claimed)), slog.String("err", cause.Error()))
+	for _, src := range claimed {
+		learnAccount(&src, accounts[*src.Handle])
+		st := runState{run: Run{ID: uuid.NewV7(), SourceID: src.ID, StartedAt: now, Outcome: OutcomeFetchError,
+			ErrorCode: ptr("provider")}, noFault: true}
+		if err := s.finishSocial(ctx, src, st, "", nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// learnAccount keeps the account ID a provider named in this copy of the
+// source; finishSocial stores it.
+func learnAccount(src *Source, ar AccountResult) {
+	if platformAccountIDRe.MatchString(ar.AccountID) {
+		src.PlatformAccountID = &ar.AccountID
+	}
 }
 
 // socialOverlap is how far before an account's last complete poll its
@@ -300,9 +367,10 @@ func (s *service) recordFeedUsage(ctx context.Context, usage []FeedUsage) {
 	}
 }
 
-// finishSocial writes a social run: the provider that answered, the
-// cursor (only forward) and, for an account quiet for quietAfter, a later
-// next run; the rest as every run (finishTx: fail count, pause).
+// finishSocial writes a social run: the provider that answered, the account's
+// ID when src carries a new one (learnAccount), the cursor (only forward) and,
+// for an account quiet for quietAfter, a later next run (a page's events have
+// no cursor: never); the rest as every run (finishTx: fail count, pause).
 func (s *service) finishSocial(ctx context.Context, src Source, st runState, hint string, cursor *time.Time) error {
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		cur, err := s.d.Store.LockSource(ctx, src.ID)
@@ -319,8 +387,12 @@ func (s *service) finishSocial(ctx context.Context, src Source, st runState, hin
 			c := cursor.UTC()
 			cur.CursorAt = &c
 		}
+		if cur.PlatformAccountID == nil {
+			cur.PlatformAccountID = src.PlatformAccountID
+		}
 		now := s.now()
-		if cur.NextRunAt != nil && (cur.CursorAt == nil || now.Sub(*cur.CursorAt) > quietAfter) && st.run.Outcome == OutcomeOK {
+		quiet := cur.Adapter != AdapterFacebookEvents && (cur.CursorAt == nil || now.Sub(*cur.CursorAt) > quietAfter)
+		if cur.NextRunAt != nil && quiet && st.run.Outcome == OutcomeOK {
 			next := now.Add(cur.Interval() * quietFactor)
 			cur.NextRunAt = &next
 		}
@@ -334,8 +406,8 @@ func (s *service) finishSocial(ctx context.Context, src Source, st runState, hin
 func (s *service) socialPoll(ctx context.Context) error {
 	res, err := s.RunSocialPoll(ctx)
 	if res.Accounts > 0 || res.Stopped == stopSpendCap || res.Stopped == stopExtractor || err != nil {
-		attrs := []slog.Attr{slog.Int("accounts", res.Accounts), slog.Int("posts", res.Posts), slog.Int("calls", res.Calls),
-			slog.String("stopped", res.Stopped)}
+		attrs := []slog.Attr{slog.Int("accounts", res.Accounts), slog.Int("posts", res.Posts), slog.Int("events", res.Events),
+			slog.Int("calls", res.Calls), slog.String("stopped", res.Stopped)}
 		if err != nil {
 			attrs = append(attrs, slog.String("err", err.Error()))
 		}

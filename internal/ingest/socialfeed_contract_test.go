@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"cmp"
 	"errors"
 	"regexp"
 	"slices"
@@ -31,6 +32,13 @@ type feedUnderTest struct {
 	// Discovery says not_professional for both (BE-222): the chain's next
 	// link decides.
 	unreadable ingest.AccountStatus
+	// platform is what the adapter reads ("": Instagram).
+	platform ingest.Platform
+	// ownerless: the provider does not say whose a shared post is (BE-224).
+	ownerless bool
+	// handle turns the contract's account names into the platform's (nil: as
+	// they are).
+	handle func(h string) string
 }
 
 // socialFeedContract is the SocialFeed contract every adapter passes
@@ -45,6 +53,11 @@ func socialFeedContract(t *testing.T, mk func(t *testing.T) feedUnderTest) {
 		t.Parallel()
 		ft := mk(t)
 		feed, seed := ft.feed, ft.seed
+		name := ft.handle
+		if name == nil {
+			name = func(h string) string { return h }
+		}
+		clubA, clubB, missing := name("kulup_a"), name("kulup_b"), name("kulup_yok")
 		private, unknown := ingest.AccountPrivate, ingest.AccountNotFound
 		if ft.unreadable != "" {
 			if !slices.Contains([]ingest.AccountStatus{ingest.AccountNotProfessional, ingest.AccountRateLimited,
@@ -59,28 +72,28 @@ func socialFeedContract(t *testing.T, mk func(t *testing.T) feedUnderTest) {
 		since := t0.Add(-48 * time.Hour)
 		shared := igPost("NEW2", since.Add(2*time.Hour), "yeni 2")
 		shared.Owner = "ortak_kulup"
-		seed("kulup_a", ingest.AccountOK,
+		seed(clubA, ingest.AccountOK,
 			igPost("OLD1", since.Add(-time.Hour), "eski"), igPost("NEW1", since.Add(time.Hour), "yeni 1"),
 			shared, igPost("NEW3", since.Add(3*time.Hour), "yeni 3"))
-		seed("kulup_b", ingest.AccountPrivate)
-		res, err := feed.Recent(t.Context(), ingest.FeedRequest{Platform: ingest.PlatformInstagram, MaxPosts: 2,
-			Accounts: []ingest.SocialAccount{{Handle: "kulup_a", Since: since}, {Handle: "kulup_b", Since: since},
-				{Handle: "kulup_yok", Since: since}}})
+		seed(clubB, ingest.AccountPrivate)
+		res, err := feed.Recent(t.Context(), ingest.FeedRequest{Platform: cmp.Or(ft.platform, ingest.PlatformInstagram), MaxPosts: 2,
+			Accounts: []ingest.SocialAccount{{Handle: clubA, Since: since}, {Handle: clubB, Since: since},
+				{Handle: missing, Since: since}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for h, want := range map[string]ingest.AccountStatus{"kulup_a": ingest.AccountOK, "kulup_b": private,
-			"kulup_yok": unknown} {
+		for h, want := range map[string]ingest.AccountStatus{clubA: ingest.AccountOK, clubB: private,
+			missing: unknown} {
 			if r := res.Accounts[h]; r.Status != want || !providerNameRe.MatchString(r.Provider) {
 				t.Errorf("%s = %+v, want %s", h, r, want)
 			}
 		}
 		var codes []string
 		for _, p := range res.Posts {
-			if p.Handle != "kulup_a" || !p.PostedAt.After(since) {
+			if p.Handle != clubA || !p.PostedAt.After(since) {
 				t.Errorf("post %+v", p)
 			}
-			if other := p.Owner != "" && p.Owner != p.Handle; other != (p.ExternalID == "NEW2") || other && p.Owner != "ortak_kulup" {
+			if other := p.Owner != "" && p.Owner != p.Handle; ft.ownerless && other || !ft.ownerless && other != (p.ExternalID == "NEW2") || other && p.Owner != "ortak_kulup" {
 				t.Errorf("%s on the page of %s belongs to %q", p.ExternalID, p.Handle, p.Owner)
 			}
 			codes = append(codes, p.ExternalID)

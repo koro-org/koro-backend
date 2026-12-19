@@ -74,7 +74,8 @@ const (
 
 // providerTrust is how far a provider's reading of an account is trusted
 // (R-006 §4.7); an unknown provider is trusted least.
-var providerTrust = map[string]float64{"connected_graph": 1, "graph_discovery": 0.9, "apify": 0.85}
+var providerTrust = map[string]float64{"connected_graph": 1, "graph_discovery": 0.9, "xapi": 0.9,
+	"apify": 0.85, "twitterapiio": 0.85}
 
 const defaultTrust = 0.85
 

@@ -23,7 +23,8 @@ import (
 // are the club's (R-006 §4.7).
 
 // socialAdapter is the SourceAdapter of a platform's public accounts: it
-// yields KindSocial and parses nothing (the feed reads the posts).
+// yields KindSocial and parses nothing (the feed reads the posts, or the
+// events: adapter facebook_events, an EventFeed).
 type socialAdapter struct {
 	name     AdapterName
 	platform Platform
@@ -36,12 +37,17 @@ func (socialAdapter) Parse(context.Context, Source, Page) (Parsed, error) {
 	return Parsed{}, errUnsupported
 }
 
-// socialAdapters are the social adapters by platform.
+// socialAdapters are the social adapters by platform; the first of a platform
+// is the one discovery adds (adapterOf).
 var socialAdapters = []socialAdapter{
 	{AdapterInstagramPublic, PlatformInstagram}, {AdapterXPublic, PlatformX},
-	{AdapterFacebookPublic, PlatformFacebook}, {AdapterTikTokPublic, PlatformTikTok},
-	{AdapterLinkedInPublic, PlatformLinkedIn},
+	{AdapterFacebookPublic, PlatformFacebook}, {AdapterFacebookEvents, PlatformFacebook},
+	{AdapterTikTokPublic, PlatformTikTok}, {AdapterLinkedInPublic, PlatformLinkedIn},
 }
+
+// statesEvents reports whether the adapter's answer is events (an EventFeed),
+// not posts.
+func (a socialAdapter) statesEvents() bool { return a.name == AdapterFacebookEvents }
 
 // platformOf returns the platform of a social adapter ("" another adapter).
 func platformOf(a AdapterName) Platform {
@@ -104,7 +110,10 @@ func socialProfile(a AdapterName, raw string) (link, handle string, ok bool) {
 		if !namesAccount(p, seg) {
 			return "", "", false
 		}
-		return "https://www.facebook.com/" + seg, seg, true
+		if a == AdapterFacebookEvents { // a source of its own: another address than the posts'
+			return facebookURL + seg + hostedEventsPath, seg, true
+		}
+		return facebookURL + seg, seg, true
 	case PlatformTikTok:
 		if !strings.HasPrefix(seg, "@") || !namesAccount(p, seg[1:]) {
 			return "", "", false

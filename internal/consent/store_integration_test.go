@@ -52,6 +52,41 @@ func TestStore_Contract_Gorm(t *testing.T) {
 	})
 }
 
+// TestInsertTermsAcceptance_Gorm_WiderKey (BE-274): the statement that
+// records an acceptance keeps working, and keeps a repeated acceptance a
+// no-op, when a later migration adds a column to the unique key: an image
+// that runs behind the schema (a rolling deploy, a rollback) records
+// acceptances as before.
+func TestInsertTermsAcceptance_Gorm_WiderKey(t *testing.T) {
+	t.Parallel()
+	d := testutil.NewDB(t)
+	s, ctx := consent.NewGormStore(d.ORM), t.Context()
+	body := "Kullanım koşulları"
+	n := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindTermsOfUse, Audience: consent.AudienceAll, Locale: consent.LocaleTR,
+		Version: "2026.10.01", Title: "Metin", BodyMD: body, BodySHA256: consent.BodyDigest(body)}
+	if err := s.InsertNotice(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	user := insertUser(t, d, uuid.NewV7())
+	accept := func(u uuid.UUID, want bool) {
+		t.Helper()
+		ok, err := s.InsertTermsAcceptance(ctx, consent.TermsAcceptance{ID: uuid.NewV7(), UserID: u, NoticeVersionID: n.ID,
+			TextSHA256: n.BodySHA256, Channel: consent.ChannelWeb, AcceptedAt: time.Now()})
+		if err != nil || ok != want {
+			t.Fatalf("InsertTermsAcceptance = %v, %v; want %v", ok, err, want)
+		}
+	}
+	accept(user, true)
+	accept(user, false)
+	if _, err := testutil.OwnerConn(t, d).Exec(ctx, `ALTER TABLE terms_acceptances ADD COLUMN later boolean NOT NULL DEFAULT false,
+		DROP CONSTRAINT terms_acceptances_user_notice_uq,
+		ADD CONSTRAINT terms_acceptances_user_notice_uq UNIQUE (user_id, notice_version_id, later)`); err != nil {
+		t.Fatal(err)
+	}
+	accept(user, false)
+	accept(insertUser(t, d, uuid.NewV7()), true)
+}
+
 // pgEnv is the consent module over PostgreSQL: GORM stores of consent,
 // outbox, audit and idempotency, real transactions.
 type pgEnv struct {

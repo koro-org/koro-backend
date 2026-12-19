@@ -21,15 +21,20 @@ type termsRow struct {
 	CreatedAt       time.Time `gorm:"column:created_at"`
 }
 
-// InsertTermsAcceptance implements TermsStore (ON CONFLICT on
-// terms_acceptances_user_notice_uq: a second acceptance of a version is a
-// no-op).
+// InsertTermsAcceptance implements TermsStore (a second acceptance of a
+// version is a no-op: terms_acceptances_user_notice_uq). ON CONFLICT names
+// no columns: a target must match a unique key of the table exactly, so a
+// migration that widens the key would fail the statement of every instance
+// that still runs this release (BE-274; ADR-0008: an image works with a
+// newer schema). The other key, the primary key, is a fresh UUIDv7; what
+// the caller does with a row that is neither inserted nor found is an
+// error (RecordTerms).
 //
 // cross-org: personal ledger addressed by user.
 func (s gormStore) InsertTermsAcceptance(ctx context.Context, t TermsAcceptance) (bool, error) {
 	res := db.Conn(ctx, s.orm).Exec(`INSERT INTO terms_acceptances (id, user_id, notice_version_id, text_sha256, channel,
 		request_id, accepted_at) VALUES ( ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (user_id, notice_version_id) DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 		t.ID, t.UserID, t.NoticeVersionID, t.TextSHA256, string(t.Channel), db.Nullable(t.RequestID), t.AcceptedAt)
 	if res.Error != nil {
 		return false, fmt.Errorf("consent: insert terms acceptance: %w", db.Translate(res.Error))

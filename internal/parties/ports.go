@@ -77,7 +77,7 @@ type Indexer interface {
 // operations (03 §6.2: parties.bank_account.submit, approve, revoke) after
 // authz.Can and before any business write. It is identity.Service (L4).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (kind string, err error)
+	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Sender is notify's Sender (L3): the security notices of the bank account

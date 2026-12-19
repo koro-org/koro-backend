@@ -176,7 +176,7 @@ func (s *service) AdminCreatePolicy(ctx context.Context, a authz.Actor, in Polic
 	if err := s.decidesPolicy(ctx, a, row, "created"); err != nil {
 		return CommercePolicy{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, nil, "created")
+	proven, err := s.reauth(ctx, a, proof, nil, "created")
 	if err != nil {
 		return CommercePolicy{}, err
 	}
@@ -188,12 +188,12 @@ func (s *service) AdminCreatePolicy(ctx context.Context, a authz.Actor, in Polic
 	if err != nil {
 		return CommercePolicy{}, err
 	}
-	id, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	id, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		stored, err := s.d.Store.InsertPolicy(ctx, row)
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		if err := s.d.Audit.Log(ctx, policyEvent(a, stored, "created", kind)); err != nil {
+		if err := s.d.Audit.Log(ctx, policyEvent(a, stored, "created", proven.Kind())); err != nil {
 			return uuid.Nil(), err
 		}
 		s.d.Queue.AfterCommit(ctx, NotifyPolicyChangedTaskName, policyNotice{PolicyID: stored.ID, Change: "created", By: a.UserID},
@@ -227,7 +227,7 @@ func (s *service) AdminClosePolicy(ctx context.Context, a authz.Actor, id uuid.U
 	if err := s.decidesPolicy(ctx, a, p, "closed"); err != nil {
 		return CommercePolicy{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, &id, "closed")
+	proven, err := s.reauth(ctx, a, proof, &id, "closed")
 	if err != nil {
 		return CommercePolicy{}, err
 	}
@@ -239,7 +239,7 @@ func (s *service) AdminClosePolicy(ctx context.Context, a authz.Actor, id uuid.U
 	if err != nil {
 		return CommercePolicy{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetPolicy(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -261,7 +261,7 @@ func (s *service) AdminClosePolicy(ctx context.Context, a authz.Actor, id uuid.U
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		if err := s.d.Audit.Log(ctx, policyEvent(a, stored, "closed", kind)); err != nil {
+		if err := s.d.Audit.Log(ctx, policyEvent(a, stored, "closed", proven.Kind())); err != nil {
 			return uuid.Nil(), err
 		}
 		s.d.Queue.AfterCommit(ctx, NotifyPolicyChangedTaskName, policyNotice{PolicyID: stored.ID, Change: "closed", By: a.UserID},
@@ -313,19 +313,20 @@ func (s *service) decidesPolicy(ctx context.Context, a authz.Actor, p CommercePo
 	return audit.CanDecide(ctx, s.d.Audit, a, authz.CatalogPolicyManage, authz.DecisionResource(p.ID, orgs...), policyDenied(id, change))
 }
 
-// reauth verifies the proof of catalog.policy.manage (03 §6.2, 06 H-17).
+// reauth verifies the proof of catalog.policy.manage (03 §6.2, 06 H-17);
+// the change is written through it (audit.Proven, BE-277).
 // A refused proof is audited as denied with the policy (nil before it
 // exists) and the change; an error without a verdict (overload, a
 // dependency down) writes nothing (audit.ReauthFailed, BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, policyID *uuid.UUID, change string) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, policyID *uuid.UUID, change string) (audit.Proven, error) {
 	if s.d.Reauth == nil {
-		return "", ErrUnavailable
+		return audit.Proven{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, policyDenied(policyID, change).By(a), err)
+		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, policyDenied(policyID, change).By(a), err)
 	}
-	return kind, nil
+	return p.DeniedAs(s.d.Audit, s.d.Log, policyDenied(policyID, change).By(a)), nil
 }
 
 // checkScope checks that the scope row exists: a seller org (club,

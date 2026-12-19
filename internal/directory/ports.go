@@ -58,7 +58,7 @@ type Orgs interface {
 // adminSetClubSensitivity (03 §6.2): after authz.Can, before any business
 // data. It is identity.Service (L4).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (kind string, err error)
+	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Sender is notify's Sender (L3): the worker task of requestClubSensitivity

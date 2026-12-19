@@ -331,20 +331,21 @@ func (s *service) Get(ctx context.Context, paymentID uuid.UUID) (Payment, error)
 // adminSurface is the authz view of /admin/** (03 §3.2: 403 before reading).
 var adminSurface = authz.Resource{Type: authz.TypeAdminSurface}
 
-// reauth verifies the proof of an R operation (03 §6.2) and returns its
-// kind for the audit record; without a verifier the operation fails closed.
+// reauth verifies the proof of an R operation (03 §6.2), which then writes
+// through it (audit.Proven: checked again in the writing transaction,
+// BE-277); without a verifier the operation fails closed.
 // A refused proof is audited as denied (the operation's record: action,
 // resource, the org when read; audit.ReauthFailed); an error without a
 // verdict (overload, a dependency down) writes nothing (BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, refused audit.Event) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, refused audit.Event) (audit.Proven, error) {
 	if s.d.Reauth == nil {
-		return "", ErrUnavailable
+		return audit.Proven{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, refused.By(a), err)
+		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, refused.By(a), err)
 	}
-	return kind, nil
+	return p.DeniedAs(s.d.Audit, s.d.Log, refused.By(a)), nil
 }
 
 // denied is the denied record of act on a resource, refused for its proof

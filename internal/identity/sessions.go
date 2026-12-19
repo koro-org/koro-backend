@@ -147,8 +147,8 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, in Login, la
 	return res, err
 }
 
-// Why lockProven refuses. The sign-in ends without a session, an R operation
-// without a write (whileProven).
+// Why stillProven refuses. The sign-in ends without a session, an R operation
+// without a write (whileProven, audit.Proven).
 var (
 	// errAccountChanged: the account is no longer the one whose proof was
 	// accepted (another password or none, suspended, erased).
@@ -158,25 +158,33 @@ var (
 	errAccountLocked = errors.New("identity: the account was locked since its proof was accepted")
 )
 
-// proofOver reports whether lockProven refused.
+// proofOver reports whether stillProven refused.
 func proofOver(err error) bool {
 	return errors.Is(err, errAccountChanged) || errors.Is(err, errAccountLocked)
 }
 
-// lockProven locks the row of u, an account whose password, code or
-// challenge was checked without the lock, in the transaction carried by ctx
-// and returns the account as it is now. errAccountChanged when it is not
-// active or its password is another one than u's: whoever changed it held
-// the lock and ended what the earlier password could do (BE-269).
-// errAccountLocked when it is locked out: recordFailure counts under the
-// same lock, so of many guesses sent together none succeeds after the one
-// that reached the threshold, and a success never lifts a lock (BE-272).
+// lockProven is stillProven for a transaction that writes the account: it
+// holds the row FOR UPDATE.
 func (s *service) lockProven(ctx context.Context, u User) (User, error) {
-	cur, err := s.users().LockUser(ctx, u.ID)
-	if err != nil {
-		return User{}, err
-	}
+	return s.stillProven(ctx, u, s.users().LockUser)
+}
+
+// stillProven locks the row of u, an account whose password, code or
+// challenge was checked without the lock, in the transaction carried by ctx
+// (lock: LockUser or ShareLockUser) and returns the account as it is now.
+// errAccountChanged when it is not active, gone or its password is another
+// one than u's: whoever changed it held the lock and ended what the earlier
+// password could do (BE-269). errAccountLocked when it is locked out:
+// recordFailure counts under the same lock, so of many guesses sent together
+// none succeeds after the one that reached the threshold, and a success never
+// lifts a lock (BE-272).
+func (s *service) stillProven(ctx context.Context, u User, lock func(context.Context, uuid.UUID) (User, error)) (User, error) {
+	cur, err := lock(ctx, u.ID)
 	switch {
+	case isNotFound(err):
+		return User{}, errAccountChanged
+	case err != nil:
+		return User{}, err
 	case cur.Status != StatusActive || cur.PasswordHash != u.PasswordHash:
 		return User{}, errAccountChanged
 	case cur.locked(s.now()):

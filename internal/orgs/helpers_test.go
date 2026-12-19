@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
@@ -36,17 +37,17 @@ type reauth struct {
 	calls int
 }
 
-func (r *reauth) Verify(_ context.Context, _ uuid.UUID, p identity.ReauthProof) (string, error) {
+func (r *reauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
 	switch p.Password {
 	case "":
-		return "", identity.ErrReauthRequired
+		return audit.Proven{}, identity.ErrReauthRequired
 	case goodPassword:
-		return "password", nil
+		return audittest.Accepted(userID, "password"), nil
 	}
-	return "", identity.ErrReauthFailed
+	return audit.Proven{}, identity.ErrReauthFailed
 }
 
 // revoker records RevokeSessions calls and whether a transaction was still

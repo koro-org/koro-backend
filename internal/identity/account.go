@@ -12,6 +12,7 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
+	"koro/internal/platform/db"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/problem"
@@ -39,10 +40,19 @@ const (
 // check their proof here (bound in cmd/koro). It audits nothing: the
 // calling module writes the denied record of its own action
 // (audit.ReauthFailed, BE-074), so a refused proof is one row, never two.
-// Failures still count towards the lockout here.
-func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (string, error) {
+// Failures still count towards the lockout here. The module writes through
+// the returned proof, which is checked again in its transaction like
+// identity's own (whileProven; BE-277). It only reads the account, so it
+// shares the row's lock (audit.Proven).
+func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error) {
 	p, err := s.verify(ctx, userID, proof, false)
-	return p.kind, err
+	if err != nil {
+		return audit.Proven{}, err
+	}
+	return audit.NewProven(p.account.ID, p.kind, func(ctx context.Context) error {
+		_, err := s.stillProven(ctx, p.account, s.users().ShareLockUser)
+		return reauthOver(err)
+	}), nil
 }
 
 // verify checks a re-authentication proof of userID: the TOTP code on an
@@ -116,18 +126,23 @@ func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthPro
 // lock order of every R operation (closeResetProofs).
 func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Context, func(context.Context) error) error,
 	write func(ctx context.Context, cur User) error) error {
-	err := tx(ctx, func(ctx context.Context) error {
-		cur, err := s.lockProven(ctx, p.account)
-		if err != nil {
-			return err
-		}
-		return write(ctx, cur)
-	})
+	var cur User
+	held := audit.NewProven(p.account.ID, p.kind, func(ctx context.Context) error {
+		var err error
+		cur, err = s.lockProven(ctx, p.account)
+		return reauthOver(err)
+	}).DeniedAs(s.d.Audit, s.d.Log, p.denied)
+	return held.WithTx(ctx, db.TxFunc(tx), func(ctx context.Context) error { return write(ctx, cur) })
+}
+
+// reauthOver is the refusal of an R operation whose proof stillProven found
+// over: a refused proof's, or a locked account's. Other errors stay.
+func reauthOver(err error) error {
 	switch {
 	case errors.Is(err, errAccountChanged):
-		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, p.denied, ErrReauthFailed)
+		return ErrReauthFailed
 	case errors.Is(err, errAccountLocked):
-		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, p.denied, problem.ErrRateLimited)
+		return problem.ErrRateLimited
 	}
 	return err
 }

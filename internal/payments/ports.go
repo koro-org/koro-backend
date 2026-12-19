@@ -142,7 +142,7 @@ type Files interface {
 // payments.transfer.mark_returned, payments.refund.approve) after authz.Can
 // and before any business write. It is identity.Service (L4).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (kind string, err error)
+	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Orgs is what payments needs from orgs (L5): the org of a refund request

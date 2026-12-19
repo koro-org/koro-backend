@@ -95,13 +95,14 @@ func (rp replacement) required(fileID uuid.UUID) error {
 	return nil
 }
 
-// replace is the transaction of a replacement, with the Idempotency-Key:
-// lock returns the file the locked row holds now (ErrInvalidState when the
-// row is not in the slot's state) → files.Replace (409 files.not_rejected
-// unless that file was rejected; Attach's 409s for the new one) → the
-// targeted UPDATE of the slot → record writes the audit record with the
+// replace is the transaction of a replacement, with the Idempotency-Key and
+// the check of the step's proof (audit.NoProof of a step without R): lock
+// returns the file the locked row holds now (ErrInvalidState when the row is
+// not in the slot's state) → files.Replace (409 files.not_rejected unless
+// that file was rejected; Attach's 409s for the new one) → the targeted
+// UPDATE of the slot → record writes the audit record with the
 // replacement's metadata (the old and the new file, why the old one went).
-func (s *service) replace(ctx context.Context, a authz.Actor, rp replacement, id, fileID uuid.UUID,
+func (s *service) replace(ctx context.Context, proven audit.Proven, a authz.Actor, rp replacement, id, fileID uuid.UUID,
 	lock func(ctx context.Context) (uuid.UUID, error), record func(ctx context.Context, meta map[string]any) error) error {
 	if s.d.Files == nil {
 		return ErrUnavailable
@@ -114,7 +115,7 @@ func (s *service) replace(ctx context.Context, a authz.Actor, rp replacement, id
 	if err != nil {
 		return err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := lock(ctx)
 		if err != nil {
 			return uuid.Nil(), err
@@ -166,7 +167,7 @@ func (s *service) AdminReplaceTransferReceipt(ctx context.Context, a authz.Actor
 		return IncomingTransfer{}, err
 	}
 	var cur IncomingTransfer
-	err = s.replace(ctx, a, rp, transferID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err = s.replace(ctx, audit.NoProof(), a, rp, transferID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetTransfer(ctx, transferID, true); err != nil {
 			return uuid.Nil(), err
@@ -205,13 +206,13 @@ func (s *service) AdminReplaceReturnReceipt(ctx context.Context, a authz.Actor, 
 	if err := authz.Can(ctx, a, authz.PaymentsTransferMarkReturned, transferResource(t, false)); err != nil {
 		return IncomingTransfer{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
 		map[string]any{"step": "replace_receipt"}))
 	if err != nil {
 		return IncomingTransfer{}, err
 	}
 	var cur IncomingTransfer
-	err = s.replace(ctx, a, rp, transferID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err = s.replace(ctx, proven, a, rp, transferID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetTransfer(ctx, transferID, true); err != nil {
 			return uuid.Nil(), err
@@ -221,7 +222,7 @@ func (s *service) AdminReplaceReturnReceipt(ctx context.Context, a authz.Actor, 
 		}
 		return heldFile(cur.ReturnReceiptFileID)
 	}, func(ctx context.Context, meta map[string]any) error {
-		meta["step"], meta[audit.MetaReauth] = "replace_receipt", kind
+		meta["step"], meta[audit.MetaReauth] = "replace_receipt", proven.Kind()
 		return s.d.Audit.Log(ctx, transferEvent(a, authz.PaymentsTransferMarkReturned, cur, "", meta))
 	})
 	if err != nil {
@@ -255,7 +256,7 @@ func (s *service) AdminReplacePaymentEvidence(ctx context.Context, a authz.Actor
 		return Payment{}, err
 	}
 	var cur Payment
-	err = s.replace(ctx, a, rp, paymentID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err = s.replace(ctx, audit.NoProof(), a, rp, paymentID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetPayment(ctx, paymentID, true); err != nil {
 			return uuid.Nil(), err
@@ -296,7 +297,7 @@ func (s *service) AdminReplaceRefundReceipt(ctx context.Context, a authz.Actor, 
 		return Refund{}, err
 	}
 	var cur Refund
-	err := s.replace(ctx, a, rp, refundID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err := s.replace(ctx, audit.NoProof(), a, rp, refundID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetRefund(ctx, refundID, true); err != nil {
 			return uuid.Nil(), err
@@ -337,7 +338,7 @@ func (s *service) ReplaceRefundRequestEvidence(ctx context.Context, a authz.Acto
 		return RefundRequestView{}, err
 	}
 	var cur RefundRequest
-	err = s.replace(ctx, a, rp, requestID, fileID, func(ctx context.Context) (uuid.UUID, error) {
+	err = s.replace(ctx, audit.NoProof(), a, rp, requestID, fileID, func(ctx context.Context) (uuid.UUID, error) {
 		var err error
 		if cur, err = s.d.Store.GetRefundRequest(ctx, requestID, true); err != nil {
 			return uuid.Nil(), err

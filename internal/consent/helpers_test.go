@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
 	"koro/internal/consent"
@@ -30,11 +31,11 @@ var errBadProof = problem.ErrForbidden.Wrap(errors.New("fake reauth: wrong proof
 
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, _ uuid.UUID, p consent.ReauthProof) (string, error) {
+func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p consent.ReauthProof) (audit.Proven, error) {
 	if p.Password != testPassword {
-		return "", errBadProof
+		return audit.Proven{}, errBadProof
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 var proof = consent.ReauthProof{Password: testPassword}

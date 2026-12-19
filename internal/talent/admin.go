@@ -251,18 +251,19 @@ func (s *service) CreateNeutralization(ctx context.Context, a authz.Actor, userI
 	if s.d.Reauth == nil {
 		return Neutralization{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	denied := audit.Event{Action: string(authz.TalentNeutralizationManage), ResourceType: authz.TypeTalentSubject,
+		ResourceID: idOrNil(userID), Metadata: map[string]any{"change": changeNeutralized}}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		denied := audit.Event{Action: string(authz.TalentNeutralizationManage), ResourceType: authz.TypeTalentSubject,
-			ResourceID: idOrNil(userID), Metadata: map[string]any{"change": changeNeutralized}}.By(a)
 		return Neutralization{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	if userID == uuid.Nil() {
 		return Neutralization{}, ErrNotFound
 	}
 	by := a.UserID
 	var out Neutralization
-	err = s.inTx(ctx, func(ctx context.Context) error {
+	err = s.provenTx(ctx, proven, func(ctx context.Context) error {
 		row, inserted, err := s.neutralizations().InsertNeutralization(ctx, Neutralization{ID: uuid.NewV7(), UserID: userID,
 			Reason: NeutralizeAdmin, Note: note, CreatedBy: &by})
 		switch {
@@ -274,7 +275,7 @@ func (s *service) CreateNeutralization(ctx context.Context, a authz.Actor, userI
 			return ErrAlreadyNeutralized
 		}
 		out = row
-		return s.auditNeutralizationBy(ctx, a, row, changeNeutralized, reason, map[string]any{audit.MetaReauth: kind})
+		return s.auditNeutralizationBy(ctx, a, row, changeNeutralized, reason, map[string]any{audit.MetaReauth: proven.Kind()})
 	})
 	if err != nil {
 		return Neutralization{}, err
@@ -296,16 +297,17 @@ func (s *service) LiftNeutralization(ctx context.Context, a authz.Actor, id uuid
 	if s.d.Reauth == nil {
 		return Neutralization{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	// The proof comes before the row is read: the denied record names the
+	// neutralisation, not its subject.
+	denied := audit.Event{Action: string(authz.TalentNeutralizationManage), ResourceType: authz.TypeTalentSubject,
+		Metadata: map[string]any{"change": changeLifted, "neutralization_id": id.String()}}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		// The proof comes before the row is read: the record names the
-		// neutralisation, not its subject.
-		denied := audit.Event{Action: string(authz.TalentNeutralizationManage), ResourceType: authz.TypeTalentSubject,
-			Metadata: map[string]any{"change": changeLifted, "neutralization_id": id.String()}}.By(a)
 		return Neutralization{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	var out Neutralization
-	err = s.inTx(ctx, func(ctx context.Context) error {
+	err = s.provenTx(ctx, proven, func(ctx context.Context) error {
 		n, err := s.neutralizations().GetNeutralization(ctx, id)
 		if err != nil {
 			return err
@@ -322,7 +324,7 @@ func (s *service) LiftNeutralization(ctx context.Context, a authz.Actor, id uuid
 			return ErrNotActive
 		}
 		out = row
-		extra := map[string]any{audit.MetaReauth: kind}
+		extra := map[string]any{audit.MetaReauth: proven.Kind()}
 		if note != "" {
 			extra["note"] = note
 		}
@@ -352,14 +354,15 @@ func (s *service) ReversePoint(ctx context.Context, a authz.Actor, pointID uuid.
 	if s.d.Reauth == nil {
 		return PointEvent{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	denied := audit.Event{Action: string(authz.TalentReversalCreate), ResourceType: authz.TypeTalentSubject,
+		Metadata: map[string]any{"point_event_id": pointID.String()}}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		denied := audit.Event{Action: string(authz.TalentReversalCreate), ResourceType: authz.TypeTalentSubject,
-			Metadata: map[string]any{"point_event_id": pointID.String()}}.By(a)
 		return PointEvent{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	var out PointEvent
-	err = s.inTx(ctx, func(ctx context.Context) error {
+	err = s.provenTx(ctx, proven, func(ctx context.Context) error {
 		orig, err := s.ledger().GetPoint(ctx, pointID)
 		if err != nil {
 			return err
@@ -384,7 +387,7 @@ func (s *service) ReversePoint(ctx context.Context, a authz.Actor, pointID uuid.
 			return s.d.Audit.Log(ctx, audit.Event{Action: string(authz.TalentReversalCreate), Outcome: audit.Success,
 				ResourceType: authz.TypeTalentSubject, ResourceID: &uid, Reason: reason,
 				Metadata: map[string]any{"point_event_id": orig.ID.String(), "reversal_id": row.ID.String(),
-					"note": why, audit.MetaReauth: kind}}.By(a))
+					"note": why, audit.MetaReauth: proven.Kind()}}.By(a))
 		})
 	})
 	if err != nil {
@@ -470,13 +473,14 @@ func (s *service) CreateConfigVersion(ctx context.Context, a authz.Actor, in Con
 	if s.d.Reauth == nil {
 		return ConfigView{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	denied := audit.Event{Action: string(authz.TalentConfigManage), ResourceType: resourceConfig}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		denied := audit.Event{Action: string(authz.TalentConfigManage), ResourceType: resourceConfig}.By(a)
 		return ConfigView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	var out ConfigView
-	err = s.inTx(ctx, func(ctx context.Context) error {
+	err = s.provenTx(ctx, proven, func(ctx context.Context) error {
 		st := s.configs()
 		for i, u := range in.Signals {
 			cur, err := st.SignalDef(ctx, u.Code)
@@ -514,7 +518,7 @@ func (s *service) CreateConfigVersion(ctx context.Context, a authz.Actor, in Con
 		return s.roles().AsApp(ctx, func(ctx context.Context) error {
 			return s.d.Audit.Log(ctx, audit.Event{Action: string(authz.TalentConfigManage), Outcome: audit.Success,
 				ResourceType: resourceConfig, ResourceID: &vid, Reason: reason,
-				Metadata: map[string]any{"signals_changed": len(in.Signals), audit.MetaReauth: kind}}.By(a))
+				Metadata: map[string]any{"signals_changed": len(in.Signals), audit.MetaReauth: proven.Kind()}}.By(a))
 		})
 	})
 	if err != nil {

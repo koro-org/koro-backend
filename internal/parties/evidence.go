@@ -269,7 +269,7 @@ func (s *service) ReplaceBankAccountEvidence(ctx context.Context, a authz.Actor,
 	if err := evidenceReplaceable(a, b); err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountSubmit, &b.ID, p.ID, p.OrgID))
+	proven, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountSubmit, &b.ID, p.ID, p.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -280,7 +280,7 @@ func (s *service) ReplaceBankAccountEvidence(ctx context.Context, a authz.Actor,
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetBankAccount(ctx, accountID, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -302,7 +302,7 @@ func (s *service) ReplaceBankAccountEvidence(ctx context.Context, a authz.Actor,
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		meta["from"], meta[audit.MetaReauth] = string(cur.Status), kind
+		meta["from"], meta[audit.MetaReauth] = string(cur.Status), proven.Kind()
 		return stored.ID, s.d.Audit.Log(ctx, accountEvent(a, authz.PartiesBankAccountSubmit, stored, "", meta))
 	})
 	if err != nil {

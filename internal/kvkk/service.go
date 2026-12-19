@@ -164,24 +164,25 @@ func (s *service) emit(ctx context.Context, p domainevent.Payload, id uuid.UUID)
 	return outbox.Emit(ctx, s.d.Outbox, p, "dsr", id)
 }
 
-// reauth verifies the R proof of act on a resource (03 §6.2) and returns
-// its kind for the audit row. Only a verdict is audited: a refused proof
+// reauth verifies the R proof of act on a resource (03 §6.2); the operation
+// writes through it (audit.Proven: checked again in the writing
+// transaction, BE-277). Only a verdict is audited: a refused proof
 // (a 4xx: reauth_required, reauth_failed, rate_limited) is denied with
 // reason reauth_failed. An error without a verdict — the request budget
 // ran out before identity could check the proof (BE-070/071), or a
 // dependency failed — writes nothing and goes back unchanged; httpx
 // answers 503 (WARN) or 500 and logs it once (BE-072; audit.ReauthFailed,
 // BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, act authz.Action, resType string, resID *uuid.UUID, proof ReauthProof) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, act authz.Action, resType string, resID *uuid.UUID, proof ReauthProof) (audit.Proven, error) {
 	if s.d.Reauth == nil {
-		return "", ErrReauthUnavailable
+		return audit.Proven{}, ErrReauthUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	denied := audit.Event{Action: string(act), ResourceType: resType, ResourceID: resID}.By(a)
+	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		denied := audit.Event{Action: string(act), ResourceType: resType, ResourceID: resID}.By(a)
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
+		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
-	return kind, nil
+	return p.DeniedAs(s.d.Audit, s.d.Log, denied), nil
 }
 
 func (s *service) logStep(ctx context.Context, msg string, d DSR) {
@@ -209,14 +210,14 @@ func (s *service) CreateMine(ctx context.Context, a authz.Actor, in MyRequest) (
 	me := a.UserID
 	d.UserID = &me
 	meta := map[string]any{"channel": string(ChannelInApp)}
+	proven := audit.NoProof()
 	if in.Type == TypeErasure {
 		// 03 k31: the erasure request itself is the R step; the
 		// re-authentication moment is the identity check (02 §16.1).
-		kind, err := s.reauth(ctx, a, authz.KvkkDsrCreate, authz.TypeDSR, nil, in.Proof)
-		if err != nil {
+		if proven, err = s.reauth(ctx, a, authz.KvkkDsrCreate, authz.TypeDSR, nil, in.Proof); err != nil {
 			return DSR{}, err
 		}
-		meta[audit.MetaReauth] = kind
+		meta[audit.MetaReauth] = proven.Kind()
 	}
 	// An in-app request comes from the authenticated account holder: the
 	// session (and for erasure the proof just verified) is the identity
@@ -232,7 +233,7 @@ func (s *service) CreateMine(ctx context.Context, a authz.Actor, in MyRequest) (
 	if err != nil {
 		return DSR{}, err
 	}
-	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (DSR, error) {
+	out, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (DSR, error) {
 		open, err := s.d.Store.HasOpen(ctx, me, in.Type)
 		if err != nil {
 			return DSR{}, err
@@ -634,7 +635,7 @@ func (s *service) Complete(ctx context.Context, a authz.Actor, id uuid.UUID, sum
 	if err := authz.Can(ctx, a, authz.KvkkDsrComplete, adminSurface); err != nil {
 		return DSR{}, err
 	}
-	kind, err := s.reauth(ctx, a, authz.KvkkDsrComplete, authz.TypeDSR, &id, proof)
+	proven, err := s.reauth(ctx, a, authz.KvkkDsrComplete, authz.TypeDSR, &id, proof)
 	if err != nil {
 		return DSR{}, err
 	}
@@ -649,7 +650,7 @@ func (s *service) Complete(ctx context.Context, a authz.Actor, id uuid.UUID, sum
 	if err != nil {
 		return DSR{}, err
 	}
-	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (DSR, error) {
+	out, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (DSR, error) {
 		return s.handle(ctx, a, authz.KvkkDsrComplete, id, nil, func(ctx context.Context, d *DSR) (map[string]any, error) {
 			switch {
 			case !d.Status.workable():
@@ -684,7 +685,7 @@ func (s *service) Complete(ctx context.Context, a authz.Actor, id uuid.UUID, sum
 					return nil, err
 				}
 			}
-			return map[string]any{audit.MetaReauth: kind, "outcome": outcome}, nil
+			return map[string]any{audit.MetaReauth: proven.Kind(), "outcome": outcome}, nil
 		})
 	})
 	if err != nil {

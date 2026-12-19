@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
@@ -35,14 +36,14 @@ const goodPassword = "dogru-parola-12345"
 // reauth accepts goodPassword.
 type reauth struct{}
 
-func (reauth) Verify(_ context.Context, _ uuid.UUID, p identity.ReauthProof) (string, error) {
+func (reauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
 	switch p.Password {
 	case "":
-		return "", identity.ErrReauthRequired
+		return audit.Proven{}, identity.ErrReauthRequired
 	case goodPassword:
-		return "password", nil
+		return audittest.Accepted(userID, "password"), nil
 	}
-	return "", identity.ErrReauthFailed
+	return audit.Proven{}, identity.ErrReauthFailed
 }
 
 // spyOrgs wraps the orgs service and records the transaction of each

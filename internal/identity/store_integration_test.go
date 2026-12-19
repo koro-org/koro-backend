@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/identity"
@@ -46,8 +47,8 @@ func (failingOutbox) Add(context.Context, domainevent.Envelope) error { return e
 
 type passReauth struct{}
 
-func (passReauth) Verify(context.Context, uuid.UUID, consent.ReauthProof) (string, error) {
-	return "password", nil
+func (passReauth) Verify(_ context.Context, userID uuid.UUID, _ consent.ReauthProof) (audit.Proven, error) {
+	return audittest.Accepted(userID, "password"), nil
 }
 
 // pgIdentity is identity over PostgreSQL with the real consent and audit

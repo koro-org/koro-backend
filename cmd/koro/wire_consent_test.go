@@ -15,6 +15,8 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
+	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
 	"koro/internal/consent"
@@ -57,11 +59,11 @@ const matrixReauthPassword = "matrix-reauth-password"
 var errTestReauth = problem.ErrForbidden.Wrap(errors.New("test reauth: wrong or missing proof"))
 
 // testReauth is the re-authentication verifier of wiring and matrix tests.
-func testReauth(_ context.Context, _ uuid.UUID, password, _ string) (string, error) {
+func testReauth(_ context.Context, userID uuid.UUID, password, _ string) (audit.Proven, error) {
 	if subtle.ConstantTimeCompare([]byte(password), []byte(matrixReauthPassword)) != 1 {
-		return "", errTestReauth
+		return audit.Proven{}, errTestReauth
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 // useMemStore installs the in-memory consent store used by wiring and authz

@@ -98,13 +98,14 @@ func (s *service) AdminPutIntegration(ctx context.Context, a authz.Actor, provid
 	if s.d.Reauth == nil {
 		return Integration{}, problem.ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	// A refused proof is audited as denied; overload writes nothing (03 §6.2, BE-074).
+	denied := audit.Event{Action: string(authz.BillingIntegrationManage), ResourceType: "integration",
+		Metadata: map[string]any{"provider": provider}}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		// A refused proof is audited as denied; overload writes nothing (03 §6.2, BE-074).
-		denied := audit.Event{Action: string(authz.BillingIntegrationManage), ResourceType: "integration",
-			Metadata: map[string]any{"provider": provider}}.By(a)
 		return Integration{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	if s.d.Sealer == nil {
 		return Integration{}, problem.ErrUnavailable
 	}
@@ -129,7 +130,7 @@ func (s *service) AdminPutIntegration(ctx context.Context, a authz.Actor, provid
 		c.ExpiresAt = &exp
 	}
 	var stored Credential
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = proven.WithTx(ctx, s.d.Tx, func(ctx context.Context) error {
 		var err error
 		if stored, err = s.d.Store.PutCredential(ctx, c); err != nil {
 			return err
@@ -144,7 +145,7 @@ func (s *service) AdminPutIntegration(ctx context.Context, a authz.Actor, provid
 		}
 		return s.d.Audit.Log(ctx, audit.Event{
 			Action: string(authz.BillingIntegrationManage), Outcome: audit.Success, ResourceType: "integration",
-			Metadata: map[string]any{"provider": provider, "replaced": replaced, audit.MetaReauth: kind},
+			Metadata: map[string]any{"provider": provider, "replaced": replaced, audit.MetaReauth: proven.Kind()},
 		}.By(a))
 	})
 	if err != nil {

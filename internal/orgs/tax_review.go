@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/notify"
 	"koro/internal/platform/domainevent"
@@ -80,7 +81,7 @@ func (s *service) AdminApproveTaxIDChange(ctx context.Context, a authz.Actor, id
 	if err := s.canDecide(ctx, a, authz.OrgsOrgVerify, o, map[string]any{"tax_id_review": taxReviewApproved}); err != nil {
 		return OrgView{}, err
 	}
-	return s.decideTaxID(ctx, a, id, ifMatch, taxDecision{
+	return s.decideTaxID(ctx, audit.NoProof(), a, id, ifMatch, taxDecision{
 		action: authz.OrgsOrgVerify, outcome: taxReviewApproved, event: domainevent.OrgReviewTaxIDApproved, reason: note,
 	})
 }
@@ -113,14 +114,13 @@ func (s *service) AdminRejectTaxIDChange(ctx context.Context, a authz.Actor, id 
 	if _, err := s.pendingTaxReview(ctx, o, ifMatch); err != nil {
 		return OrgView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOrgSuspend, o.ID,
+	proven, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOrgSuspend, o.ID,
 		map[string]any{"tax_id_review": taxReviewRejected}))
 	if err != nil {
 		return OrgView{}, err
 	}
-	return s.decideTaxID(ctx, a, id, ifMatch, taxDecision{
+	return s.decideTaxID(ctx, proven, a, id, ifMatch, taxDecision{
 		action: authz.OrgsOrgSuspend, outcome: taxReviewRejected, event: domainevent.OrgReviewTaxIDRejected, reason: reason,
-		reauth: kind,
 	})
 }
 
@@ -130,12 +130,12 @@ type taxDecision struct {
 	outcome string // taxReviewApproved | taxReviewRejected
 	event   string // the org.review_decided outcome
 	reason  string // the audit reason: the approval's note, the rejection's reason (the company's too, BE-208)
-	reauth  string // "" without re-authentication
 }
 
-// decideTaxID writes a decision in one transaction (idempotency.Do: a
-// replayed Idempotency-Key returns the first answer).
-func (s *service) decideTaxID(ctx context.Context, a authz.Actor, id uuid.UUID, ifMatch string, d taxDecision) (OrgView, error) {
+// decideTaxID writes a decision in one transaction, after the check of its
+// proof (audit.NoProof of the approval; audit.DoProven: a replayed
+// Idempotency-Key returns the first answer).
+func (s *service) decideTaxID(ctx context.Context, proven audit.Proven, a authz.Actor, id uuid.UUID, ifMatch string, d taxDecision) (OrgView, error) {
 	hash, err := idempotency.Hash(struct {
 		Op              string
 		Org             uuid.UUID
@@ -144,7 +144,7 @@ func (s *service) decideTaxID(ctx context.Context, a authz.Actor, id uuid.UUID, 
 	if err != nil {
 		return OrgView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		o, err := s.orgs().LockOrg(ctx, id)
 		if err != nil {
 			return uuid.Nil(), err
@@ -177,8 +177,8 @@ func (s *service) decideTaxID(ctx context.Context, a authz.Actor, id uuid.UUID, 
 		if err := s.emitReviewDecided(ctx, o, d.event); err != nil {
 			return uuid.Nil(), err
 		}
-		if d.reauth != "" {
-			meta["reauth"] = d.reauth
+		if kind := proven.Kind(); kind != "" {
+			meta["reauth"] = kind
 		}
 		return o.ID, s.d.Audit.Log(ctx, auditEvent(a, d.action, o.ID, d.reason, meta))
 	})

@@ -267,23 +267,24 @@ func (s *service) GetNotice(ctx context.Context, a authz.Actor, id uuid.UUID) (N
 	return n, nil
 }
 
-// reauth verifies the proof of an R operation after authz.Can (03 §6.2) and
-// returns its kind for the audit row. Only a verdict is audited: a refused
+// reauth verifies the proof of an R operation after authz.Can (03 §6.2); the
+// operation writes through it (audit.Proven: checked again in the writing
+// transaction, BE-277). Only a verdict is audited: a refused
 // proof (a 4xx: reauth_required, reauth_failed, rate_limited) is denied
 // with reason reauth_failed. An error without a verdict — the request
 // budget ran out before identity could check the proof (BE-070/071), or a
 // dependency failed — writes nothing and goes back unchanged; httpx answers
 // 503 (WARN) or 500 and logs it once (BE-072; audit.ReauthFailed, BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, act authz.Action, resType string, resID *uuid.UUID, proof ReauthProof) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, act authz.Action, resType string, resID *uuid.UUID, proof ReauthProof) (audit.Proven, error) {
 	if s.d.Reauth == nil {
-		return "", ErrReauthUnavailable
+		return audit.Proven{}, ErrReauthUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	denied := audit.Event{Action: string(act), ResourceType: resType, ResourceID: resID}.By(a)
+	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		denied := audit.Event{Action: string(act), ResourceType: resType, ResourceID: resID}.By(a)
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
+		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
-	return kind, nil
+	return p.DeniedAs(s.d.Audit, s.d.Log, denied), nil
 }
 
 // cleanBody checks a notice body: valid UTF-8, line breaks normalised to
@@ -373,7 +374,7 @@ func (s *service) CreateNotice(ctx context.Context, a authz.Actor, in NoticeDraf
 	if err := authz.Can(ctx, a, authz.ConsentNoticeManage, authz.Resource{Type: authz.TypeNoticeVersion}); err != nil {
 		return Notice{}, err
 	}
-	kind, err := s.reauth(ctx, a, authz.ConsentNoticeManage, authz.TypeNoticeVersion, nil, proof)
+	proven, err := s.reauth(ctx, a, authz.ConsentNoticeManage, authz.TypeNoticeVersion, nil, proof)
 	if err != nil {
 		return Notice{}, err
 	}
@@ -385,7 +386,7 @@ func (s *service) CreateNotice(ctx context.Context, a authz.Actor, in NoticeDraf
 	if err != nil {
 		return Notice{}, err
 	}
-	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Notice, error) {
+	out, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (Notice, error) {
 		creator := a.UserID
 		n := Notice{
 			ID: uuid.NewV7(), Kind: in.Kind, PurposeCode: in.Purpose, Audience: in.Audience, Locale: in.Locale,
@@ -395,7 +396,7 @@ func (s *service) CreateNotice(ctx context.Context, a authz.Actor, in NoticeDraf
 		if err := s.notices().InsertNotice(ctx, n); err != nil {
 			return Notice{}, err
 		}
-		if err := s.d.Audit.Log(ctx, noticeEvent(a, n, map[string]any{"step": "create", audit.MetaReauth: kind})); err != nil {
+		if err := s.d.Audit.Log(ctx, noticeEvent(a, n, map[string]any{"step": "create", audit.MetaReauth: proven.Kind()})); err != nil {
 			return Notice{}, err
 		}
 		return n, nil
@@ -462,7 +463,7 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, p
 	if _, err := s.notices().Notice(ctx, id); err != nil {
 		return Notice{}, err
 	}
-	kind, err := s.reauth(ctx, a, authz.ConsentNoticeManage, authz.TypeNoticeVersion, &id, proof)
+	proven, err := s.reauth(ctx, a, authz.ConsentNoticeManage, authz.TypeNoticeVersion, &id, proof)
 	if err != nil {
 		return Notice{}, err
 	}
@@ -473,7 +474,7 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, p
 	if err != nil {
 		return Notice{}, err
 	}
-	out, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (Notice, error) {
+	out, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (Notice, error) {
 		cur, err := s.notices().LockNotice(ctx, id)
 		if err != nil {
 			return Notice{}, err
@@ -485,7 +486,7 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, p
 		if meta == nil {
 			meta = map[string]any{}
 		}
-		meta["step"], meta[audit.MetaReauth] = name, kind
+		meta["step"], meta[audit.MetaReauth] = name, proven.Kind()
 		if err := s.d.Audit.Log(ctx, noticeEvent(a, cur, meta)); err != nil {
 			return Notice{}, err
 		}
@@ -514,7 +515,7 @@ func (s *service) UpdatePurpose(ctx context.Context, a authz.Actor, code Purpose
 	if err := authz.Can(ctx, a, authz.ConsentPurposeManage, adminSurface); err != nil {
 		return PurposeDef{}, err
 	}
-	kind, err := s.reauth(ctx, a, authz.ConsentPurposeManage, authz.TypeAdminSurface, nil, proof)
+	proven, err := s.reauth(ctx, a, authz.ConsentPurposeManage, authz.TypeAdminSurface, nil, proof)
 	if err != nil {
 		return PurposeDef{}, err
 	}
@@ -535,7 +536,7 @@ func (s *service) UpdatePurpose(ctx context.Context, a authz.Actor, code Purpose
 		desc = d
 	}
 	var out PurposeDef
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = proven.WithTx(ctx, s.d.Tx, func(ctx context.Context) error {
 		cur, err := s.purposes().LockPurpose(ctx, code)
 		if errors.Is(err, ErrUnknownPurpose) {
 			return ErrNotFound // a path parameter: an unknown code is simply not found
@@ -543,7 +544,7 @@ func (s *service) UpdatePurpose(ctx context.Context, a authz.Actor, code Purpose
 		if err != nil {
 			return err
 		}
-		meta := map[string]any{"purpose_code": string(code), audit.MetaReauth: kind}
+		meta := map[string]any{"purpose_code": string(code), audit.MetaReauth: proven.Kind()}
 		if p.Active != nil && *p.Active != cur.Active {
 			cur.Active = *p.Active
 			meta["active"] = cur.Active

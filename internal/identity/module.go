@@ -45,6 +45,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/civil"
 	"koro/internal/platform/clock"
@@ -148,12 +149,14 @@ func (ReauthProof) GoString() string { return "identity.ReauthProof([REDACTED])"
 // authz.Can, before any business data. Stateless: there is no "valid for 5
 // minutes" window (T-51).
 type Reauthenticator interface {
-	// Verify returns the proof kind ("password" | "totp") or
+	// Verify returns the accepted proof (kind "password" | "totp") or
 	// ErrReauthRequired (no proof), ErrReauthFailed (wrong proof),
 	// problem.ErrRateLimited (too many failures: account lockout or the
 	// reauth class) or ErrMFAUnavailable. Failures count towards the
-	// account lockout.
-	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (kind string, err error)
+	// account lockout. The operation writes through the returned proof: its
+	// transaction checks again that the account is active, has the same
+	// password and is not locked out (audit.Proven, BE-277).
+	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error)
 }
 
 // EduVerification is an active student verification (01 §4.6; BE-018).

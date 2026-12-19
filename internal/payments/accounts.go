@@ -68,7 +68,7 @@ func (s *service) CreateCollectionAccount(ctx context.Context, a authz.Actor, in
 	if err := s.checkPlatformParty(ctx, in.LegalPartyID); err != nil {
 		return CollectionAccount{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsCollectionAccountCreate, authz.TypeCollectionAccount, nil, nil, nil))
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsCollectionAccountCreate, authz.TypeCollectionAccount, nil, nil, nil))
 	if err != nil {
 		return CollectionAccount{}, err
 	}
@@ -80,7 +80,7 @@ func (s *service) CreateCollectionAccount(ctx context.Context, a authz.Actor, in
 	if err != nil {
 		return CollectionAccount{}, err
 	}
-	id, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	id, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		stored, err := s.d.Store.InsertAccount(ctx, CollectionAccount{
 			ID: uuid.NewV7(), Label: label, LegalPartyID: in.LegalPartyID, PartyKind: PartyKindPlatform, IBAN: number,
 			HolderName: holder, BankName: bank, Status: AccountPending, CreatedBy: a.UserID,
@@ -89,7 +89,7 @@ func (s *service) CreateCollectionAccount(ctx context.Context, a authz.Actor, in
 			return uuid.Nil(), err
 		}
 		return stored.ID, s.d.Audit.Log(ctx, accountEvent(a, authz.PaymentsCollectionAccountCreate, stored,
-			map[string]any{"bank_code": number[4:9], audit.MetaReauth: kind}))
+			map[string]any{"bank_code": number[4:9], audit.MetaReauth: proven.Kind()}))
 	})
 	if err != nil {
 		return CollectionAccount{}, err
@@ -141,7 +141,7 @@ func (s *service) DecideCollectionAccount(ctx context.Context, a authz.Actor, id
 	if err := authz.Can(ctx, a, authz.PaymentsCollectionAccountApprove, accountResource(c)); err != nil {
 		return CollectionAccount{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsCollectionAccountApprove, authz.TypeCollectionAccount, &c.ID, nil,
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsCollectionAccountApprove, authz.TypeCollectionAccount, &c.ID, nil,
 		map[string]any{"decision": string(d)}))
 	if err != nil {
 		return CollectionAccount{}, err
@@ -154,7 +154,7 @@ func (s *service) DecideCollectionAccount(ctx context.Context, a authz.Actor, id
 	if err != nil {
 		return CollectionAccount{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetAccount(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -176,7 +176,7 @@ func (s *service) DecideCollectionAccount(ctx context.Context, a authz.Actor, id
 			return uuid.Nil(), err
 		}
 		if err := s.d.Audit.Log(ctx, accountEvent(a, authz.PaymentsCollectionAccountApprove, stored,
-			map[string]any{"decision": string(d), "created_by": cur.CreatedBy.String(), audit.MetaReauth: kind})); err != nil {
+			map[string]any{"decision": string(d), "created_by": cur.CreatedBy.String(), audit.MetaReauth: proven.Kind()})); err != nil {
 			return uuid.Nil(), err
 		}
 		if d == DecisionApproved {
@@ -248,7 +248,7 @@ func (s *service) changeAccount(ctx context.Context, a authz.Actor, id uuid.UUID
 	if _, err := s.d.Store.GetAccount(ctx, id, false); err != nil {
 		return CollectionAccount{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsCollectionAccountRetire, authz.TypeCollectionAccount, &id, nil,
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsCollectionAccountRetire, authz.TypeCollectionAccount, &id, nil,
 		map[string]any{"change": change}))
 	if err != nil {
 		return CollectionAccount{}, err
@@ -260,7 +260,7 @@ func (s *service) changeAccount(ctx context.Context, a authz.Actor, id uuid.UUID
 	if err != nil {
 		return CollectionAccount{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetAccount(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -272,7 +272,7 @@ func (s *service) changeAccount(ctx context.Context, a authz.Actor, id uuid.UUID
 		if err != nil || meta == nil {
 			return cur.ID, err
 		}
-		meta["change"], meta[audit.MetaReauth] = change, kind
+		meta["change"], meta[audit.MetaReauth] = change, proven.Kind()
 		if err := s.d.Audit.Log(ctx, accountEvent(a, authz.PaymentsCollectionAccountRetire, stored, meta)); err != nil {
 			return uuid.Nil(), err
 		}

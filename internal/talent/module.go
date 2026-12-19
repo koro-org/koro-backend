@@ -130,6 +130,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/db"
@@ -271,6 +272,13 @@ func (s *service) inTx(ctx context.Context, fn func(ctx context.Context) error) 
 	return s.talentTx().WithTx(ctx, fn)
 }
 
+// provenTx is inTx for an R operation: p's check runs first, before the
+// switch to app_talent (app_talent has no right on the accounts).
+func (s *service) provenTx(ctx context.Context, p audit.Proven, fn func(ctx context.Context) error) error {
+	held := db.TxFunc(func(ctx context.Context, fn func(ctx context.Context) error) error { return p.WithTx(ctx, s.d.Tx, fn) })
+	return talentTx{tx: held, roles: s.roles()}.WithTx(ctx, fn)
+}
+
 // talentTx is the talent transaction of the service: its TxManager and
 // the role view of its store.
 func (s *service) talentTx() talentTx { return talentTx{tx: s.d.Tx, roles: s.roles()} }
@@ -279,7 +287,7 @@ func (s *service) talentTx() talentTx { return talentTx{tx: s.d.Tx, roles: s.rol
 // and the role switches of the store only (the service and the retention
 // sweeper share it).
 type talentTx struct {
-	tx    db.TxManager
+	tx    db.Transactor
 	roles roleStore
 }
 

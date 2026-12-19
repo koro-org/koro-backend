@@ -32,14 +32,14 @@ func (ReauthProof) GoString() string { return "consent.ReauthProof([REDACTED])" 
 // Reauthenticator verifies a re-authentication proof (03 §6.2:
 // identity.Reauth.Verify, after authz.Can and before any business data).
 // identity is L4, above consent: the composition root binds it late
-// (cmd/koro/wire_consent.go). It returns the proof kind for the audit row
-// ("password" | "totp") or identity's 403 identity.reauth_required /
+// (cmd/koro/wire_consent.go). It returns the accepted proof, through which
+// the operation writes (BE-277), or identity's 403 identity.reauth_required /
 // identity.reauth_failed; it also counts failed attempts (rate limit class
 // reauth, 429). Any other error is no verdict on the proof: the request
 // context ended before the check (overload, BE-070), or a dependency
 // failed; it is returned unchanged and never audited as denied (BE-072).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (kind string, err error)
+	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error)
 }
 
 // TermsWatcher hears of a new terms of use version (BE-124): identity tells

@@ -138,6 +138,12 @@ type pgPayoutEnv struct {
 
 func newPgPayoutEnv(t *testing.T) *pgPayoutEnv {
 	t.Helper()
+	return newPgPayoutEnvWith(t, func(*payoutEnv, *db.DB) ledger.Reauthenticator { return fakeReauth{} })
+}
+
+// newPgPayoutEnvWith is newPgPayoutEnv with the re-authentication of reauth.
+func newPgPayoutEnvWith(t *testing.T, reauth func(e *payoutEnv, d *db.DB) ledger.Reauthenticator) *pgPayoutEnv {
+	t.Helper()
 	d := testutil.NewDB(t)
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Microsecond))
 	keeper := idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: obs.Discard()})
@@ -156,7 +162,7 @@ func newPgPayoutEnv(t *testing.T) *pgPayoutEnv {
 	mod, err := ledger.New(ledger.Deps{
 		Store: e.store, Tx: d.Tx, Clock: clk, Log: obs.Discard(), Alarm: e.alarms.raise,
 		Payouts: ledger.NewGormPayoutStore(d.ORM), Orders: om.Orders, Payees: pgPayees{d: d}, Parties: pgParties{d: d},
-		Orgs: fakeOrgs{}, Files: e.files, Audit: e.audit, Outbox: ob, Idempotency: keeper, Reauth: fakeReauth{},
+		Orgs: fakeOrgs{}, Files: e.files, Audit: e.audit, Outbox: ob, Idempotency: keeper, Reauth: reauth(e, d),
 		Sender: e.sender, Staff: fakeStaff{}, Users: fakeUsers{},
 	})
 	if err != nil {

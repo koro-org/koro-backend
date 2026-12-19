@@ -15,6 +15,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
 	"koro/internal/consent"
@@ -43,18 +44,22 @@ type overloadReauth struct {
 	late    atomic.Bool
 	verdict error // answered at the deadline instead of the context error
 	fail    error // answered at once (late unset) instead of checking
+	over    error // the proof accepted is over by the time the operation writes (BE-277)
 }
 
-func (r *overloadReauth) Verify(ctx context.Context, userID uuid.UUID, p consent.ReauthProof) (string, error) {
+func (r *overloadReauth) Verify(ctx context.Context, userID uuid.UUID, p consent.ReauthProof) (audit.Proven, error) {
 	switch {
 	case r.late.Load():
 		<-ctx.Done()
 		if r.verdict != nil {
-			return "", r.verdict
+			return audit.Proven{}, r.verdict
 		}
-		return "", ctx.Err()
+		return audit.Proven{}, ctx.Err()
 	case r.fail != nil:
-		return "", r.fail
+		return audit.Proven{}, r.fail
+	}
+	if over := r.over; over != nil {
+		return audittest.Over(userID, "password", over), nil
 	}
 	return fakeReauth{}.Verify(ctx, userID, p)
 }
@@ -248,8 +253,24 @@ func TestNoticeManage_ReauthPastRequestDeadline_NoAuditNoWrite(t *testing.T) {
 					t.Fatalf("%d outbox events written by the failed request", n-events)
 				}
 
-				// The same request with a fresh budget goes through.
+				// The account changed, or was locked out, before the write: refused
+				// like a refused proof, one denied record, nothing written (BE-277).
 				o.reauth.late.Store(false)
+				for _, over := range []error{errBadProof, problem.ErrRateLimited} {
+					n := o.pg.attempts(tc.action)
+					o.reauth.over = over
+					problemtest.WantErr(t, tc.call(request(t), o, f), over)
+					denied := o.audit.of(string(tc.action))
+					if last := denied[len(denied)-1]; o.pg.attempts(tc.action) != n+1 || last.Outcome != audit.Denied || last.Reason != audit.ReasonReauthFailed {
+						t.Fatalf("%s, proof over (%v): %d audit rows, the last %+v", tc.action, over, o.pg.attempts(tc.action)-n, last)
+					}
+					if tc.check != nil {
+						tc.check(t, o, f)
+					}
+				}
+				o.reauth.over = nil
+
+				// The same request with a fresh budget goes through.
 				if err := tc.call(request(t), o, f); err != nil {
 					t.Fatalf("retry: %v", err)
 				}

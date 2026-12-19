@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
@@ -259,17 +260,17 @@ type fakeReauth struct {
 	calls []uuid.UUID
 }
 
-func (f *fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (string, error) {
+func (f *fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, userID)
 	f.mu.Unlock()
 	switch {
 	case p.Password == "" && p.TOTPCode == "":
-		return "", identity.ErrReauthRequired
+		return audit.Proven{}, identity.ErrReauthRequired
 	case p.Password != reauthPassword:
-		return "", identity.ErrReauthFailed
+		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 func proof() identity.ReauthProof { return identity.ReauthProof{Password: reauthPassword} }

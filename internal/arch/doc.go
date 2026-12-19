@@ -24,6 +24,22 @@
 //     record; a module that registers an R operation (op.Meta Reauth)
 //     checks its proof that way; reauthDirect lists the reasoned exceptions
 //     (03 §6.2; BE-074, BE-075).
+//   - TestArch_ProofHeldByTheWrite: an R operation writes through the proof
+//     it was given (audit.Proven's WithTx, audit.DoProven; identity's
+//     whileProven), which is checked again in that transaction, and opens no
+//     other one; provenDirect lists the reasoned exceptions (03 §6.2;
+//     BE-269, BE-277). The rule reads one function at a time and follows the
+//     proof by its name, so it does not see: a transaction opened under
+//     another name than Tx.WithTx, idempotency.Do or inTx (a TxManager in a
+//     local variable, a module helper that takes no proof); a store write
+//     outside any transaction; a branch that writes without the proof where
+//     another branch uses it; what an AfterCommit hook or a worker writes.
+//     audittest.ReauthCase in the module's tests (the account changes before
+//     the write) is the check of those: every new R operation gets its case.
+//   - TestArch_NoProofIsListed: only identity makes an audit.Proven
+//     (audit.NewProven); a step without R that writes through an R
+//     operation's helper (audit.NoProof) is listed in noProofSteps with the
+//     reason (BE-277).
 //   - TestArch_PlatformHelpersNotCopied: a module does not declare its own
 //     copy of a shared helper (httpx.CheckIfMatch/ETag/ParseID/OptID/IDStr,
 //     op.Register, problem.Field, db.LockIf/UTCPtr/Nullable,

@@ -217,19 +217,20 @@ func (s *service) revokeAfterCommit(ctx context.Context, userID uuid.UUID) {
 	})
 }
 
-// reauth verifies the proof of an R operation (03 §6.2) and returns its
-// kind for the audit row. A refused proof is audited as denied (denied:
+// reauth verifies the proof of an R operation (03 §6.2), which then writes
+// through it (audit.Proven: checked again in the writing transaction,
+// BE-277). A refused proof is audited as denied (denied:
 // reauthDenied); an error without a verdict (overload, a dependency down)
 // writes nothing (audit.ReauthFailed, BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, proof reauthProof, denied audit.Event) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, proof reauthProof, denied audit.Event) (audit.Proven, error) {
 	if s.d.Reauth == nil {
-		return "", problem.ErrUnavailable
+		return audit.Proven{}, problem.ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
+		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
 	}
-	return kind, nil
+	return p.DeniedAs(s.d.Audit, s.d.Log, denied.By(a)), nil
 }
 
 // reauthDenied is the denied record of a refused proof of act on the org

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/files"
 	"koro/internal/identity"
@@ -86,12 +87,12 @@ func writable(a authz.Actor, o Org) error {
 // the party rule is recorded (recordRefusal).
 func (s *service) UpdateOrg(ctx context.Context, a authz.Actor, id uuid.UUID, ifMatch string, p OrgPatch) (_ OrgView, err error) {
 	defer func() { err = s.recordRefusal(ctx, err) }()
-	proved, err := s.taxChangeProof(ctx, a, id, ifMatch, p)
+	proven, err := s.taxChangeProof(ctx, a, id, ifMatch, p)
 	if err != nil {
 		return OrgView{}, err
 	}
 	var out Org
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = proven.WithTx(ctx, s.d.Tx, func(ctx context.Context) error {
 		o, err := s.orgs().LockOrg(ctx, id)
 		if err != nil {
 			return err
@@ -110,7 +111,7 @@ func (s *service) UpdateOrg(ctx context.Context, a authz.Actor, id uuid.UUID, if
 		if err != nil {
 			return err
 		}
-		if newTax && proved == "" { // the company was reviewed after the first read
+		if newTax && proven.Kind() == "" { // the company was reviewed after the first read
 			return identity.ErrReauthRequired
 		}
 		review := newTax && o.Status == StatusActive && !authz.ActsAsStaff(a, o.ID, authz.PlatformAdmin)
@@ -133,7 +134,7 @@ func (s *service) UpdateOrg(ctx context.Context, a authz.Actor, id uuid.UUID, if
 		}
 		meta := map[string]any{"fields": changed}
 		if newTax {
-			meta["reauth"] = proved
+			meta["reauth"] = proven.Kind()
 		}
 		switch {
 		case requested:
@@ -166,25 +167,25 @@ func checkUpdate(ctx context.Context, a authz.Actor, o Org, ifMatch string) erro
 	return httpx.CheckIfMatch(ifMatch, httpx.ETag(o.UpdatedAt))
 }
 
-// taxChangeProof checks the proof of a new tax identifier and returns its kind
-// ("" when p needs none). It runs before the transaction, as the other R
+// taxChangeProof checks the proof of a new tax identifier (audit.NoProof when
+// p needs none). It runs before the transaction, as the other R
 // operations do: the proof's hashing must not hold the org's row, and its
 // denied record must outlive the refusal. The caller's right comes first, so a
 // proof is never checked for someone who may not make the change.
-func (s *service) taxChangeProof(ctx context.Context, a authz.Actor, id uuid.UUID, ifMatch string, p OrgPatch) (string, error) {
+func (s *service) taxChangeProof(ctx context.Context, a authz.Actor, id uuid.UUID, ifMatch string, p OrgPatch) (audit.Proven, error) {
 	if !p.taxID() {
-		return "", nil
+		return audit.NoProof(), nil
 	}
 	o, err := s.orgs().GetOrg(ctx, id)
 	if err != nil {
-		return "", err
+		return audit.Proven{}, err
 	}
 	if err := checkUpdate(ctx, a, o, ifMatch); err != nil {
-		return "", err
+		return audit.Proven{}, err
 	}
 	newTax, err := s.taxChange(ctx, o, p)
 	if err != nil || !newTax {
-		return "", err
+		return audit.NoProof(), err
 	}
 	return s.reauth(ctx, a, p.Proof, reauthDenied(authz.OrgsOrgUpdate, o.ID, map[string]any{"fields": []string{"tax_id"}}))
 }
@@ -474,7 +475,7 @@ func (s *service) CloseOrg(ctx context.Context, a authz.Actor, id uuid.UUID, rea
 			return OrgView{}, err
 		}
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOrgClose, o.ID, nil))
+	proven, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOrgClose, o.ID, nil))
 	if err != nil {
 		return OrgView{}, err
 	}
@@ -486,7 +487,7 @@ func (s *service) CloseOrg(ctx context.Context, a authz.Actor, id uuid.UUID, rea
 	if err != nil {
 		return OrgView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		o, err := s.orgs().LockOrg(ctx, id)
 		if err != nil {
 			return uuid.Nil(), err
@@ -541,7 +542,7 @@ func (s *service) CloseOrg(ctx context.Context, a authz.Actor, id uuid.UUID, rea
 				return uuid.Nil(), err
 			}
 		}
-		meta := map[string]any{"reauth": kind, "ended_memberships": len(gone)}
+		meta := map[string]any{"reauth": proven.Kind(), "ended_memberships": len(gone)}
 		if rejected {
 			meta["review_outcome"] = domainevent.OrgReviewRejected
 		}
@@ -581,7 +582,7 @@ func (s *service) TransferOwnership(ctx context.Context, a authz.Actor, id, newO
 	if newOwner == uuid.Nil() {
 		return OrgView{}, problem.Field("body.new_owner_user_id", "is required")
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOwnershipTransfer, o.ID, nil))
+	proven, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOwnershipTransfer, o.ID, nil))
 	if err != nil {
 		return OrgView{}, err
 	}
@@ -592,7 +593,7 @@ func (s *service) TransferOwnership(ctx context.Context, a authz.Actor, id, newO
 	if err != nil {
 		return OrgView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		o, err := s.orgs().LockOrg(ctx, id)
 		if err != nil {
 			return uuid.Nil(), err
@@ -643,7 +644,7 @@ func (s *service) TransferOwnership(ctx context.Context, a authz.Actor, id, newO
 			started = append(started, m)
 		}
 		meta := map[string]any{
-			"reauth": kind, "previous_owner_user_id": owner.UserID.String(), "new_owner_user_id": newOwner.String(),
+			"reauth": proven.Kind(), "previous_owner_user_id": owner.UserID.String(), "new_owner_user_id": newOwner.String(),
 		}
 		if err := s.d.Audit.Log(ctx, auditEvent(a, authz.OrgsOwnershipTransfer, o.ID, "", meta)); err != nil {
 			return uuid.Nil(), err

@@ -91,6 +91,28 @@ func TestReauthDenied_EveryROperation(t *testing.T) {
 				},
 				denied: audit.Event{ResourceID: &id, OrgID: &id, Metadata: map[string]any{"fields": []string{"tax_id"}}}}
 		}},
+		{name: "adminRejectOrgTaxIdChange", action: authz.OrgsOrgSuspend, setup: func(t *testing.T, e *env) op {
+			v, owner := e.company(t, "Yanlış Vergi Şirketi")
+			id := v.Org.ID
+			if _, err := e.svc.AdminVerifyOrg(t.Context(), pad(t), id, ""); err != nil {
+				t.Fatal(err)
+			}
+			cur, err := e.svc.GetOrg(t.Context(), owner, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vkn := otherVKN(t)
+			if _, err := e.svc.UpdateOrg(t.Context(), owner, id, cur.ETag, orgs.OrgPatch{TaxNo: &vkn, Proof: proof(goodPassword)}); err != nil {
+				t.Fatal(err)
+			}
+			etag := e.adminETag(t, id) // a refusal writes nothing: it stays
+			return op{actor: pad(t),
+				call: func(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
+					_, err := e.svc.AdminRejectTaxIDChange(ctx, a, id, etag, "Levhayla uyuşmuyor", p)
+					return err
+				},
+				denied: audit.Event{ResourceID: &id, OrgID: &id, Metadata: map[string]any{"tax_id_review": "rejected"}}}
+		}},
 		{name: "transferOrgOwnership", action: authz.OrgsOwnershipTransfer, setup: func(t *testing.T, e *env) op {
 			v, owner := e.company(t, "Devir Şirketi")
 			id := v.Org.ID

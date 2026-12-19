@@ -26,7 +26,7 @@ type AuditLogger interface {
 // adminReactivateOrg): after authz.Can, before any business data. It is
 // identity.Service (L4).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (kind string, err error)
+	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Files is what orgs needs from files (L2) for the org logo (02 §7.1

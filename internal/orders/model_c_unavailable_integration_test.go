@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/identity"
@@ -55,8 +56,8 @@ func (p pgDirectParties) Get(ctx context.Context, id uuid.UUID) (parties.LegalPa
 // test here).
 type acceptReauth struct{}
 
-func (acceptReauth) Verify(context.Context, uuid.UUID, identity.ReauthProof) (string, error) {
-	return "totp", nil
+func (acceptReauth) Verify(_ context.Context, userID uuid.UUID, _ identity.ReauthProof) (audit.Proven, error) {
+	return audittest.Accepted(userID, "totp"), nil
 }
 
 // TestGetOrder_ModelC_RevokedAccount_Postgres (BE-109): a model C order

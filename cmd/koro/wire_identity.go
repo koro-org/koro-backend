@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/redis/go-redis/v9"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/identity"
@@ -253,7 +254,7 @@ func (w *identityWiring) build(c *container) error {
 	}
 	if c.consent.reauth == nil {
 		svc := mod.Service
-		c.consent.reauth = func(ctx context.Context, userID uuid.UUID, password, totpCode string) (string, error) {
+		c.consent.reauth = func(ctx context.Context, userID uuid.UUID, password, totpCode string) (audit.Proven, error) {
 			return svc.Verify(ctx, userID, identity.ReauthProof{Password: password, TOTPCode: totpCode})
 		}
 	}

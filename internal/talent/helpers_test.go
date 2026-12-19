@@ -326,14 +326,14 @@ const reauthPassword = "right-password-123"
 // password → reauth_failed.
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, _ uuid.UUID, p identity.ReauthProof) (string, error) {
+func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
 	switch {
 	case p.Password == "" && p.TOTPCode == "":
-		return "", identity.ErrReauthRequired
+		return audit.Proven{}, identity.ErrReauthRequired
 	case p.Password != reauthPassword:
-		return "", identity.ErrReauthFailed
+		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 // goodProof is the accepted proof.

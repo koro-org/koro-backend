@@ -4,10 +4,10 @@
 // (03 §6.2, BE-074): a refused proof is one denied reauth_failed record,
 // an overloaded server none.
 //
-// It is imported only by tests (module service tests). Recorder imports
-// audit (internal/arch lets a module's <module>test package import its
-// module); the reauth checks take Row values, which a test maps from its
-// recorded audit.Event values.
+// It is imported only by tests (module service tests). It imports audit
+// (internal/arch lets a module's <module>test package import its module);
+// the reauth checks take Row values, which a test maps from its recorded
+// audit.Event values.
 package audittest
 
 import (
@@ -20,6 +20,8 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
+	"koro/internal/platform/db"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/problem"
 )
@@ -49,26 +51,60 @@ type Row struct {
 
 // Verifier is a module's re-authentication port (identity's Verify).
 type Verifier[P any] interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof P) (kind string, err error)
+	Verify(ctx context.Context, userID uuid.UUID, proof P) (audit.Proven, error)
+}
+
+// Accepted is the proof of kind of userID a test verifier accepts: still good
+// when the operation writes.
+func Accepted(userID uuid.UUID, kind string) audit.Proven { return Over(userID, kind, nil) }
+
+// Over is an accepted proof whose check in the writing transaction answers
+// err: what identity answers when the account changed or was locked out
+// meanwhile (BE-277).
+func Over(userID uuid.UUID, kind string, err error) audit.Proven {
+	return audit.NewProven(userID, kind, func(ctx context.Context) error {
+		if !db.InTx(ctx) {
+			return errors.New("audittest: the proof is checked outside the writing transaction")
+		}
+		return err
+	})
 }
 
 // LateReauth wraps a module's test verifier. While late is set it answers
 // as identity does on an overloaded server: only once the request context
 // has ended, with the bare context error (BE-070; identity's
 // TestPasswordPaths_PastRequestDeadline_503NoLockout pins that answer).
-// Use it inside a synctest bubble (Overloaded).
+// Use it inside a synctest bubble (Overloaded). While over is set, a proof
+// it accepts is over by the time the operation writes (SetOver).
 type LateReauth[P any] struct {
 	Next Verifier[P]
 	late atomic.Bool
+	over atomic.Pointer[error]
 }
 
 // Verify implements the module's Reauthenticator.
-func (r *LateReauth[P]) Verify(ctx context.Context, userID uuid.UUID, proof P) (string, error) {
+func (r *LateReauth[P]) Verify(ctx context.Context, userID uuid.UUID, proof P) (audit.Proven, error) {
 	if r.late.Load() {
 		<-ctx.Done()
-		return "", ctx.Err()
+		return audit.Proven{}, ctx.Err()
 	}
-	return r.Next.Verify(ctx, userID, proof)
+	p, err := r.Next.Verify(ctx, userID, proof)
+	if over := r.over.Load(); err == nil && over != nil {
+		return Over(userID, p.Kind(), *over), nil
+	}
+	return p, err
+}
+
+// SetOver makes the check of every proof accepted from now on, in the
+// transaction that writes, answer err as identity does when the account
+// changed or was locked out meanwhile (BE-277; identity's
+// TestVerify_ProofOverBeforeTheWrite pins that answer). nil: good again.
+func (r *LateReauth[P]) SetOver(err error) {
+	if err == nil {
+		r.over.Store(nil)
+		return
+	}
+	r.over.Store(&err)
 }
 
 // SetLate switches the overload on or off.
@@ -99,6 +135,10 @@ type ReauthCase[P any] struct {
 //   - on an overloaded server (identity cannot answer within the request
 //     budget) the call fails with the bare deadline after the whole budget
 //     (httpx answers 503) and tries no record at all;
+//   - the right proof of an account that changed or was locked out before
+//     the operation wrote is refused in the writing transaction (WrongErr,
+//     429) with the same one denied record, and a check without a verdict
+//     leaves none (BE-277);
 //   - the right proof afterwards goes through with one success record that
 //     names the proof's kind: the refusals and the overload changed nothing.
 func (c ReauthCase[P]) Run(t *testing.T) {
@@ -121,6 +161,28 @@ func (c ReauthCase[P]) Run(t *testing.T) {
 	c.Late.SetLate(false)
 	if rows := c.Rows()[n:]; len(rows) != 0 {
 		t.Fatalf("%s: %d audit rows tried on an overload; it is no verdict on the proof: %+v", c.Denied.Action, len(rows), rows)
+	}
+
+	for _, over := range []struct {
+		name string
+		err  error
+	}{{"account changed before the write", c.WrongErr}, {"account locked out before the write", problem.ErrRateLimited}} {
+		n := len(c.Rows())
+		c.Late.SetOver(over.err)
+		if err := c.Call(t.Context(), c.Good); !errors.Is(err, over.err) {
+			t.Fatalf("%s, %s: err %v, want %v", c.Denied.Action, over.name, err, over.err)
+		}
+		WantDenied(t, c.Rows()[n:], c.Denied)
+	}
+	n = len(c.Rows())
+	down := errors.New("identity: user: driver: bad connection")
+	c.Late.SetOver(down)
+	if err := c.Call(t.Context(), c.Good); !errors.Is(err, down) {
+		t.Fatalf("%s, store down at the write: err %v, want %v", c.Denied.Action, err, down)
+	}
+	c.Late.SetOver(nil)
+	if rows := c.Rows()[n:]; len(rows) != 0 {
+		t.Fatalf("%s: %d audit rows for a check without a verdict: %+v", c.Denied.Action, len(rows), rows)
 	}
 
 	if err := c.Call(t.Context(), c.Good); err != nil {

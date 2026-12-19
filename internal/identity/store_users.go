@@ -20,6 +20,10 @@ type userStore interface {
 	// LockUser returns an account locked for the transaction (SELECT … FOR
 	// UPDATE), or ErrNotFound.
 	LockUser(ctx context.Context, id uuid.UUID) (User, error)
+	// ShareLockUser returns an account with the row held against LockUser and
+	// UpdateUser for the rest of the transaction (SELECT … FOR SHARE), or
+	// ErrNotFound: an R operation of another module reads it (audit.Proven).
+	ShareLockUser(ctx context.Context, id uuid.UUID) (User, error)
 	// UserByEmail returns the account of a normalized address; found=false
 	// when none (tombstones have no address).
 	UserByEmail(ctx context.Context, normalized string) (u User, found bool, err error)

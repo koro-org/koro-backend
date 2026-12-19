@@ -151,15 +151,16 @@ func (s *service) CreateExport(ctx context.Context, a authz.Actor, eventID uuid.
 	if s.d.Reauth == nil || s.d.Files == nil || s.d.Queue == nil {
 		return Export{}, problem.ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	// A refused proof is one denied record of the export to be (the org from
+	// the event row read before the proof, 06 H-38); an overload writes
+	// nothing (03 §6.2, BE-074).
+	org := e.OrgID
+	denied := audit.Event{Action: string(authz.EventsExportCreate), ResourceType: exportAggType, OrgID: &org}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		// A refused proof is one denied record of the export to be (the
-		// org from the event row read before the proof, 06 H-38); an
-		// overload writes nothing (03 §6.2, BE-074).
-		org := e.OrgID
-		denied := audit.Event{Action: string(authz.EventsExportCreate), ResourceType: exportAggType, OrgID: &org}.By(a)
 		return Export{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	hash, err := idempotency.Hash(struct {
 		Op    string
 		Event uuid.UUID
@@ -173,7 +174,7 @@ func (s *service) CreateExport(ctx context.Context, a authz.Actor, eventID uuid.
 	if err != nil {
 		return Export{}, err
 	}
-	id, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	id, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		x, err := s.d.Store.InsertExport(ctx, Export{
 			ID: uuid.NewV7(), EventID: e.ID, OrgID: e.OrgID, RequestedBy: a.UserID, Reason: in.Reason, Fields: in.Fields,
 			Format: in.Format, Status: ExportQueued, IP: clientIP(ctx), ExpiresAt: now.Add(life),
@@ -182,7 +183,7 @@ func (s *service) CreateExport(ctx context.Context, a authz.Actor, eventID uuid.
 			return uuid.Nil(), err
 		}
 		meta := map[string]any{"event_id": e.ID.String(), "fields": slices.Clone(in.Fields), "format": string(in.Format),
-			audit.MetaReauth: kind}
+			audit.MetaReauth: proven.Kind()}
 		if err := s.d.Audit.Log(ctx, auditEvent(a, authz.EventsExportCreate, exportAggType, x.ID, x.OrgID, in.Reason, meta)); err != nil {
 			return uuid.Nil(), err
 		}

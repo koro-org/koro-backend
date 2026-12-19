@@ -88,6 +88,12 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 			t.Fatal(err)
 		}
 		again, _ := s.LockUser(ctx, u.ID)
+		if shared, err := s.ShareLockUser(ctx, u.ID); err != nil || shared.ID != again.ID || shared.PasswordHash != again.PasswordHash {
+			t.Fatalf("ShareLockUser = %s, %v, want %s", shared.ID, err, again.ID)
+		}
+		if _, err := s.ShareLockUser(ctx, uuid.NewV7()); !errors.Is(err, identity.ErrNotFound) {
+			t.Fatalf("ShareLockUser of an unknown account: %v", err)
+		}
 		if again.FailedLogins != 3 || again.LockedUntil == nil || !again.LockedUntil.Equal(lock) || again.Locale != identity.LocaleEN || again.FirstName != "Ayşe" ||
 			!again.CreatedAt.Equal(got.CreatedAt) || again.UpdatedAt.Before(again.CreatedAt) {
 			t.Fatalf("after update = %+v", again)

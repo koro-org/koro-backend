@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
@@ -371,14 +372,14 @@ var errAuditDown = errors.New("audit is down")
 // fakeReauth accepts reauthPassword.
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, _ uuid.UUID, p identity.ReauthProof) (string, error) {
+func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
 	switch {
 	case p.Password == "" && p.TOTPCode == "":
-		return "", identity.ErrReauthRequired
+		return audit.Proven{}, identity.ErrReauthRequired
 	case p.Password != reauthPassword:
-		return "", identity.ErrReauthFailed
+		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 // fakeSender records the notices.

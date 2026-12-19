@@ -534,7 +534,7 @@ func (s *service) ApproveRefund(ctx context.Context, a authz.Actor, id uuid.UUID
 		denied(authz.PaymentsRefundApprove, authz.TypeRefund, &r.ID, nil, nil)); err != nil {
 		return Refund{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsRefundApprove, authz.TypeRefund, &r.ID, nil, nil))
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsRefundApprove, authz.TypeRefund, &r.ID, nil, nil))
 	if err != nil {
 		return Refund{}, err
 	}
@@ -545,7 +545,7 @@ func (s *service) ApproveRefund(ctx context.Context, a authz.Actor, id uuid.UUID
 	if err != nil {
 		return Refund{}, err
 	}
-	return s.transitionRefund(ctx, hash, id, func(ctx context.Context, cur Refund) (Refund, error) {
+	return s.transitionRefund(ctx, proven, hash, id, func(ctx context.Context, cur Refund) (Refund, error) {
 		if cur.Status != RefundStatusRequested {
 			return Refund{}, ErrInvalidState
 		}
@@ -560,7 +560,7 @@ func (s *service) ApproveRefund(ctx context.Context, a authz.Actor, id uuid.UUID
 			return Refund{}, err
 		}
 		return stored, s.d.Audit.Log(ctx, refundAudit(a, authz.PaymentsRefundApprove, stored, "",
-			map[string]any{"requested_by": cur.RequestedBy.String(), audit.MetaReauth: kind}))
+			map[string]any{"requested_by": cur.RequestedBy.String(), audit.MetaReauth: proven.Kind()}))
 	})
 }
 
@@ -587,7 +587,7 @@ func (s *service) RejectRefund(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if err != nil {
 		return Refund{}, err
 	}
-	return s.transitionRefund(ctx, hash, id, func(ctx context.Context, cur Refund) (Refund, error) {
+	return s.transitionRefund(ctx, audit.NoProof(), hash, id, func(ctx context.Context, cur Refund) (Refund, error) {
 		if cur.Status != RefundStatusRequested {
 			return Refund{}, ErrInvalidState
 		}
@@ -604,10 +604,11 @@ func (s *service) RejectRefund(ctx context.Context, a authz.Actor, id uuid.UUID,
 }
 
 // transitionRefund runs apply on the locked refund in one transaction with
-// the Idempotency-Key, then reads the result back.
-func (s *service) transitionRefund(ctx context.Context, hash []byte, id uuid.UUID,
+// the Idempotency-Key, after the check of the step's proof (audit.NoProof
+// of a step without R), then reads the result back.
+func (s *service) transitionRefund(ctx context.Context, proven audit.Proven, hash []byte, id uuid.UUID,
 	apply func(ctx context.Context, cur Refund) (Refund, error)) (Refund, error) {
-	_, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetRefund(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err

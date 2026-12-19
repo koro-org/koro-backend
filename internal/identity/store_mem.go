@@ -154,6 +154,11 @@ func (m *MemStore) User(_ context.Context, id uuid.UUID) (User, error) {
 // LockUser implements Store.
 func (m *MemStore) LockUser(ctx context.Context, id uuid.UUID) (User, error) { return m.User(ctx, id) }
 
+// ShareLockUser implements Store.
+func (m *MemStore) ShareLockUser(ctx context.Context, id uuid.UUID) (User, error) {
+	return m.User(ctx, id)
+}
+
 // UserByEmail implements Store.
 func (m *MemStore) UserByEmail(_ context.Context, normalized string) (User, bool, error) {
 	m.mu.Lock()

@@ -122,7 +122,7 @@ func (s *service) UpdateRetentionPolicy(ctx context.Context, a authz.Actor, code
 	if err := authz.Can(ctx, a, authz.KvkkRetentionPolicyUpdate, adminSurface); err != nil {
 		return PolicyView{}, err
 	}
-	kind, err := s.reauth(ctx, a, authz.KvkkRetentionPolicyUpdate, resourcePolicy, nil, proof)
+	proven, err := s.reauth(ctx, a, authz.KvkkRetentionPolicyUpdate, resourcePolicy, nil, proof)
 	if err != nil {
 		return PolicyView{}, err
 	}
@@ -142,7 +142,7 @@ func (s *service) UpdateRetentionPolicy(ctx context.Context, a authz.Actor, code
 		}
 	}
 	var out Policy
-	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+	err = proven.WithTx(ctx, s.d.Tx, func(ctx context.Context) error {
 		cur, err := s.d.Records.LockPolicy(ctx, code)
 		if err != nil {
 			return err
@@ -201,7 +201,7 @@ func (s *service) UpdateRetentionPolicy(ctx context.Context, a authz.Actor, code
 		if err := s.d.Records.UpdatePolicy(ctx, next); err != nil {
 			return err
 		}
-		meta := map[string]any{"code": code, "changed": strings.Join(changed, ","), audit.MetaReauth: kind,
+		meta := map[string]any{"code": code, "changed": strings.Join(changed, ","), audit.MetaReauth: proven.Kind(),
 			"period_from": cur.Period.String(), "period_to": next.Period.String(), "method": next.Method,
 			"enabled": next.Enabled, "legal_approved": next.LegalApproved}
 		if err := s.d.Audit.Log(ctx, policyEvent(a, authz.KvkkRetentionPolicyUpdate, meta)); err != nil {

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
@@ -65,7 +66,7 @@ func (s *service) AdminVerifyOrg(ctx context.Context, a authz.Actor, id uuid.UUI
 	if err := s.canDecide(ctx, a, t.action, o, map[string]any{"transition": t.op}); err != nil {
 		return OrgView{}, err
 	}
-	return s.transition(ctx, a, id, t)
+	return s.transition(ctx, audit.NoProof(), a, id, t)
 }
 
 // AdminSuspendOrg implements Service (R): active → suspended. The platform
@@ -104,12 +105,12 @@ func (s *service) adminR(ctx context.Context, a authz.Actor, id uuid.UUID, in Su
 	if err := s.canDecide(ctx, a, authz.OrgsOrgSuspend, o, meta); err != nil {
 		return OrgView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOrgSuspend, o.ID, meta))
+	proven, err := s.reauth(ctx, a, proof, reauthDenied(authz.OrgsOrgSuspend, o.ID, meta))
 	if err != nil {
 		return OrgView{}, err
 	}
-	t.action, t.reason, t.reauth = authz.OrgsOrgSuspend, reason, kind
-	return s.transition(ctx, a, id, t)
+	t.action, t.reason = authz.OrgsOrgSuspend, reason
+	return s.transition(ctx, proven, a, id, t)
 }
 
 // transition is one admin status change.
@@ -118,12 +119,13 @@ type transition struct {
 	action   authz.Action
 	from, to Status
 	reason   string // the audit reason
-	reauth   string // "" without re-authentication
 	// orgReason is the suspension's reason written for the org (BE-252).
 	orgReason *string
 }
 
-func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t transition) (OrgView, error) {
+// transition writes t in one transaction, after the check of its proof
+// (audit.NoProof of a transition without R).
+func (s *service) transition(ctx context.Context, proven audit.Proven, a authz.Actor, id uuid.UUID, t transition) (OrgView, error) {
 	hash, err := idempotency.Hash(struct {
 		Op     string
 		Org    uuid.UUID
@@ -134,7 +136,7 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t
 	if err != nil {
 		return OrgView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		o, err := s.orgs().LockOrg(ctx, id)
 		if err != nil {
 			return uuid.Nil(), err
@@ -175,8 +177,8 @@ func (s *service) transition(ctx context.Context, a authz.Actor, id uuid.UUID, t
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		if t.reauth != "" {
-			meta["reauth"] = t.reauth
+		if kind := proven.Kind(); kind != "" {
+			meta["reauth"] = kind
 		}
 		return o.ID, s.d.Audit.Log(ctx, auditEvent(a, t.action, o.ID, t.reason, meta))
 	})

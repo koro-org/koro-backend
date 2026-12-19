@@ -67,7 +67,7 @@ func (s *service) RequestReturn(ctx context.Context, a authz.Actor, id uuid.UUID
 		}
 		target = *t.SenderIBAN
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
 		map[string]any{"step": "request"}))
 	if err != nil {
 		return IncomingTransfer{}, err
@@ -79,7 +79,7 @@ func (s *service) RequestReturn(ctx context.Context, a authz.Actor, id uuid.UUID
 	if err != nil {
 		return IncomingTransfer{}, err
 	}
-	return s.transitionTransfer(ctx, hash, id, func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error) {
+	return s.transitionTransfer(ctx, proven, hash, id, func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error) {
 		if cur.Status != TransferUnmatched && cur.Status != TransferIgnored {
 			return IncomingTransfer{}, stateErr(cur)
 		}
@@ -91,7 +91,7 @@ func (s *service) RequestReturn(ctx context.Context, a authz.Actor, id uuid.UUID
 		if err != nil {
 			return IncomingTransfer{}, err
 		}
-		meta := map[string]any{"step": "request", "from": string(cur.Status), audit.MetaReauth: kind,
+		meta := map[string]any{"step": "request", "from": string(cur.Status), audit.MetaReauth: proven.Kind(),
 			"target_is_sender": cur.SenderIBAN != nil && *cur.SenderIBAN == target}
 		return stored, s.d.Audit.Log(ctx, transferEvent(a, authz.PaymentsTransferMarkReturned, stored, why, meta))
 	})
@@ -119,7 +119,7 @@ func (s *service) DecideReturn(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if t.Status != TransferReturnRequested {
 		return IncomingTransfer{}, stateErr(t)
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
 		map[string]any{"step": "decision", "decision": string(d)}))
 	if err != nil {
 		return IncomingTransfer{}, err
@@ -132,7 +132,7 @@ func (s *service) DecideReturn(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if err != nil {
 		return IncomingTransfer{}, err
 	}
-	return s.transitionTransfer(ctx, hash, id, func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error) {
+	return s.transitionTransfer(ctx, proven, hash, id, func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error) {
 		if cur.Status != TransferReturnRequested {
 			return IncomingTransfer{}, stateErr(cur)
 		}
@@ -152,7 +152,7 @@ func (s *service) DecideReturn(ctx context.Context, a authz.Actor, id uuid.UUID,
 			return IncomingTransfer{}, err
 		}
 		meta := map[string]any{"step": "decision", "decision": string(d), "requested_by": cur.ReturnRequestedBy.String(),
-			audit.MetaReauth: kind}
+			audit.MetaReauth: proven.Kind()}
 		return stored, s.d.Audit.Log(ctx, transferEvent(a, authz.PaymentsTransferMarkReturned, stored, "", meta))
 	})
 }
@@ -180,7 +180,7 @@ func (s *service) MarkReturned(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if err := authz.Can(ctx, a, authz.PaymentsTransferMarkReturned, transferResource(t, false)); err != nil {
 		return IncomingTransfer{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsTransferMarkReturned, authz.TypeIncomingTransfer, &t.ID, nil,
 		map[string]any{"step": "receipt"}))
 	if err != nil {
 		return IncomingTransfer{}, err
@@ -192,7 +192,7 @@ func (s *service) MarkReturned(ctx context.Context, a authz.Actor, id uuid.UUID,
 	if err != nil {
 		return IncomingTransfer{}, err
 	}
-	return s.transitionTransfer(ctx, hash, id, func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error) {
+	return s.transitionTransfer(ctx, proven, hash, id, func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error) {
 		if cur.Status != TransferReturnApproved {
 			return IncomingTransfer{}, stateErr(cur)
 		}
@@ -208,15 +208,16 @@ func (s *service) MarkReturned(ctx context.Context, a authz.Actor, id uuid.UUID,
 		}
 		s.logInfo(ctx, "incoming transfer returned", slog.String("transfer_id", stored.ID.String()), slog.Int64("amount", stored.Amount))
 		return stored, s.d.Audit.Log(ctx, transferEvent(a, authz.PaymentsTransferMarkReturned, stored, "",
-			map[string]any{"step": "receipt", "receipt_file_id": receipt.String(), audit.MetaReauth: kind}))
+			map[string]any{"step": "receipt", "receipt_file_id": receipt.String(), audit.MetaReauth: proven.Kind()}))
 	})
 }
 
 // transitionTransfer runs apply on the locked transfer in one transaction
-// with the Idempotency-Key, then reads the result back.
-func (s *service) transitionTransfer(ctx context.Context, hash []byte, id uuid.UUID,
+// with the Idempotency-Key, after the check of the step's proof, then reads
+// the result back.
+func (s *service) transitionTransfer(ctx context.Context, proven audit.Proven, hash []byte, id uuid.UUID,
 	apply func(ctx context.Context, cur IncomingTransfer) (IncomingTransfer, error)) (IncomingTransfer, error) {
-	_, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetTransfer(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err

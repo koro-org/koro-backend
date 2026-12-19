@@ -63,20 +63,21 @@ func accountEvent(a authz.Actor, act authz.Action, b BankAccount, reason string,
 // (BE-214, Q-69).
 func staff(a authz.Actor, org uuid.UUID) bool { return fullTaxIDs(a, org) }
 
-// reauth verifies the proof of an R operation (03 §6.2) and returns its
-// kind for the audit record; without a verifier the operation fails closed.
+// reauth verifies the proof of an R operation (03 §6.2), which then writes
+// through it (audit.Proven: checked again in the writing transaction,
+// BE-277); without a verifier the operation fails closed.
 // A refused proof is audited as denied (denied: accountDenied); an error
 // without a verdict (overload, a dependency down) writes nothing
 // (audit.ReauthFailed, BE-074).
-func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, denied audit.Event) (string, error) {
+func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.ReauthProof, denied audit.Event) (audit.Proven, error) {
 	if s.d.Reauth == nil {
-		return "", ErrUnavailable
+		return audit.Proven{}, ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		return "", audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
+		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
 	}
-	return kind, nil
+	return p.DeniedAs(s.d.Audit, s.d.Log, denied.By(a)), nil
 }
 
 // accountDenied is the denied record of act on a bank account of the payee,
@@ -231,7 +232,7 @@ func (s *service) submit(ctx context.Context, a authz.Actor, p Payee, in BankAcc
 	if err := s.checkEvidence(ctx, a, p.OrgID, in.EvidenceFileID); err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountSubmit, nil, p.ID, p.OrgID))
+	proven, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountSubmit, nil, p.ID, p.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -253,7 +254,7 @@ func (s *service) submit(ctx context.Context, a authz.Actor, p Payee, in BankAcc
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	id, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	id, _, err := audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetPayee(ctx, p.ID, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -272,7 +273,7 @@ func (s *service) submit(ctx context.Context, a authz.Actor, p Payee, in BankAcc
 		}
 		meta := map[string]any{
 			"submitted_by_admin": admin, "bank_code": stored.BankCode, "evidence_file_id": stored.EvidenceFileID.String(),
-			"holder_matches_title": holderMatchesTitle(stored.HolderName, party.Title), audit.MetaReauth: kind,
+			"holder_matches_title": holderMatchesTitle(stored.HolderName, party.Title), audit.MetaReauth: proven.Kind(),
 		}
 		if err := s.d.Audit.Log(ctx, accountEvent(a, authz.PartiesBankAccountSubmit, stored, "", meta)); err != nil {
 			return uuid.Nil(), err
@@ -494,7 +495,7 @@ func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountApprove, &b.ID, b.PayeeID, b.OrgID))
+	proven, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountApprove, &b.ID, b.PayeeID, b.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -505,7 +506,7 @@ func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.lockAccount(ctx, a, authz.PartiesBankAccountApprove, id, AccountPendingApproval)
 		if err != nil {
 			return uuid.Nil(), err
@@ -527,7 +528,7 @@ func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id
 			return uuid.Nil(), err
 		}
 		now, by := s.now(), a.UserID
-		meta := map[string]any{"from": string(cur.Status), audit.MetaReauth: kind,
+		meta := map[string]any{"from": string(cur.Status), audit.MetaReauth: proven.Kind(),
 			"submitted_by_admin": cur.SubmittedByAdmin}
 		old, err := s.d.Store.ApprovedAccounts(ctx, []uuid.UUID{cur.PayeeID}, true)
 		if err != nil {
@@ -641,7 +642,7 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 	if err := s.decidesAccount(ctx, a, authz.PartiesBankAccountRevoke, b); err != nil {
 		return BankAccountView{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountRevoke, &b.ID, b.PayeeID, b.OrgID))
+	proven, err := s.reauth(ctx, a, proof, accountDenied(authz.PartiesBankAccountRevoke, &b.ID, b.PayeeID, b.OrgID))
 	if err != nil {
 		return BankAccountView{}, err
 	}
@@ -653,7 +654,7 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 	if err != nil {
 		return BankAccountView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetBankAccount(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -669,7 +670,7 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 			return uuid.Nil(), err
 		}
 		if err := s.d.Audit.Log(ctx, accountEvent(a, authz.PartiesBankAccountRevoke, stored, why,
-			map[string]any{"from": string(cur.Status), audit.MetaReauth: kind})); err != nil {
+			map[string]any{"from": string(cur.Status), audit.MetaReauth: proven.Kind()})); err != nil {
 			return uuid.Nil(), err
 		}
 		s.d.Queue.AfterCommit(ctx, NotifyRevokedTaskName, accountNotice{BankAccountID: stored.ID, PayeeID: stored.PayeeID},

@@ -395,13 +395,14 @@ func (s *service) AdminSetClubSensitivity(ctx context.Context, a authz.Actor, cl
 	if s.d.Reauth == nil {
 		return ClubView{}, errUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	// A refused proof is audited as denied (the club is not read yet: no org
+	// scope); overload writes nothing (03 §6.2, BE-074).
+	denied := audit.Event{Action: string(authz.DirectoryClubSetSensitivity), ResourceType: authz.TypeClub, ResourceID: &clubID}.By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
-		// A refused proof is audited as denied (the club is not read yet:
-		// no org scope); overload writes nothing (03 §6.2, BE-074).
-		denied := audit.Event{Action: string(authz.DirectoryClubSetSensitivity), ResourceType: authz.TypeClub, ResourceID: &clubID}.By(a)
 		return ClubView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	hash, err := idempotency.Hash(struct {
 		Op   string
 		Club uuid.UUID
@@ -410,7 +411,7 @@ func (s *service) AdminSetClubSensitivity(ctx context.Context, a authz.Actor, cl
 	if err != nil {
 		return ClubView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		c, err := s.d.Store.LockClub(ctx, clubID)
 		if err != nil {
 			return uuid.Nil(), err
@@ -431,7 +432,7 @@ func (s *service) AdminSetClubSensitivity(ctx context.Context, a authz.Actor, cl
 		if _, err := s.d.Store.UpdateClub(ctx, c); err != nil {
 			return uuid.Nil(), err
 		}
-		meta := map[string]any{audit.MetaSensitive: in.IsSensitive, "previous_sensitive": prev, audit.MetaReauth: kind}
+		meta := map[string]any{audit.MetaSensitive: in.IsSensitive, "previous_sensitive": prev, audit.MetaReauth: proven.Kind()}
 		if reason != nil {
 			meta["sensitive_reason"] = string(*reason)
 		}

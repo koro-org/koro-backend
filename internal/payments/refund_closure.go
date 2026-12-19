@@ -34,7 +34,7 @@ func (s *service) CloseRefund(ctx context.Context, a authz.Actor, id uuid.UUID, 
 	if err != nil {
 		return Refund{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(act, authz.TypeRefund, &r.ID, nil, nil))
+	proven, err := s.reauth(ctx, a, proof, denied(act, authz.TypeRefund, &r.ID, nil, nil))
 	if err != nil {
 		return Refund{}, err
 	}
@@ -46,7 +46,7 @@ func (s *service) CloseRefund(ctx context.Context, a authz.Actor, id uuid.UUID, 
 	if err != nil {
 		return Refund{}, err
 	}
-	return s.transitionRefund(ctx, hash, id, func(ctx context.Context, cur Refund) (Refund, error) {
+	return s.transitionRefund(ctx, proven, hash, id, func(ctx context.Context, cur Refund) (Refund, error) {
 		if cur.Status != RefundStatusApproved {
 			return Refund{}, ErrInvalidState
 		}
@@ -65,7 +65,7 @@ func (s *service) CloseRefund(ctx context.Context, a authz.Actor, id uuid.UUID, 
 			return Refund{}, err
 		}
 		return stored, s.d.Audit.Log(ctx, refundAudit(a, act, stored, why, map[string]any{
-			"from": string(cur.Status), "requested_by": cur.RequestedBy.String(), audit.MetaReauth: kind,
+			"from": string(cur.Status), "requested_by": cur.RequestedBy.String(), audit.MetaReauth: proven.Kind(),
 		}))
 	})
 }

@@ -238,18 +238,7 @@ func (p *pgIdentity) duringPasswordChange(t *testing.T, name string, user uuid.U
 
 	done := make(chan error, 1)
 	go func() { done <- op(ctx) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for p.count(t, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
-		AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`) == 0 {
-		select {
-		case err := <-done:
-			t.Fatalf("%s: ended (%v) without waiting for the account", name, err)
-		case <-time.After(10 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: never waited for the account", name)
-		}
-	}
+	p.waitForLock(t, name, done)
 	for _, q := range []string{
 		`UPDATE email_tokens SET consumed_at = now() WHERE user_id = $1 AND purpose = 'password_reset' AND consumed_at IS NULL`,
 		`UPDATE sms_codes SET consumed_at = now() WHERE user_id = $1 AND purpose IN ('password_reset', 'password_reset_grant')

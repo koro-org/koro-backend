@@ -11,6 +11,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
 	"koro/internal/files"
@@ -37,11 +38,11 @@ var errBadProof = problem.ErrForbidden.Wrap(errors.New("fake reauth: wrong proof
 
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, _ uuid.UUID, p kvkk.ReauthProof) (string, error) {
+func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p kvkk.ReauthProof) (audit.Proven, error) {
 	if p.Password != testPassword {
-		return "", errBadProof
+		return audit.Proven{}, errBadProof
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 var proof = kvkk.ReauthProof{Password: testPassword}

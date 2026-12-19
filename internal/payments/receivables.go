@@ -184,7 +184,7 @@ func (s *service) ApproveCollection(ctx context.Context, a authz.Actor, id uuid.
 		denied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil)); err != nil {
 		return ReceivableCollection{}, err
 	}
-	kind, err := s.reauth(ctx, a, proof, denied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil))
+	proven, err := s.reauth(ctx, a, proof, denied(authz.PaymentsReceivableApprove, authz.TypeReceivableCollection, &c.ID, &c.OrgID, nil))
 	if err != nil {
 		return ReceivableCollection{}, err
 	}
@@ -198,7 +198,7 @@ func (s *service) ApproveCollection(ctx context.Context, a authz.Actor, id uuid.
 	if err != nil {
 		return ReceivableCollection{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Store.GetCollection(ctx, id, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -241,7 +241,7 @@ func (s *service) ApproveCollection(ctx context.Context, a authz.Actor, id uuid.
 		if _, err := s.d.Store.UpdateTransfer(ctx, t, TransferCollectionRequested); err != nil {
 			return uuid.Nil(), err
 		}
-		if err := s.d.Audit.Log(ctx, collectionAudit(a, authz.PaymentsReceivableApprove, stored, "", map[string]any{audit.MetaReauth: kind, "ledger_transaction_id": txn.String()})); err != nil {
+		if err := s.d.Audit.Log(ctx, collectionAudit(a, authz.PaymentsReceivableApprove, stored, "", map[string]any{audit.MetaReauth: proven.Kind(), "ledger_transaction_id": txn.String()})); err != nil {
 			return uuid.Nil(), err
 		}
 		return stored.ID, nil

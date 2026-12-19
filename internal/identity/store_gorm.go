@@ -50,21 +50,30 @@ func (s gormStore) InsertUser(ctx context.Context, u User) error {
 //
 // cross-org: accounts belong to no org.
 func (s gormStore) User(ctx context.Context, id uuid.UUID) (User, error) {
-	return s.user(ctx, id, false)
+	return s.user(ctx, id, "")
 }
 
 // LockUser implements Store.
 //
 // cross-org: accounts belong to no org.
 func (s gormStore) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
-	return s.user(ctx, id, true)
+	return s.user(ctx, id, clause.LockingStrengthUpdate)
 }
 
+// ShareLockUser implements Store.
+//
 // cross-org: accounts belong to no org.
-func (s gormStore) user(ctx context.Context, id uuid.UUID, lock bool) (User, error) {
+func (s gormStore) ShareLockUser(ctx context.Context, id uuid.UUID) (User, error) {
+	return s.user(ctx, id, clause.LockingStrengthShare)
+}
+
+// user reads an account, its row locked with strength ("": not locked).
+//
+// cross-org: accounts belong to no org.
+func (s gormStore) user(ctx context.Context, id uuid.UUID, strength string) (User, error) {
 	q := db.Conn(ctx, s.orm)
-	if lock {
-		q = q.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate})
+	if strength != "" {
+		q = q.Clauses(clause.Locking{Strength: strength})
 	}
 	var r userRow
 	if err := q.Where("id = ?", id).Take(&r).Error; err != nil {

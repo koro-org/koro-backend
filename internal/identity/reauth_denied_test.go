@@ -16,6 +16,7 @@ import (
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/identity"
+	"koro/internal/platform/db"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/sms/smsfake"
 )
@@ -79,6 +80,17 @@ func (s *lockRaceStore) armAfter(skip int, f func()) {
 }
 
 func (s *lockRaceStore) LockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
+	s.race()
+	return s.Store.LockUser(ctx, id)
+}
+
+func (s *lockRaceStore) ShareLockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
+	s.race()
+	return s.Store.ShareLockUser(ctx, id)
+}
+
+// race runs the armed function, once.
+func (s *lockRaceStore) race() {
 	s.mu.Lock()
 	f := s.next
 	if f != nil && s.skip > 0 {
@@ -91,7 +103,6 @@ func (s *lockRaceStore) LockUser(ctx context.Context, id uuid.UUID) (identity.Us
 	if f != nil {
 		f()
 	}
-	return s.Store.LockUser(ctx, id)
 }
 
 // reauthEnv is an identity module with the in-memory SMS adapter whose
@@ -520,6 +531,43 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			tc.setup(t, e).run(t, e)
 		})
 	}
+}
+
+// TestVerify_ProofOverBeforeTheWrite (BE-277): an R operation of another
+// module writes through the proof identity's Verify accepted. The account is
+// read again in the operation's transaction as in identity's own (whileProven,
+// BE-269): a password changed, a suspension or a lockout between the proof
+// and the write ends the operation like a refused proof (rOperation.run).
+func TestVerify_ProofOverBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+	const act = authz.PaymentsRefundApprove
+	operation := func(e *reauthEnv, user uuid.UUID) rOperation {
+		a := authz.Actor{Kind: authz.KindUser, UserID: user}
+		ev := audit.Event{Action: string(act), ResourceType: authz.TypeRefund}.By(a)
+		return rOperation{user: user, denied: deniedRow(act, user, authz.TypeRefund, nil, nil),
+			call: func(ctx context.Context, p identity.ReauthProof) error {
+				proven, err := e.svc.Verify(ctx, user, p)
+				if err != nil {
+					return audit.ReauthFailed(ctx, e.audit, nil, ev, err)
+				}
+				return proven.DeniedAs(e.audit, nil, ev).WithTx(ctx, db.NopTx{}, func(ctx context.Context) error {
+					ok := ev
+					ok.Outcome, ok.Metadata = audit.Success, map[string]any{audit.MetaReauth: proven.Kind()}
+					return e.audit.Log(ctx, ok)
+				})
+			}}
+	}
+	t.Run("password account", func(t *testing.T) {
+		t.Parallel()
+		e := newReauthEnv(t)
+		e.password(operation(e, e.activeUser(t, "port@example.com").ID)).run(t, e)
+	})
+	t.Run("MFA account", func(t *testing.T) {
+		t.Parallel()
+		e := newReauthEnv(t)
+		u, _, secret, _ := e.mfaUser(t, "portmfa@example.com")
+		e.totpProof(t, operation(e, u.ID), secret, false).run(t, e)
+	})
 }
 
 // TestReauthVerify_PortAuditsNothing_CallerWritesTheOneRecord: identity's

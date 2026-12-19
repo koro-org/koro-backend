@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
@@ -69,14 +70,14 @@ var good = identity.ReauthProof{Password: "matrix-reauth-password"}
 // fakeReauth accepts good, refuses a missing or wrong proof.
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, _ uuid.UUID, p identity.ReauthProof) (string, error) {
+func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
 	switch {
 	case p == identity.ReauthProof{}:
-		return "", identity.ErrReauthRequired
+		return audit.Proven{}, identity.ErrReauthRequired
 	case p != good:
-		return "", identity.ErrReauthFailed
+		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return "password", nil
+	return audittest.Accepted(userID, "password"), nil
 }
 
 // fakeParties knows Koro's own party.

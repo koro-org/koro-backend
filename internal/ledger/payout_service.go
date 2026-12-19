@@ -861,11 +861,13 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 	if s.d.Reauth == nil {
 		return PayoutView{}, problem.ErrUnavailable
 	}
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	denied := payoutDenied(authz.LedgerPayoutApprove, p, "").By(a)
+	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
 	if err != nil {
 		// A refused proof is audited as denied; overload writes nothing (03 §6.2, BE-074).
-		return PayoutView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, payoutDenied(authz.LedgerPayoutApprove, p, "").By(a), err)
+		return PayoutView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
+	proven = proven.DeniedAs(s.d.Audit, s.d.Log, denied)
 	hash, err := idempotency.Hash(struct {
 		Op     string
 		Payout uuid.UUID
@@ -873,7 +875,7 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 	if err != nil {
 		return PayoutView{}, err
 	}
-	_, _, err = idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+	_, _, err = audit.DoProven(ctx, proven, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
 		cur, err := s.d.Payouts.GetPayout(ctx, payoutID, true)
 		if err != nil {
 			return uuid.Nil(), err
@@ -901,7 +903,7 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 			return uuid.Nil(), err
 		}
 		if err := s.d.Audit.Log(ctx, payoutEvent(a, authz.LedgerPayoutApprove, stored, "",
-			map[string]any{"from": string(cur.Status), audit.MetaReauth: kind})); err != nil {
+			map[string]any{"from": string(cur.Status), audit.MetaReauth: proven.Kind()})); err != nil {
 			return uuid.Nil(), err
 		}
 		return stored.ID, s.emit(ctx, stored, domainevent.PayoutApproved{PayoutID: stored.ID})

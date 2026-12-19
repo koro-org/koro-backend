@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"koro/internal/audit"
 	"koro/internal/consent"
 	"koro/internal/identity"
 	"koro/internal/platform/config"
@@ -57,8 +58,9 @@ import (
 //	        identity.Reauth.Verify). identity is L4 and builds after
 //	        consent, so the binding is late: BE-014 sets c.consent.reauth
 //	        in wire_identity.go build, only when it is nil (tests preset a
-//	        fake). The type uses stdlib types only (R4 hook rule). nil →
-//	        every R operation fails closed (503 consent.reauth_unavailable).
+//	        fake). The type names no identity type (R4 hook rule): stdlib
+//	        and audit.Proven (L1, below both; BE-277). nil → every R
+//	        operation fails closed (503 consent.reauth_unavailable).
 //	termsPublished what a published terms of use version triggers
 //	        (consent.TermsWatcher; BE-124): identity sets it in
 //	        wire_identity.go build (its terms gate and the reader notices),
@@ -89,7 +91,7 @@ type consentWiring struct {
 	netgsmStore netgsm.Store
 	cfg         *config.Consent
 	deriver     *crypto.Deriver
-	reauth      func(ctx context.Context, userID uuid.UUID, password, totpCode string) (kind string, err error)
+	reauth      func(ctx context.Context, userID uuid.UUID, password, totpCode string) (audit.Proven, error)
 
 	termsPublished func(ctx context.Context, noticeID uuid.UUID)
 
@@ -103,9 +105,9 @@ type consentWiring struct {
 // reads it at call time (see consentWiring).
 type lateReauth struct{ w *consentWiring }
 
-func (l lateReauth) Verify(ctx context.Context, userID uuid.UUID, p consent.ReauthProof) (string, error) {
+func (l lateReauth) Verify(ctx context.Context, userID uuid.UUID, p consent.ReauthProof) (audit.Proven, error) {
 	if l.w.reauth == nil {
-		return "", consent.ErrReauthUnavailable
+		return audit.Proven{}, consent.ErrReauthUnavailable
 	}
 	return l.w.reauth(ctx, userID, p.Password, p.TOTPCode)
 }

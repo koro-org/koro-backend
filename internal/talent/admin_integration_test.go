@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/platform/db"
@@ -135,6 +136,20 @@ func TestRecompute_GormPipeline(t *testing.T) {
 	}
 }
 
+// accountReauth is fakeReauth whose accepted proof reads the account in the
+// writing transaction, as identity's does (BE-277).
+type accountReauth struct{ d *db.DB }
+
+func (r accountReauth) Verify(ctx context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
+	proven, err := fakeReauth{}.Verify(ctx, userID, p)
+	if err != nil {
+		return audit.Proven{}, err
+	}
+	return audit.NewProven(userID, proven.Kind(), func(ctx context.Context) error {
+		return db.Conn(ctx, r.d.ORM).Exec(`SELECT id FROM users WHERE id = ? FOR SHARE`, userID).Error
+	}), nil
+}
+
 // TestAdmin_GormPipeline (04 §T over PostgreSQL): a config version by the
 // auditor (signal catalogue updated with updated_by, the snapshot in the
 // params, the record with the reason and the proof's kind; a refused proof
@@ -156,6 +171,9 @@ func TestAdmin_GormPipeline(t *testing.T) {
 		AND reason = 'reauth_failed' AND actor_user_id = $1`, auditor.UserID); n != 1 {
 		t.Fatalf("denied records = %d, want 1", n)
 	}
+	// The proof is checked again on the accounts in the talent transaction,
+	// before the switch to app_talent, which has no right on them (BE-277).
+	p.reauth.Next = accountReauth{d: p.d}
 	cv, err := p.mod.Admin.CreateConfigVersion(t.Context(), auditor, in, goodProof)
 	if err != nil {
 		t.Fatal(err)

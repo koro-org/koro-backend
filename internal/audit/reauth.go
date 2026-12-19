@@ -63,10 +63,15 @@ func ReauthFailed(ctx context.Context, l Logger, log *slog.Logger, denied Event,
 		if ctx.Err() != nil {
 			level = slog.LevelWarn
 		}
-		if log == nil {
-			log = slog.Default()
-		}
-		log.LogAttrs(ctx, level, "reauth failure not audited", slog.String("action", denied.Action), slog.String("err", lerr.Error()))
+		loggerOr(log).LogAttrs(ctx, level, "reauth failure not audited", slog.String("action", denied.Action), slog.String("err", lerr.Error()))
 	}
 	return err
+}
+
+// loggerOr is log, or the default logger without one.
+func loggerOr(log *slog.Logger) *slog.Logger {
+	if log == nil {
+		return slog.Default()
+	}
+	return log
 }

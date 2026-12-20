@@ -9,6 +9,8 @@ import (
 	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/identity"
+	"koro/internal/notify"
+	"koro/internal/orders"
 	"koro/internal/orgs"
 )
 
@@ -51,6 +53,28 @@ type Purchases interface {
 	SponsoredEvents(ctx context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
+// Orders reads the company's orders (orders, L10; BE-288): the order of a
+// Koro event the records follow, and the orders linked to a record on its
+// card.
+type Orders interface {
+	// ForBilling is the system read of an order and every line (the
+	// subscriptions of order.placed, .cancelled and .expired: the buyer,
+	// the placer, the lines' events and sellers) or orders.ErrNotFound.
+	ForBilling(ctx context.Context, orderID uuid.UUID) (orders.Order, []orders.Line, error)
+	// ListOrgOrders is listOrgOrders (orders.order.list): a record's
+	// event's orders on its card (event_id; BE-199).
+	ListOrgOrders(ctx context.Context, a authz.Actor, orgID uuid.UUID, q orders.ListQuery) (orders.OrderPage, error)
+	// GetOrder is getOrder (orders.order.read): a club-level record's
+	// orders, named by its order_placed history rows.
+	GetOrder(ctx context.Context, a authz.Actor, id uuid.UUID) (orders.OrderView, error)
+}
+
+// Sender is notify's Sender (L3): the in-app notices of the records'
+// events and the morning reminder (IDs only; design §3.2-6).
+type Sender interface {
+	Send(ctx context.Context, m notify.Message) (uuid.UUID, error)
+}
+
 // Offerings reads whether an event has packages on sale (catalog, L9;
 // BE-287): the calendar's "has offerings" mark.
 type Offerings interface {
@@ -70,6 +94,9 @@ type Orgs interface {
 	// HasRole reports whether userID actively holds one of roles in orgID
 	// (an assignee is a panel member of the company).
 	HasRole(ctx context.Context, orgID, userID uuid.UUID, roles ...authz.MemberRole) (bool, error)
+	// ActiveMemberIDs returns the org's active members (the company's
+	// admins hear of a followed event without an assignee; BE-288).
+	ActiveMemberIDs(ctx context.Context, orgID uuid.UUID) ([]uuid.UUID, error)
 	// PublicLogoURLs returns the permanent public logo of each of ids that
 	// shows one (never a sensitive club's).
 	PublicLogoURLs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error)

@@ -30,14 +30,16 @@ import (
 //
 // Provided, set in build: svc (pipeline.Service), the KVKK provider
 // (pipeline_items, pipeline_notes, pipeline_activities) and the retention
-// sweeper of pipeline_item_closed and pipeline_item_stale. No task yet:
-// BE-288 adds the subscriptions (orders, events, memberships) and the
-// morning reminder.
+// sweeper of pipeline_item_closed and pipeline_item_stale; in tasks the
+// subscriptions to Koro's own events and the morning reminder (BE-288:
+// c.orders.svc's ForBilling, ListOrgOrders and GetOrder, notify through
+// notifySender).
 type pipelineWiring struct {
 	store pipeline.Store
 	tx    db.TxManager
 
 	svc  pipeline.Service // set by build
+	mod  pipeline.Module  // set by build: the subscriptions and the morning job (BE-288)
 	late *container       // the container, for the matrix fixtures
 }
 
@@ -65,22 +67,34 @@ func (w *pipelineWiring) build(c *container) error {
 	if !ok {
 		return errors.New("pipeline: catalog is not built or without EventsWithOpenOfferings")
 	}
+	ordersRead, ok := c.orders.svc.(pipeline.Orders)
+	if !ok {
+		return errors.New("pipeline: orders is not built or without ForBilling")
+	}
 	mod, err := pipeline.New(pipeline.Deps{
 		Store: store, Tx: tx, Audit: c.audit.svc, Idempotency: c.infra.idempotency, Clock: c.infra.clock,
 		Log: c.infra.log.With("module", "pipeline"), Events: c.events.svc, Orgs: c.orgs.svc, Clubs: c.directory.svc,
-		Users: c.identity.svc, Purchases: purchases, Offerings: offerings,
+		Users: c.identity.svc, Purchases: purchases, Offerings: offerings, Orders: ordersRead, Sender: notifySender{c: c},
 	})
 	if err != nil {
 		return err
 	}
-	w.svc, w.late = mod.Service, c
+	w.svc, w.mod, w.late = mod.Service, mod, c
 	c.privacy = append(c.privacy, mod.Privacy)
 	c.sweepers = append(c.sweepers, mod.Sweeper)
 	return nil
 }
 
-// tasks: none in slice 1 (BE-288 subscribes to Koro's own events).
-func (w *pipelineWiring) tasks(*container) {}
+// tasks: the subscriptions to Koro's own events (order.placed, .cancelled,
+// .expired; event.cancelled, .schedule_changed, .updated;
+// membership.ended) and the morning reminder (pipeline.due_step_reminders;
+// BE-288, design §4.4, §3.2-6).
+func (w *pipelineWiring) tasks(c *container) {
+	w.mod.Subscribe(c.infra.subs)
+	for _, j := range w.mod.Jobs() {
+		c.infra.jobs.Schedule(j)
+	}
+}
 
 // routes: the eight operations of slice 1 and the calendar and the CSV
 // export of slice 2 (design §5.1; BE-287); w.svc is nil under

@@ -469,7 +469,7 @@ func (s gormStore) ActivitiesBy(ctx context.Context, userID uuid.UUID) ([]Activi
 //
 // cross-org: a data subject's references in every company (KVKK erasure).
 func (s gormStore) ClearUser(ctx context.Context, userID uuid.UUID) (int, error) {
-	args := map[string]any{"user": userID, "user_refs": []string{string(ActivityAssigned), string(ActivityUnassigned), "assignee_left"}}
+	args := map[string]any{"user": userID, "user_refs": []string{string(ActivityAssigned), string(ActivityUnassigned), string(ActivityAssigneeLeft)}}
 	total := 0
 	for _, q := range []struct{ op, sql string }{
 		{"clear item users", `UPDATE pipeline_items SET

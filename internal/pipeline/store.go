@@ -6,6 +6,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/platform/civil"
 	"koro/internal/platform/db"
 )
 
@@ -17,14 +18,17 @@ var errMissingScope = fmt.Errorf("pipeline: %w", db.ErrMissingOrgScope)
 // pipeline_notes and pipeline_activities. Every method of a company's
 // surface takes the company (orgID) and scopes its rows by it; another
 // company's row is ErrNotFound (IDOR). The KVKK and retention methods are
-// cross-org by nature (a user's rows, a period's rows). The service reaches
-// it through three narrow views (items, notes, history; 05 §2.2) and the
-// KVKK provider through the whole of it.
+// cross-org by nature (a user's rows, a period's rows), and so are the
+// reads of Koro's own events (an event's records in every company, the
+// morning's due steps). The service reaches it through narrow views
+// (items, notes, history, links; 05 §2.2) and the KVKK provider through
+// the whole of it.
 type Store interface {
 	ItemStore
 	NoteStore
 	HistoryStore
 	SubjectStore
+	LinkStore
 }
 
 // ItemStore is the records' aggregate.
@@ -97,4 +101,41 @@ type SubjectStore interface {
 	// (assignee, creator, actor, and the reference of an assignment) and
 	// returns how many rows changed. Notes are removed by the caller first.
 	ClearUser(ctx context.Context, userID uuid.UUID) (int, error)
+}
+
+// LinkStore is what Koro's own events and the morning reminder reach
+// (BE-288, design §4.4, §3.2-6).
+type LinkStore interface {
+	// EventItems returns the records of eventID in every company (an
+	// event's cancellation, rescheduling or new title concerns them all).
+	EventItems(ctx context.Context, eventID uuid.UUID) ([]Item, error)
+	// LockEventItem returns the company's record of eventID held (FOR
+	// UPDATE) until the transaction carried by ctx ends, or ErrNotFound.
+	LockEventItem(ctx context.Context, orgID, eventID uuid.UUID) (Item, error)
+	// LockHostItem returns the company's club-level record of hostOrgID
+	// (no event, never had one) held, or ErrNotFound.
+	LockHostItem(ctx context.Context, orgID, hostOrgID uuid.UUID) (Item, error)
+	// AssignedItems returns the company's records assigned to userID.
+	AssignedItems(ctx context.Context, orgID, userID uuid.UUID) ([]Item, error)
+	// SaveSnapshot writes the event snapshot of it (title and start) and
+	// returns the row.
+	SaveSnapshot(ctx context.Context, it Item) (Item, error)
+	// HasActivity reports whether the company's record has a history row
+	// of kind (about ref when ref is not nil): a subscription writes its
+	// line once (design §4.4: (record, kind, ref_id)).
+	HasActivity(ctx context.Context, orgID, itemID uuid.UUID, kind ActivityKind, ref *uuid.UUID) (bool, error)
+	// ActivityRefs returns the distinct ref_ids of the company's record's
+	// rows of kind, newest first, at most limit.
+	ActivityRefs(ctx context.Context, orgID, itemID uuid.UUID, kind ActivityKind, limit int) ([]uuid.UUID, error)
+	// DueAssignees returns, across companies, each (company, assignee)
+	// with open records whose next step falls on or before day and their
+	// count, in (org_id, user_id) order after after, at most limit.
+	DueAssignees(ctx context.Context, day civil.Date, after *DuePair, limit int) ([]DuePair, error)
+}
+
+// DuePair is a company's member with due steps (the morning reminder).
+type DuePair struct {
+	OrgID  uuid.UUID `gorm:"type:uuid;column:org_id"`
+	UserID uuid.UUID `gorm:"type:uuid;column:user_id"`
+	Count  int       `gorm:"column:n"`
 }

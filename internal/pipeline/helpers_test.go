@@ -18,6 +18,8 @@ import (
 	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/identity"
+	"koro/internal/notify"
+	"koro/internal/orders"
 	"koro/internal/orgs"
 	"koro/internal/pipeline"
 	"koro/internal/platform/clock"
@@ -25,6 +27,7 @@ import (
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/obs"
+	"koro/internal/platform/problem"
 )
 
 // t0 is the test clock: 2026-12-21 09:00 in Istanbul (06:00 UTC).
@@ -220,6 +223,24 @@ func (o *fakeOrgs) HasRole(_ context.Context, orgID, userID uuid.UUID, roles ...
 	return ok && slices.Contains(roles, r), nil
 }
 
+func (o *fakeOrgs) ActiveMemberIDs(_ context.Context, orgID uuid.UUID) ([]uuid.UUID, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var out []uuid.UUID
+	for id := range o.members[orgID] {
+		out = append(out, id)
+	}
+	slices.SortFunc(out, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	return out, nil
+}
+
+// leave drops a member from an org.
+func (o *fakeOrgs) leave(orgID, userID uuid.UUID) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.members[orgID], userID)
+}
+
 func (o *fakeOrgs) PublicLogoURLs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
 	out := map[uuid.UUID]string{}
 	for _, id := range ids {
@@ -267,6 +288,100 @@ func (u fakeUsers) GetMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]id
 	return out, nil
 }
 
+// fakeOrders holds orders with their lines (the links' system read) and
+// answers the record's card with orders.order.list in short: a company
+// admin of the buyer.
+type fakeOrders struct {
+	mu    sync.Mutex
+	rows  map[uuid.UUID]orders.Order
+	lines map[uuid.UUID][]orders.Line
+}
+
+func (f *fakeOrders) put(o orders.Order, lines ...orders.Line) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[o.ID], f.lines[o.ID] = o, lines
+}
+
+func (f *fakeOrders) ForBilling(_ context.Context, id uuid.UUID) (orders.Order, []orders.Line, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.rows[id]
+	if !ok {
+		return orders.Order{}, nil, orders.ErrNotFound
+	}
+	return o, slices.Clone(f.lines[id]), nil
+}
+
+func buyerAdmin(a authz.Actor, orgID uuid.UUID) bool {
+	return a.HasOrgRole(orgID, authz.MemberCompanyAdmin, authz.MemberCompanyOwner)
+}
+
+func (f *fakeOrders) ListOrgOrders(_ context.Context, a authz.Actor, orgID uuid.UUID, q orders.ListQuery) (orders.OrderPage, error) {
+	if !buyerAdmin(a, orgID) {
+		return orders.OrderPage{}, problem.ErrForbidden
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := orders.OrderPage{}
+	for id, o := range f.rows {
+		if o.OrgID != orgID || q.EventID != nil && !slices.ContainsFunc(f.lines[id], func(l orders.Line) bool {
+			return l.EventID != nil && *l.EventID == *q.EventID
+		}) {
+			continue
+		}
+		p.Items = append(p.Items, o)
+	}
+	slices.SortFunc(p.Items, func(a, b orders.Order) int { return b.PlacedAt.Compare(a.PlacedAt) })
+	return p, nil
+}
+
+func (f *fakeOrders) GetOrder(_ context.Context, a authz.Actor, id uuid.UUID) (orders.OrderView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.rows[id]
+	if !ok || !buyerAdmin(a, o.OrgID) {
+		return orders.OrderView{}, orders.ErrNotFound
+	}
+	return orders.OrderView{Order: o, Lines: slices.Clone(f.lines[id])}, nil
+}
+
+// fakeSender records the notices, deduplicated like notify.
+type fakeSender struct {
+	mu   sync.Mutex
+	sent []notify.Message
+	keys map[string]bool
+	fail error // the next Send fails with it
+}
+
+func (f *fakeSender) Send(_ context.Context, m notify.Message) (uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail; err != nil {
+		f.fail = nil
+		return uuid.Nil(), err
+	}
+	if f.keys[m.DedupeKey] {
+		return uuid.NewV7(), nil
+	}
+	f.keys[m.DedupeKey] = true
+	f.sent = append(f.sent, m)
+	return uuid.NewV7(), nil
+}
+
+// to returns the recipients of tmpl, in order.
+func (f *fakeSender) to(tmpl string) []uuid.UUID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []uuid.UUID
+	for _, m := range f.sent {
+		if m.Template == tmpl {
+			out = append(out, *m.UserID)
+		}
+	}
+	return out
+}
+
 // ---- env
 
 type env struct {
@@ -275,6 +390,8 @@ type env struct {
 	events *fakeEvents
 	orgs   *fakeOrgs
 	shop   *fakeCommerce
+	orders *fakeOrders
+	sender *fakeSender
 	audit  *audittest.Recorder
 	mod    pipeline.Module
 	svc    pipeline.Service
@@ -293,6 +410,8 @@ func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxMan
 		events: &fakeEvents{rows: map[uuid.UUID]events.Event{}},
 		orgs:   &fakeOrgs{rows: map[uuid.UUID]orgs.OrgSummary{}, members: map[uuid.UUID]map[uuid.UUID]authz.MemberRole{}},
 		shop:   &fakeCommerce{sponsored: map[uuid.UUID]bool{}, offered: map[uuid.UUID]bool{}},
+		orders: &fakeOrders{rows: map[uuid.UUID]orders.Order{}, lines: map[uuid.UUID][]orders.Line{}},
+		sender: &fakeSender{keys: map[string]bool{}},
 	}
 	e.events.orgs = e.orgs
 	for id, kind := range map[uuid.UUID]orgs.Kind{
@@ -327,6 +446,7 @@ func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxMan
 	mod, err := pipeline.New(pipeline.Deps{
 		Store: store, Tx: tx, Audit: e.audit, Idempotency: idem, Clock: clk, Log: obs.Discard(),
 		Events: e.events, Orgs: e.orgs, Clubs: fakeClubs{}, Users: fakeUsers{}, Purchases: e.shop, Offerings: e.shop,
+		Orders: e.orders, Sender: e.sender,
 	})
 	if err != nil {
 		t.Fatal(err)

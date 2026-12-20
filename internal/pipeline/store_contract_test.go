@@ -442,4 +442,126 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (pipeline.Store, wo
 			t.Fatalf("a purged record's note stayed: %v", notes)
 		}
 	})
+
+	t.Run("links: an event's records, targets, assignees, snapshot, refs and due pairs", func(t *testing.T) {
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		co, other, club, by, mate := w.company(t), w.company(t), w.club(t), w.user(t), w.user(t)
+		ev := w.event(t, club)
+		mk := func(company uuid.UUID, event *uuid.UUID, assignee *uuid.UUID, on *civil.Date) pipeline.Item {
+			it := newItem(company, club, event, by, at)
+			it.AssigneeUserID, it.NextStepOn = assignee, on
+			got, err := s.InsertItem(ctx, it)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		today := civil.Today(at)
+		past := today.AddDays(-2)
+		future := today.AddDays(5)
+		a := mk(co, &ev, &by, &today)
+		b := mk(other, &ev, &mate, &past)
+		c := mk(co, nil, &by, &past)
+
+		got, err := s.EventItems(ctx, ev)
+		if err != nil || len(got) != 2 || !slices.ContainsFunc(got, func(i pipeline.Item) bool { return i.ID == a.ID }) ||
+			!slices.ContainsFunc(got, func(i pipeline.Item) bool { return i.ID == b.ID }) {
+			t.Fatalf("EventItems = %v, %v", got, err)
+		}
+		if it, err := s.LockEventItem(ctx, co, ev); err != nil || it.ID != a.ID {
+			t.Fatalf("LockEventItem = %v, %v", it.ID, err)
+		}
+		if it, err := s.LockHostItem(ctx, co, club); err != nil || it.ID != c.ID {
+			t.Fatalf("LockHostItem = %v, %v", it.ID, err)
+		}
+		if _, err := s.LockHostItem(ctx, other, club); !errors.Is(err, pipeline.ErrNotFound) {
+			t.Fatalf("another company's club record = %v", err)
+		}
+		if _, err := s.LockEventItem(ctx, uuid.Nil(), ev); err == nil {
+			t.Fatal("LockEventItem without the company")
+		}
+		mine, err := s.AssignedItems(ctx, co, by)
+		if err != nil || len(mine) != 2 {
+			t.Fatalf("AssignedItems = %d, %v", len(mine), err)
+		}
+		if theirs, _ := s.AssignedItems(ctx, co, mate); len(theirs) != 0 {
+			t.Fatalf("another company's assignment leaked: %v", theirs)
+		}
+
+		// The snapshot moves the ETag, the editable columns stay.
+		next := a
+		title, starts := "Yeni başlık", at.Add(96*time.Hour)
+		next.EventTitleSnapshot, next.EventStartsAtSnapshot, next.Stage = &title, &starts, pipeline.StageWon
+		saved, err := s.SaveSnapshot(ctx, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *saved.EventTitleSnapshot != title || !saved.EventStartsAtSnapshot.Equal(starts) || saved.Stage != pipeline.StageInterested ||
+			!saved.UpdatedAt.After(a.UpdatedAt) {
+			t.Fatalf("SaveSnapshot = %+v", saved)
+		}
+
+		// History refs: the newest first, distinct; HasActivity by kind and ref.
+		o1, o2 := uuid.NewV7(), uuid.NewV7()
+		for _, ref := range []uuid.UUID{o1, o2, o1} {
+			if err := s.InsertActivity(ctx, pipeline.Activity{ID: uuid.NewV7(), ItemID: c.ID, OrgID: co,
+				Kind: pipeline.ActivityOrderPlaced, RefID: new(ref)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.InsertActivity(ctx, pipeline.Activity{ID: uuid.NewV7(), ItemID: a.ID, OrgID: co,
+			Kind: pipeline.ActivityEventCancelled}); err != nil {
+			t.Fatal(err)
+		}
+		refs, err := s.ActivityRefs(ctx, co, c.ID, pipeline.ActivityOrderPlaced, 10)
+		if err != nil || len(refs) != 2 || !slices.Contains(refs, o1) || !slices.Contains(refs, o2) {
+			t.Fatalf("ActivityRefs = %v, %v", refs, err)
+		}
+		if one, _ := s.ActivityRefs(ctx, co, c.ID, pipeline.ActivityOrderPlaced, 1); len(one) != 1 {
+			t.Fatalf("ActivityRefs limit = %v", one)
+		}
+		for _, tc := range []struct {
+			org, item uuid.UUID
+			kind      pipeline.ActivityKind
+			ref       *uuid.UUID
+			want      bool
+		}{
+			{co, c.ID, pipeline.ActivityOrderPlaced, &o2, true},
+			{co, c.ID, pipeline.ActivityOrderPlaced, new(uuid.NewV7()), false},
+			{co, c.ID, pipeline.ActivityOrderCancelled, &o1, false},
+			{co, a.ID, pipeline.ActivityEventCancelled, nil, true},
+			{other, a.ID, pipeline.ActivityEventCancelled, nil, false},
+		} {
+			if got, err := s.HasActivity(ctx, tc.org, tc.item, tc.kind, tc.ref); err != nil || got != tc.want {
+				t.Fatalf("HasActivity(%s, %v) = %v, %v", tc.kind, tc.ref, got, err)
+			}
+		}
+
+		// Due pairs: open, assigned, due on or before the day; across companies, keyset paged.
+		later := newItem(co, w.club(t), nil, by, at) // another club: one club-level record per club
+		later.AssigneeUserID, later.NextStepOn = &mate, &future
+		if _, err := s.InsertItem(ctx, later); err != nil { // future: not due
+			t.Fatal(err)
+		}
+		pairs, err := s.DueAssignees(ctx, today, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []pipeline.DuePair{{OrgID: co, UserID: by, Count: 2}, {OrgID: other, UserID: mate, Count: 1}}
+		slices.SortFunc(want, func(x, y pipeline.DuePair) int { return compareID(x.OrgID, y.OrgID) })
+		var mineDue []pipeline.DuePair
+		for _, p := range pairs {
+			if p.OrgID == co || p.OrgID == other {
+				mineDue = append(mineDue, p)
+			}
+		}
+		if !slices.Equal(mineDue, want) {
+			t.Fatalf("DueAssignees = %v, want %v", mineDue, want)
+		}
+		if rest, _ := s.DueAssignees(ctx, today, &want[0], 10); slices.Contains(rest, want[0]) || !slices.Contains(rest, want[1]) {
+			t.Fatalf("DueAssignees after %v = %v", want[0], rest)
+		}
+	})
 }

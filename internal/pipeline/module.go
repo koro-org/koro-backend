@@ -56,6 +56,15 @@
 //     whether packages are on sale only for its admins, orders.order.create),
 //     the CSV export of a list filter (at most 2000 records, no note text,
 //     audited) and the home page's count of due steps (Reminders).
+//   - Slice 2 (BE-288): Koro's own events reach the records as system
+//     lines of the timeline (links.go: an order placed, cancelled or
+//     expired; an event cancelled or rescheduled; an assignee who left the
+//     panel), moving a stage only forwards (an order: interested or
+//     contacted → negotiating; without a record one opens at negotiating)
+//     and never closing one; the followers of a cancelled or rescheduled
+//     event and, each morning, the members with due steps get an in-app
+//     notice (reminders.go); a record's detail lists its orders for the
+//     company's admins (item_orders.go).
 //   - Retention (design §4.5, K8): a closed record goes 24 months after
 //     its closing (pipeline_item_closed), an open one 24 months after its
 //     last activity (pipeline_item_stale); notes and history go with it.
@@ -203,6 +212,8 @@ type Deps struct {
 	Users     Users
 	Purchases Purchases // the calendar's sponsored mark (BE-287)
 	Offerings Offerings // the calendar's offerings mark (BE-287)
+	Orders    Orders    // the links to Koro's orders and a record's orders (BE-288)
+	Sender    Sender    // the notices of the followed events and the morning reminder (BE-288)
 }
 
 func (d Deps) validate() error {
@@ -214,7 +225,7 @@ func (d Deps) validate() error {
 		{"Store", d.Store != nil}, {"Tx", d.Tx != nil}, {"Audit", d.Audit != nil}, {"Idempotency", d.Idempotency != nil},
 		{"Clock", d.Clock != nil}, {"Log", d.Log != nil}, {"Events", d.Events != nil}, {"Orgs", d.Orgs != nil},
 		{"Clubs", d.Clubs != nil}, {"Users", d.Users != nil}, {"Purchases", d.Purchases != nil},
-		{"Offerings", d.Offerings != nil},
+		{"Offerings", d.Offerings != nil}, {"Orders", d.Orders != nil}, {"Sender", d.Sender != nil},
 	} {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("pipeline.Deps.%s is missing", c.name))
@@ -232,6 +243,8 @@ type Module struct {
 	// Sweeper deletes the records past their retention
 	// (pipeline_item_closed, pipeline_item_stale).
 	Sweeper privacy.RetentionSweeper
+
+	svc *service // Subscribe and Jobs (BE-288)
 }
 
 // New builds the pipeline module; a missing dependency is a wiring bug
@@ -241,7 +254,7 @@ func New(d Deps) (Module, error) {
 		return Module{}, err
 	}
 	s := &service{d: d}
-	return Module{Service: s, Privacy: privacyProvider{s: s}, Sweeper: sweeper{s: s}}, nil
+	return Module{Service: s, Privacy: privacyProvider{s: s}, Sweeper: sweeper{s: s}, svc: s}, nil
 }
 
 type service struct{ d Deps }
@@ -262,3 +275,4 @@ func (s *service) today() civil.Date { return civil.Today(s.d.Clock.Now()) }
 func (s *service) items() ItemStore      { return s.d.Store }
 func (s *service) notes() NoteStore      { return s.d.Store }
 func (s *service) history() HistoryStore { return s.d.Store }
+func (s *service) links() LinkStore      { return s.d.Store }

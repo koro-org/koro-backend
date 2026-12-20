@@ -9,8 +9,10 @@ import (
 	"koro/internal/pipeline"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/db"
+	"koro/internal/platform/domainevent"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/obs"
+	"koro/internal/platform/outbox"
 	"koro/internal/platform/privacy"
 )
 
@@ -26,7 +28,8 @@ func (w *pipelineWiring) useMemStore() {
 // TestWire_PipelineProvidesServicePrivacyAndRoutes (BE-286): pipeline
 // builds over events, orgs, directory, identity and audit; registers its
 // KVKK provider and the sweeper of pipeline_item_closed and
-// pipeline_item_stale; schedules nothing yet (BE-288); and serves its eight
+// pipeline_item_stale; subscribes to Koro's own events and schedules the
+// morning reminder (BE-288); and serves its eight
 // operations on the org surface with their idempotency.
 func TestWire_PipelineProvidesServicePrivacyAndRoutes(t *testing.T) {
 	t.Parallel()
@@ -45,9 +48,26 @@ func TestWire_PipelineProvidesServicePrivacyAndRoutes(t *testing.T) {
 	}) {
 		t.Fatal("pipeline_item_closed and pipeline_item_stale have no sweeper")
 	}
+	var jobs []string
 	for _, j := range c.infra.jobs.Jobs() {
 		if strings.HasPrefix(j.Name, "pipeline.") {
-			t.Fatalf("unexpected pipeline job %s (slice 1 schedules none)", j.Name)
+			jobs = append(jobs, j.Name+" "+j.Cron)
+		}
+	}
+	if want := []string{pipeline.DueStepRemindersJobName + " 0 9 * * *"}; !slices.Equal(jobs, want) {
+		t.Fatalf("pipeline jobs %v, want %v", jobs, want)
+	}
+	for topic, name := range map[string]string{
+		domainevent.TopicOrderPlaced:          pipeline.LinkOrderPlacedTaskName,
+		domainevent.TopicOrderCancelled:       pipeline.LinkOrderCancelledTaskName,
+		domainevent.TopicOrderExpired:         pipeline.LinkOrderExpiredTaskName,
+		domainevent.TopicEventCancelled:       pipeline.LinkEventCancelledTaskName,
+		domainevent.TopicEventScheduleChanged: pipeline.LinkEventRescheduledTaskName,
+		domainevent.TopicEventUpdated:         pipeline.RefreshEventTitleTaskName,
+		domainevent.TopicMembershipEnded:      pipeline.ReleaseAssigneeTaskName,
+	} {
+		if !slices.ContainsFunc(c.infra.subs.For(topic), func(s outbox.Subscription) bool { return s.Name == name }) {
+			t.Fatalf("%s: subscription %s not registered", topic, name)
 		}
 	}
 

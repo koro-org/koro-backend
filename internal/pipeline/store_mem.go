@@ -502,7 +502,7 @@ func (m *MemStore) ClearUser(_ context.Context, userID uuid.UUID) (int, error) {
 
 // userRef reports the history kinds whose ref_id is a user.
 func userRef(k ActivityKind) bool {
-	return k == ActivityAssigned || k == ActivityUnassigned || k == "assignee_left"
+	return k == ActivityAssigned || k == ActivityUnassigned || k == ActivityAssigneeLeft
 }
 
 func sameUser(p *uuid.UUID, id uuid.UUID) bool { return p != nil && *p == id }

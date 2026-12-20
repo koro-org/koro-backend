@@ -12,9 +12,14 @@ import (
 	"uuid"
 
 	"koro/internal/authz"
+	"koro/internal/events"
+	"koro/internal/orgs"
 	"koro/internal/pipeline"
+	"koro/internal/platform/civil"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/db"
+	"koro/internal/platform/domainevent"
+	"koro/internal/platform/httpx"
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/privacy"
 	"koro/internal/platform/testutil"
@@ -163,5 +168,72 @@ func TestPipeline_Postgres_Service(t *testing.T) {
 	}
 	if _, err := e.store.GetItem(ctx, co, v.Item.ID); !errors.Is(err, pipeline.ErrNotFound) {
 		t.Fatalf("the swept record: %v", err)
+	}
+}
+
+// TestPipeline_Postgres_Links runs Koro's own events over PostgreSQL
+// (BE-288): an order opens a record under the row lock, a redelivery
+// writes nothing twice, a cancelled event and a member who left write
+// their lines, and the morning job finds the due step across companies.
+func TestPipeline_Postgres_Links(t *testing.T) {
+	t.Parallel()
+	d := testutil.NewDB(t)
+	w := pgWorld(d)
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Microsecond))
+	e := newEnvWith(t, clk, pipeline.NewGormStore(d.ORM), d.Tx, idempotency.NewGormStore(d.ORM))
+	ctx := t.Context()
+	co, club, me := w.company(t), w.club(t), w.user(t)
+	ev := w.event(t, club)
+	e.orgs.set(co, "company", "active")
+	e.orgs.set(club, "club", "active")
+	e.orgs.members[co] = map[uuid.UUID]authz.MemberRole{me: authz.MemberCompanyAdmin}
+	starts := clk.Now().Add(30 * 24 * time.Hour)
+	e.events.put(events.Event{ID: ev, OrgID: club, Title: "Kariyer Günü", Slug: "kariyer", Status: events.StatusPublished,
+		Visibility: events.VisibilityPublic, StartsAt: starts, EndsAt: starts.Add(time.Hour)})
+	a := authz.Actor{Kind: authz.KindUser, UserID: me, SessionID: uuid.NewV7(), MFAVerified: true,
+		Memberships: []authz.Membership{{OrgID: co, OrgKind: authz.OrgCompany, Role: authz.MemberCompanyAdmin}}}
+
+	oid := e.order(co, orgs.KindCompany, me, eventLine(ev, club), clubLine(club))
+	env := e.deliver(t, domainevent.OrderPlaced{OrderID: oid, OrgID: co})
+	if err := e.run(t, env); err != nil {
+		t.Fatal(err)
+	}
+	items, err := e.store.AssignedItems(ctx, co, me)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("records opened = %d, %v", len(items), err)
+	}
+	for _, it := range items {
+		if it.Stage != pipeline.StageNegotiating {
+			t.Fatalf("stage %s", it.Stage)
+		}
+		if ks := systemKinds(e.timeline(t, a, co, it.ID)); count(ks, "order_placed") != 1 {
+			t.Fatalf("timeline %v", ks)
+		}
+	}
+	got, _ := e.events.get(ev)
+	got.Status = events.StatusCancelled
+	e.events.put(got)
+	e.deliver(t, domainevent.EventCancelled{EventID: ev, OrgID: club})
+	evItem, err := e.store.LockEventItem(ctx, co, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ks := systemKinds(e.timeline(t, a, co, evItem.ID)); count(ks, "event_cancelled") != 1 {
+		t.Fatalf("timeline %v", ks)
+	}
+	if _, err := e.svc.UpdateItem(ctx, a, co, evItem.ID, httpx.ETag(evItem.UpdatedAt),
+		pipeline.Patch{NextStepOn: ptr(civil.Today(clk.Now()))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.mod.Jobs()[0].Handle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.sender.to("pipeline.due_steps"); len(got) != 1 || got[0] != me {
+		t.Fatalf("reminded %v", got)
+	}
+	delete(e.orgs.members[co], me)
+	e.deliver(t, domainevent.MembershipEnded{OrgID: co, OrgKind: "company", UserID: me, Role: "company_admin"})
+	if left, _ := e.store.AssignedItems(ctx, co, me); len(left) != 0 {
+		t.Fatalf("records still assigned: %d", len(left))
 	}
 }

@@ -51,20 +51,31 @@ type PipelineHostDTO struct {
 
 // PipelineItemDTO is a follow-up record (design §5.1).
 type PipelineItemDTO struct {
-	ItemID         string             `json:"item_id" format:"uuid"`
-	Stage          string             `json:"stage" enum:"interested,contacted,negotiating,won,lost"`
-	LostReason     string             `json:"lost_reason,omitempty" enum:"budget,timing,no_response,club_declined,audience_mismatch,other"`
-	ClosedAt       *time.Time         `json:"closed_at,omitempty" doc:"Set while won or lost"`
-	Assignee       *PipelinePersonDTO `json:"assignee,omitempty"`
-	NextStep       string             `json:"next_step,omitempty"`
-	NextStepOn     string             `json:"next_step_on,omitempty" format:"date"`
-	Overdue        bool               `json:"overdue" doc:"Open and the next step's day is before today (Europe/Istanbul)"`
-	Event          *PipelineEventDTO  `json:"event,omitempty" doc:"Absent on a club-level record"`
-	Host           PipelineHostDTO    `json:"host"`
-	CreatedBy      *PipelinePersonDTO `json:"created_by,omitempty" doc:"Absent once the creator's account is erased"`
-	LastActivityAt time.Time          `json:"last_activity_at"`
-	CreatedAt      time.Time          `json:"created_at"`
-	UpdatedAt      time.Time          `json:"updated_at"`
+	ItemID         string              `json:"item_id" format:"uuid"`
+	Stage          string              `json:"stage" enum:"interested,contacted,negotiating,won,lost"`
+	LostReason     string              `json:"lost_reason,omitempty" enum:"budget,timing,no_response,club_declined,audience_mismatch,other"`
+	ClosedAt       *time.Time          `json:"closed_at,omitempty" doc:"Set while won or lost"`
+	Assignee       *PipelinePersonDTO  `json:"assignee,omitempty"`
+	NextStep       string              `json:"next_step,omitempty"`
+	NextStepOn     string              `json:"next_step_on,omitempty" format:"date"`
+	Overdue        bool                `json:"overdue" doc:"Open and the next step's day is before today (Europe/Istanbul)"`
+	Event          *PipelineEventDTO   `json:"event,omitempty" doc:"Absent on a club-level record"`
+	Host           PipelineHostDTO     `json:"host"`
+	CreatedBy      *PipelinePersonDTO  `json:"created_by,omitempty" doc:"Absent once the creator's account is erased"`
+	LastActivityAt time.Time           `json:"last_activity_at"`
+	CreatedAt      time.Time           `json:"created_at"`
+	UpdatedAt      time.Time           `json:"updated_at"`
+	Orders         *[]PipelineOrderDTO `json:"orders,omitempty" doc:"getPipelineItem and the writes' answers, only for the company's admins (company_owner, company_admin: orders.order.create, as the calendar's sponsored mark; absent for a recruiter): the company's orders at the record's event or, without one, those Koro linked to it (order.placed); at most 20, newest first"`
+}
+
+// PipelineOrderDTO is an order linked to a record (BE-288).
+type PipelineOrderDTO struct {
+	OrderID     string    `json:"order_id" format:"uuid"`
+	OrderNo     string    `json:"order_no" doc:"The bank transfer reference code"`
+	Status      string    `json:"status" doc:"The order's status (getOrder's buyer view)"`
+	TotalAmount int64     `json:"total_amount" doc:"In kuruş"`
+	Currency    string    `json:"currency"`
+	PlacedAt    time.Time `json:"placed_at"`
 }
 
 // PipelineStageCountsDTO is the number of records per stage.
@@ -85,7 +96,7 @@ type PipelineItemList struct {
 
 // PipelineRefDTO is what a history row speaks of.
 type PipelineRefDTO struct {
-	Kind string `json:"kind" enum:"user,note"`
+	Kind string `json:"kind" enum:"user,note,order"`
 	ID   string `json:"id" format:"uuid"`
 }
 
@@ -93,12 +104,12 @@ type PipelineRefDTO struct {
 type PipelineTimelineEntryDTO struct {
 	EntryID    string             `json:"entry_id" format:"uuid"`
 	Type       string             `json:"type" enum:"note,activity"`
-	Kind       string             `json:"kind" doc:"A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted (later slices add Koro's own: order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left, inquiry_sent, inquiry_answered)"`
+	Kind       string             `json:"kind" doc:"A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted; Koro's own (system: true; BE-288): order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left (slice 3 adds inquiry_sent, inquiry_answered)"`
 	Body       string             `json:"body,omitempty" doc:"A note's text"`
 	OccurredOn string             `json:"occurred_on,omitempty" format:"date" doc:"A note: the day the contact happened"`
-	FromValue  string             `json:"from_value,omitempty" doc:"An activity: the former code (a stage, a day; empty: none)"`
-	ToValue    string             `json:"to_value,omitempty" doc:"An activity: the new code (a stage, a day, a note's kind; empty: none)"`
-	Ref        *PipelineRefDTO    `json:"ref,omitempty" doc:"An activity: the user assigned or unassigned, the note deleted"`
+	FromValue  string             `json:"from_value,omitempty" doc:"An activity: the former code (a stage, a day, the former start of event_rescheduled; empty: none)"`
+	ToValue    string             `json:"to_value,omitempty" doc:"An activity: the new code (a stage, a day, a note's kind, the new start of event_rescheduled (RFC 3339), cancelled or expired on order_cancelled; empty: none)"`
+	Ref        *PipelineRefDTO    `json:"ref,omitempty" doc:"An activity: the user assigned, unassigned or who left (assignee_left), the note deleted, the order placed or cancelled (order: getOrder of the company's panel)"`
 	Actor      *PipelinePersonDTO `json:"actor,omitempty" doc:"Who wrote or did it; absent: Koro (system) or an erased account"`
 	System     bool               `json:"system" doc:"No actor: Koro's own line (or an erased account's)"`
 	CanDelete  bool               `json:"can_delete" doc:"A note the caller may delete"`
@@ -133,6 +144,14 @@ func itemDTO(v ItemView) PipelineItemDTO {
 	}
 	if it.NextStepOn != nil {
 		out.NextStepOn = it.NextStepOn.String()
+	}
+	if v.Orders != nil {
+		os := make([]PipelineOrderDTO, len(*v.Orders))
+		for i, o := range *v.Orders {
+			os[i] = PipelineOrderDTO{OrderID: o.ID.String(), OrderNo: o.OrderNo, Status: o.Status, TotalAmount: o.TotalAmount,
+				Currency: o.Currency, PlacedAt: o.PlacedAt.UTC()}
+		}
+		out.Orders = &os
 	}
 	if e := v.Event; e != nil {
 		out.Event = &PipelineEventDTO{
@@ -171,11 +190,7 @@ func entryDTO(e EntryView) PipelineTimelineEntryDTO {
 		out.ToValue = *e.ToValue
 	}
 	if e.RefID != nil {
-		kind := "user"
-		if ActivityKind(e.Kind) == ActivityNoteDeleted || ActivityKind(e.Kind) == ActivityNoteAdded {
-			kind = "note"
-		}
-		out.Ref = &PipelineRefDTO{Kind: kind, ID: e.RefID.String()}
+		out.Ref = &PipelineRefDTO{Kind: ActivityKind(e.Kind).RefKind(), ID: e.RefID.String()}
 	}
 	return out
 }

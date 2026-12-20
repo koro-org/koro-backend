@@ -13751,6 +13751,11 @@ components:
         next_step_on:
           format: date
           type: string
+        orders:
+          description: "getPipelineItem and the writes' answers, only for the company's admins (company_owner, company_admin: orders.order.create, as the calendar's sponsored mark; absent for a recruiter): the company's orders at the record's event or, without one, those Koro linked to it (order.placed); at most 20, newest first"
+          items:
+            $ref: "#/components/schemas/PipelineOrderDTO"
+          type: array
         overdue:
           description: Open and the next step's day is before today (Europe/Istanbul)
           type: boolean
@@ -13789,6 +13794,35 @@ components:
       required:
         - items
       type: object
+    PipelineOrderDTO:
+      additionalProperties: false
+      properties:
+        currency:
+          type: string
+        order_id:
+          format: uuid
+          type: string
+        order_no:
+          description: The bank transfer reference code
+          type: string
+        placed_at:
+          format: date-time
+          type: string
+        status:
+          description: The order's status (getOrder's buyer view)
+          type: string
+        total_amount:
+          description: In kuruş
+          format: int64
+          type: integer
+      required:
+        - order_id
+        - order_no
+        - status
+        - total_amount
+        - currency
+        - placed_at
+      type: object
     PipelinePersonDTO:
       additionalProperties: false
       properties:
@@ -13812,6 +13846,7 @@ components:
           enum:
             - user
             - note
+            - order
           type: string
       required:
         - kind
@@ -13873,10 +13908,10 @@ components:
           format: uuid
           type: string
         from_value:
-          description: "An activity: the former code (a stage, a day; empty: none)"
+          description: "An activity: the former code (a stage, a day, the former start of event_rescheduled; empty: none)"
           type: string
         kind:
-          description: "A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted (later slices add Koro's own: order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left, inquiry_sent, inquiry_answered)"
+          description: "A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted; Koro's own (system: true; BE-288): order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left (slice 3 adds inquiry_sent, inquiry_answered)"
           type: string
         occurred_on:
           description: "A note: the day the contact happened"
@@ -13884,12 +13919,12 @@ components:
           type: string
         ref:
           $ref: "#/components/schemas/PipelineRefDTO"
-          description: "An activity: the user assigned or unassigned, the note deleted"
+          description: "An activity: the user assigned, unassigned or who left (assignee_left), the note deleted, the order placed or cancelled (order: getOrder of the company's panel)"
         system:
           description: "No actor: Koro's own line (or an erased account's)"
           type: boolean
         to_value:
-          description: "An activity: the new code (a stage, a day, a note's kind; empty: none)"
+          description: "An activity: the new code (a stage, a day, a note's kind, the new start of event_rescheduled (RFC 3339), cancelled or expired on order_cancelled; empty: none)"
           type: string
         type:
           enum:

@@ -230,6 +230,9 @@ func (s *service) detail(ctx context.Context, a authz.Actor, it Item) (ItemView,
 	if err != nil {
 		return ItemView{}, err
 	}
+	if vs[0].Orders, err = s.linkedOrders(ctx, a, it); err != nil {
+		return ItemView{}, err
+	}
 	return vs[0], nil
 }
 

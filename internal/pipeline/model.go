@@ -91,9 +91,8 @@ func (k NoteKind) Valid() bool {
 }
 
 // ActivityKind is pipeline_activities.kind: one line of the record's
-// history. The migration lists the kinds of the later slices too (BE-288:
-// Koro's own events; slice 3: the inquiries); BE-286 writes the first
-// eight.
+// history. The migration lists the kinds of the later slices too (slice 3:
+// the inquiries); BE-286 writes the first eight, BE-288 Koro's own.
 type ActivityKind string
 
 // Activity kinds written by BE-286.
@@ -107,6 +106,28 @@ const (
 	ActivityNoteAdded    ActivityKind = "note_added"    // ref_id: the note, to_value: its kind
 	ActivityNoteDeleted  ActivityKind = "note_deleted"  // ref_id: the note, to_value: its kind
 )
+
+// Activity kinds written by Koro itself from its own events (BE-288,
+// design §4.4): no actor. The record's stage moves only forwards on them
+// and never closes.
+const (
+	ActivityOrderPlaced      ActivityKind = "order_placed"      // ref_id: the order
+	ActivityOrderCancelled   ActivityKind = "order_cancelled"   // ref_id: the order, to_value: cancelled | expired
+	ActivityEventCancelled   ActivityKind = "event_cancelled"   // the record's event was cancelled
+	ActivityEventRescheduled ActivityKind = "event_rescheduled" // from_value → to_value: the start (RFC 3339, UTC)
+	ActivityAssigneeLeft     ActivityKind = "assignee_left"     // ref_id: the former assignee, who left the company's panel
+)
+
+// RefKind says what a history row's ref_id names (the timeline's ref.kind).
+func (k ActivityKind) RefKind() string {
+	switch k {
+	case ActivityNoteAdded, ActivityNoteDeleted:
+		return "note"
+	case ActivityOrderPlaced, ActivityOrderCancelled:
+		return "order"
+	}
+	return "user"
+}
 
 // Item is a pipeline_items row (design §4.1): a company's follow-up record
 // of an event (EventID) or, without one, of a club or university

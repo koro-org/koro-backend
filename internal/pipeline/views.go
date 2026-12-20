@@ -75,6 +75,9 @@ type ItemView struct {
 	CreatedBy *Person
 	Overdue   bool
 	ETag      string
+	// Orders are the record's orders on its detail, for the company's
+	// admins; nil otherwise (BE-288).
+	Orders *[]OrderRef
 }
 
 // EntryView is a timeline entry with its author or actor and whether the

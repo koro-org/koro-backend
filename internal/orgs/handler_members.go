@@ -18,7 +18,8 @@ const suspendedOrg = " While the platform has suspended the club or university, 
 	"deleted, it opens again when the suspension ends. A suspended company still reads its own staff."
 
 // registerMembers adds the 13 membership operations of BE-019 (04 §2.2,
-// §2.3 joinClub) and the invitation preview of BE-241.
+// §2.3 joinClub), the invitation preview of BE-241 and the member name
+// search of BE-285.
 func registerMembers(api huma.API, h handler) {
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "listOrgMembers", Method: http.MethodGet, Path: "/orgs/{org_id}/members",
@@ -27,6 +28,19 @@ func registerMembers(api huma.API, h handler) {
 			"other. support and platform_admin need X-Koro-Access-Reason (break-glass, audited). A sensitive club's list " +
 			"is its club_admin's only, every read is audited, and platform staff get 404. " + asMemberNote + suspendedOrg,
 	}, op.Meta{Action: string(authz.OrgsMemberList), Surface: op.SurfaceOrg, BreakGlass: true}, h.listMembers)
+
+	op.Register(api, "orgs", huma.Operation{
+		OperationID: "queryOrgMembers", Method: http.MethodPost, Path: "/orgs/{org_id}/members/search",
+		Summary: "Search an organization's members by name",
+		Description: "Read-only: the name is in the body so that it never reaches a URL or an access log (BE-128). " +
+			"listOrgMembers narrowed to the members whose first and last name hold every word of q (2-100 " +
+			"characters; case, Turkish letters and accents do not matter: \"ayse yil\" finds Ayşe Yılmaz). Only the " +
+			"name is searched, never the e-mail; an erased account matches nothing. The same callers, filters, order, " +
+			"items and audit as listOrgMembers (a search's audit record says it was one, never its words). One " +
+			"request reads at most 1000 memberships: a page can come back short, even empty, with a next_cursor that " +
+			"goes on; next_cursor goes back in the body. " + asMemberNote + suspendedOrg,
+	}, op.Meta{Action: string(authz.OrgsMemberList), Surface: op.SurfaceOrg, BreakGlass: true, RateLimit: op.RateSearch,
+		Idempotency: op.IdempotencyOptional}, h.queryMembers)
 
 	op.Register(api, "orgs", huma.Operation{
 		OperationID: "getOrgMember", Method: http.MethodGet, Path: "/orgs/{org_id}/members/{membership_id}",
@@ -159,35 +173,57 @@ func memberSort(s string) string {
 }
 
 func (h handler) listMembers(ctx context.Context, in *listMembersInput) (*memberListOutput, error) {
+	return h.memberPage(ctx, memberPageIn{OrgPath: in.OrgPath, AccessHeader: in.AccessHeader, status: in.Status,
+		role: in.Role, sort: in.Sort, cursor: in.Cursor, limit: in.Limit,
+		fp: page.Fingerprint("listOrgMembers", in.OrgID, in.Status, in.Role)})
+}
+
+type queryOrgMembersInput struct {
+	OrgPath
+	AccessHeader
+	Body struct {
+		// Q's rule (2-100 characters of text) is checked after the
+		// authorization (03 §7.2: 404/403 before 422); maxLength only
+		// bounds the body.
+		Q      string `json:"q" maxLength:"200" doc:"Part of the member's name: 2-100 characters of text (spaces collapsed); every word must appear in the first or last name, case, Turkish letters and accents folded"`
+		Status string `json:"status,omitempty" enum:"pending,active" doc:"Default: both"`
+		Role   string `json:"role,omitempty" enum:"member,club_admin,university_rep,career_staff,company_owner,company_admin,recruiter"`
+		Sort   string `json:"sort,omitempty" enum:"joined_at" doc:"joined_at (oldest first); default newest first"`
+		page.BodyParams
+	}
+}
+
+func (h handler) queryMembers(ctx context.Context, in *queryOrgMembersInput) (*memberListOutput, error) {
+	b := in.Body
+	return h.memberPage(ctx, memberPageIn{OrgPath: in.OrgPath, AccessHeader: in.AccessHeader, status: b.Status,
+		role: b.Role, name: b.Q, sort: b.Sort, cursor: b.Cursor, limit: b.Limit,
+		fp: page.Fingerprint("queryOrgMembers", in.OrgID, b.Status, b.Role, b.Q)})
+}
+
+// memberPageIn is one page request of listOrgMembers or of
+// queryOrgMembers (name set). fp is the fingerprint of the operation, the
+// org and the filters the cursor is bound to.
+type memberPageIn struct {
+	OrgPath
+	AccessHeader
+	status, role, name, sort, cursor string
+	limit                            int
+	fp                               string
+}
+
+// memberPage runs one page of in.
+func (h handler) memberPage(ctx context.Context, in memberPageIn) (*memberListOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sort := memberSort(in.Sort)
-	fp := page.Fingerprint("listOrgMembers", in.OrgID, in.Status, in.Role)
-	n := 1
-	if sort == SortMemberJoined {
-		n = 2
+	sort, fp := memberSort(in.sort), in.fp
+	q := MemberQuery{Role: authz.MemberRole(in.role), Name: in.name, Sort: sort, Limit: in.limit}
+	if in.status != "" {
+		q.Statuses = []MemberStatus{MemberStatus(in.status)}
 	}
-	q := MemberQuery{Role: authz.MemberRole(in.Role), Sort: sort, Limit: in.Limit}
-	if in.Status != "" {
-		q.Statuses = []MemberStatus{MemberStatus(in.Status)}
-	}
-	c, err := page.Decode(in.Cursor, sort, fp, n)
-	if err != nil {
+	if q.After, err = memberAfter(in.cursor, sort, fp); err != nil {
 		return nil, err
-	}
-	if c != nil {
-		id, err := c.UUID(n - 1)
-		if err != nil {
-			return nil, err
-		}
-		q.After = &MemberAfter{ID: id}
-		if sort == SortMemberJoined {
-			if q.After.Since, err = c.Time(0); err != nil {
-				return nil, err
-			}
-		}
 	}
 	p, err := h.svc.ListMembers(ctx, a, in.id(), q, Access{Reason: in.AccessReason.String()})
 	if err != nil {
@@ -205,6 +241,30 @@ func (h handler) listMembers(ctx context.Context, in *listMembersInput) (*member
 		}
 	}
 	return out, nil
+}
+
+// memberAfter decodes a member page cursor: the membership ID (newest
+// first), or the join time and the ID (SortMemberJoined).
+func memberAfter(raw, sort, fp string) (*MemberAfter, error) {
+	n := 1
+	if sort == SortMemberJoined {
+		n = 2
+	}
+	c, err := page.Decode(raw, sort, fp, n)
+	if err != nil || c == nil {
+		return nil, err
+	}
+	id, err := c.UUID(n - 1)
+	if err != nil {
+		return nil, err
+	}
+	after := &MemberAfter{ID: id}
+	if sort == SortMemberJoined {
+		if after.Since, err = c.Time(0); err != nil {
+			return nil, err
+		}
+	}
+	return after, nil
 }
 
 type getMemberInput struct {

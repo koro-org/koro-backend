@@ -14447,6 +14447,48 @@ components:
         - occurred_from
         - occurred_to
       type: object
+    QueryOrgMembersInputBody:
+      additionalProperties: false
+      properties:
+        cursor:
+          description: Opaque cursor from next_cursor
+          maxLength: 512
+          type: string
+        limit:
+          default: 25
+          description: Page size
+          format: int64
+          maximum: 100
+          minimum: 1
+          type: integer
+        q:
+          description: "Part of the member's name: 2-100 characters of text (spaces collapsed); every word must appear in the first or last name, case, Turkish letters and accents folded"
+          maxLength: 200
+          type: string
+        role:
+          enum:
+            - member
+            - club_admin
+            - university_rep
+            - career_staff
+            - company_owner
+            - company_admin
+            - recruiter
+          type: string
+        sort:
+          description: joined_at (oldest first); default newest first
+          enum:
+            - joined_at
+          type: string
+        status:
+          description: "Default: both"
+          enum:
+            - pending
+            - active
+          type: string
+      required:
+        - q
+      type: object
     QueryTransfersInputBody:
       additionalProperties: false
       properties:
@@ -41111,6 +41153,59 @@ paths:
       x-koro-break-glass: true
       x-koro-rate-limit: read_default
       x-koro-surface: org
+  /api/v1/orgs/{org_id}/members/search:
+    post:
+      description: "Read-only: the name is in the body so that it never reaches a URL or an access log (BE-128). listOrgMembers narrowed to the members whose first and last name hold every word of q (2-100 characters; case, Turkish letters and accents do not matter: \"ayse yil\" finds Ayşe Yılmaz). Only the name is searched, never the e-mail; an erased account matches nothing. The same callers, filters, order, items and audit as listOrgMembers (a search's audit record says it was one, never its words). One request reads at most 1000 memberships: a page can come back short, even empty, with a next_cursor that goes on; next_cursor goes back in the body. Platform staff who are members of the org (any role; the platform org aside) act here with the membership only: no platform role's right and no exemption from the suspension (403 forbidden, orgs.org_suspended), checked before any proof; a company_admin who is a platform admin neither transfers the ownership nor closes the company. While the platform has suspended the club or university, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends. A suspended company still reads its own staff. When the read concerns one user, the X-Koro-Access-Reason justification is shown to that user (support access notification; reason of the break_glass item of listMySecurityEvents): write no other person's data in it."
+      operationId: queryOrgMembers
+      parameters:
+        - description: Organization ID
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Organization ID
+            format: uuid
+            type: string
+        - description: "Break-glass justification (03 §6.3; 10–500 characters, audited): plain ASCII text, or UTF-8'' followed by the percent-encoded UTF-8 text (RFC 8187 ext-value, e.g. \"UTF-8''\" + encodeURIComponent(reason)) for any other text"
+          in: header
+          name: X-Koro-Access-Reason
+          schema:
+            description: "Break-glass justification (03 §6.3; 10–500 characters, audited): plain ASCII text, or UTF-8'' followed by the percent-encoded UTF-8 text (RFC 8187 ext-value, e.g. \"UTF-8''\" + encodeURIComponent(reason)) for any other text"
+            maxLength: 6007
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryOrgMembersInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberList"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Search an organization's members by name
+      tags:
+        - orgs
+      x-koro-action: orgs.member.list
+      x-koro-break-glass: true
+      x-koro-idempotency: optional
+      x-koro-rate-limit: search
+      x-koro-surface: org
+      x-koro-terms-gate: exempt
   /api/v1/orgs/{org_id}/members/{membership_id}:
     get:
       description: "Same rules as listOrgMembers. Ended memberships are not found. While the platform has suspended the club or university, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends. A suspended company still reads its own staff. When the read concerns one user, the X-Koro-Access-Reason justification is shown to that user (support access notification; reason of the break_glass item of listMySecurityEvents): write no other person's data in it."

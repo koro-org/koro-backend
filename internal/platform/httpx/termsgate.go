@@ -174,6 +174,9 @@ var termsExemptOperations = map[string]string{
 	// BE-129: the staff's payee search (a legal party's title may name a
 	// sole proprietor); it has no GET twin, the read is its own.
 	"adminQueryPayees": "POST " + APIPrefix + "/admin/payees/search",
+	// BE-285: an org's member list searched by name (listOrgMembers' read
+	// under orgs.member.list; the GET list stays for the unfiltered pages).
+	"queryOrgMembers": "POST " + APIPrefix + "/orgs/{org_id}/members/search",
 	// BE-136: the price preview of a cart takes createOrder's body (the cart:
 	// up to 20 structured lines, no query string) and writes nothing — no
 	// stock, no order, no Idempotency-Key. Placing the order stays gated.

@@ -148,6 +148,32 @@ func TestTextx_Slug(t *testing.T) {
 	}
 }
 
+// TestTextx_FoldTR (BE-285): the search key folds Turkish case, the dotless
+// i and accents like koro_norm, keeps spaces, punctuation and other scripts,
+// and drops format characters.
+func TestTextx_FoldTR(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ in, want string }{
+		{"ÇAĞLA IŞIK", "cagla isik"},
+		{"Çağla Işık", "cagla isik"},
+		{"cagla isik", "cagla isik"},
+		{"İSMAİL", "ismail"},
+		{"Ismail", "ismail"},
+		{"I\u0307zmir", "izmir"}, // decomposed İ
+		{"Ayşe-Nur Öztürk", "ayse-nur ozturk"},
+		{"Hâkim José", "hakim jose"},
+		{"O'Brien", "o'brien"},
+		{"Ay\u200bşe", "ayse"}, // zero-width space
+		{"Мария 李", "мария 李"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := textx.FoldTR(tt.in); got != tt.want {
+			t.Errorf("FoldTR(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
 func TestTextx_EscapeLikeAndSafeCell(t *testing.T) {
 	t.Parallel()
 	if got := textx.EscapeLike(`50%_off\x`); got != `50\%\_off\\x` {

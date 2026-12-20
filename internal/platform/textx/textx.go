@@ -2,6 +2,7 @@
 //
 //   - Turkish casing (UpperTR, LowerTR, EqualFoldTR) for human text shown to
 //     users: "i" ↔ "İ", "ı" ↔ "I". strings.ToUpper/ToLower are wrong for it.
+//     FoldTR is the search key of such text (koro_norm's Go side).
 //   - Machine identifiers (e-mail, user name, slug, domain) never use Turkish
 //     casing: NormalizeEmail lower-cases with the Unicode default mapping, so
 //     "ISPARTA@…" becomes "isparta@…", not "ısparta@…".
@@ -35,6 +36,27 @@ func LowerTR(s string) string { return strings.ToLowerSpecial(unicode.TurkishCas
 // EqualFoldTR reports whether a and b are equal under Turkish case folding
 // ("ISPARTA" == "ısparta", "İstanbul" == "istanbul", "I" != "i").
 func EqualFoldTR(a, b string) bool { return LowerTR(a) == LowerTR(b) }
+
+// FoldTR returns the search key of a human text, the Go side of the
+// database's koro_norm (02 §0.3; BE-285): Turkish lower case, "ı" → "i",
+// accents and other combining marks removed (NFKD) and format characters
+// (zero-width joiners and the like) dropped, so "ÇAĞLA IŞIK", "Çağla Işık"
+// and "cagla isik" share the key "cagla isik", and so do "İSMAİL" and
+// "Ismail". Letters of other scripts are kept. The few letter
+// substitutions of unaccent that are no decomposition (ø → o, ß → ss) are
+// not made. Compare a key with a key, never with a raw text.
+func FoldTR(s string) string {
+	s = norm.NFKD.String(strings.ReplaceAll(LowerTR(s), "ı", "i"))
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 // NormalizeEmail returns the comparison form of an e-mail address
 // (users.email_normalized, 02 §0.4): trimmed, NFC and lower-cased with the

@@ -34,13 +34,19 @@ type MemberView struct {
 	AvatarURL  string // students' signed avatar URL ("" without one)
 }
 
-// MemberQuery narrows listOrgMembers (04 §2.2: status, role, sort joined_at).
+// MemberQuery narrows listOrgMembers (04 §2.2: status, role, sort joined_at)
+// and queryOrgMembers (BE-285: the name as well).
 type MemberQuery struct {
 	Statuses []MemberStatus // pending and/or active; empty: both
 	Role     authz.MemberRole
-	Sort     string // SortMemberNewest (default) or SortMemberJoined
-	Limit    int
-	After    *MemberAfter
+	// Name keeps the members whose first and last name hold every word of
+	// it, case, Turkish letters and accents folded (textx.FoldTR): 2-100
+	// characters of text (422 body.q otherwise); "" = every member. It is
+	// matched here, never sent to the database or written anywhere.
+	Name  string
+	Sort  string // SortMemberNewest (default) or SortMemberJoined
+	Limit int
+	After *MemberAfter
 }
 
 // MemberPage is a page of members; Next is the position of the next page.
@@ -225,30 +231,50 @@ type memberFacts struct {
 // names returns the names and avatars of the members (empty without
 // identity or students). An avatar failure is logged, never returned.
 func (s *service) names(ctx context.Context, ms []Membership) (memberFacts, error) {
-	f := memberFacts{users: map[uuid.UUID]identity.UserSummary{}, avatars: map[uuid.UUID]string{}}
-	if len(ms) == 0 {
-		return f, nil
+	users, err := s.memberUsers(ctx, ms)
+	if err != nil {
+		return memberFacts{}, err
 	}
-	ids := make([]uuid.UUID, 0, len(ms))
-	for _, m := range ms {
-		ids = append(ids, m.UserID)
+	return memberFacts{users: users, avatars: s.memberAvatars(ctx, ms)}, nil
+}
+
+// memberUsers returns the accounts of the members that exist (empty
+// without identity).
+func (s *service) memberUsers(ctx context.Context, ms []Membership) (map[uuid.UUID]identity.UserSummary, error) {
+	if len(ms) == 0 || s.d.Users == nil {
+		return map[uuid.UUID]identity.UserSummary{}, nil
 	}
-	if s.d.Users != nil {
-		users, err := s.d.Users.GetMany(ctx, ids)
-		if err != nil {
-			return f, err
-		}
-		f.users = users
+	users, err := s.d.Users.GetMany(ctx, memberUserIDs(ms))
+	if err != nil {
+		return nil, err
 	}
-	if s.d.Avatars != nil {
-		avatars, err := s.d.Avatars(ctx, ids)
-		if err != nil {
-			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "member avatars not loaded", slog.String("err", err.Error()))
-		} else {
-			f.avatars = avatars
-		}
+	if users == nil {
+		users = map[uuid.UUID]identity.UserSummary{}
 	}
-	return f, nil
+	return users, nil
+}
+
+// memberAvatars returns the avatar URLs of the members that have one
+// (empty without students). A failure is logged, never returned.
+func (s *service) memberAvatars(ctx context.Context, ms []Membership) map[uuid.UUID]string {
+	if len(ms) == 0 || s.d.Avatars == nil {
+		return map[uuid.UUID]string{}
+	}
+	avatars, err := s.d.Avatars(ctx, memberUserIDs(ms))
+	if err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "member avatars not loaded", slog.String("err", err.Error()))
+		return map[uuid.UUID]string{}
+	}
+	return avatars
+}
+
+// memberUserIDs returns the user IDs of ms in order.
+func memberUserIDs(ms []Membership) []uuid.UUID {
+	ids := make([]uuid.UUID, len(ms))
+	for i, m := range ms {
+		ids[i] = m.UserID
+	}
+	return ids
 }
 
 func viewOf(m Membership, f memberFacts) MemberView {
@@ -273,7 +299,9 @@ func (s *service) logRead(ctx context.Context, e audit.Event) error {
 
 // ListMembers implements Service. Order: the org (404) → authz (404/403,
 // break-glass reason) → a suspended club or university (403, membersOpen)
-// → the page → the audit record (sensitive club or break-glass) → names.
+// → the filters (422) → the page, or the name search's scan (BE-285) →
+// the audit record (sensitive club or break-glass; a search records that
+// it was one, never its words) → names.
 func (s *service) ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUID, q MemberQuery, access Access) (MemberPage, error) {
 	o, err := s.orgs().GetOrg(ctx, orgID)
 	if err != nil {
@@ -289,27 +317,53 @@ func (s *service) ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUI
 	if err := membersOpen(a, o); err != nil {
 		return MemberPage{}, err
 	}
+	in := "query." // listOrgMembers' filters; queryOrgMembers takes them in the body
+	if q.Name != "" {
+		in = "body."
+	}
 	for _, st := range q.Statuses {
 		if st != MemberPending && st != MemberActive {
-			return MemberPage{}, problem.Field("query.status", "must be pending or active")
+			return MemberPage{}, problem.Field(in+"status", "must be pending or active")
 		}
 	}
 	if q.Role != "" && !roleFitsKind(o.Kind, q.Role) {
-		return MemberPage{}, problem.Field("query.role", "is not a role of this organization")
+		return MemberPage{}, problem.Field(in+"role", "is not a role of this organization")
+	}
+	var words []string
+	if q.Name != "" {
+		if words, err = nameWords(q.Name); err != nil {
+			return MemberPage{}, err
+		}
 	}
 	sort := SortMemberNewest
 	if q.Sort == SortMemberJoined {
 		sort = SortMemberJoined
 	}
 	limit := page.ClampLimit(q.Limit)
-	rows, err := s.members().ListMembers(ctx, o.ID, MemberFilter{Statuses: q.Statuses, Role: q.Role, Sort: sort}, q.After, limit+1)
-	if err != nil {
+	f := MemberFilter{Statuses: q.Statuses, Role: q.Role, Sort: sort}
+	var (
+		rows  []Membership
+		next  *MemberAfter
+		facts memberFacts
+	)
+	if words == nil {
+		if rows, err = s.members().ListMembers(ctx, o.ID, f, q.After, limit+1); err != nil {
+			return MemberPage{}, err
+		}
+		var more bool
+		if rows, more = page.Cut(rows, limit); more {
+			last := rows[len(rows)-1]
+			next = &MemberAfter{Since: last.since(), ID: last.ID}
+		}
+	} else if rows, facts.users, next, err = s.searchMembers(ctx, o.ID, f, q.After, limit, words); err != nil {
 		return MemberPage{}, err
 	}
-	rows, more := page.Cut(rows, limit)
 	if bg := staffRead(a, o.ID); sens || bg {
 		meta := map[string]any{"count": len(rows)}
 		reason := ""
+		if words != nil {
+			meta["query_kind"] = "name" // never the words: they name a person
+		}
 		if sens {
 			meta[audit.MetaSensitive] = true
 		}
@@ -320,17 +374,16 @@ func (s *service) ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUI
 			return MemberPage{}, err
 		}
 	}
-	users, err := s.names(ctx, rows)
-	if err != nil {
-		return MemberPage{}, err
+	if words == nil {
+		if facts, err = s.names(ctx, rows); err != nil {
+			return MemberPage{}, err
+		}
+	} else {
+		facts.avatars = s.memberAvatars(ctx, rows) // the names were read by the scan
 	}
-	out := MemberPage{Items: make([]MemberView, len(rows)), Sort: sort}
+	out := MemberPage{Items: make([]MemberView, len(rows)), Next: next, Sort: sort}
 	for i, m := range rows {
-		out.Items[i] = viewOf(m, users)
-	}
-	if more {
-		last := rows[len(rows)-1]
-		out.Next = &MemberAfter{Since: last.since(), ID: last.ID}
+		out.Items[i] = viewOf(m, facts)
 	}
 	return out, nil
 }

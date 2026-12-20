@@ -170,3 +170,24 @@ scenarios:
       - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: club_a }, expect: 200 }
       - { persona: club_admin, operation: listOrgMembers, expect: 200 }
       - { persona: club_admin, operation: listOrgInvitations, expect: 200 }
+  query_members_by_name:
+    note: >-
+      BE-285: queryOrgMembers decides as listOrgMembers before q's rule (an outsider 404 and a plain member 403
+      even with a one-character q, the club_admin 422 validation_failed); support searches only with
+      X-Koro-Access-Reason; while club_a is suspended its club_admin searches no member (403 orgs.org_suspended),
+      staff do by break-glass; the reactivation opens the search again.
+    steps:
+      - { persona: student, operation: queryOrgMembers, body: bodies/orgs/query_members_short.json, expect: 404,
+          code: not_found }
+      - { persona: club_member, operation: queryOrgMembers, body: bodies/orgs/query_members_short.json, expect: 403,
+          code: forbidden }
+      - { persona: club_admin, operation: queryOrgMembers, body: bodies/orgs/query_members_short.json, expect: 422,
+          code: validation_failed }
+      - { persona: club_admin, operation: queryOrgMembers, expect: 200 }
+      - { persona: support, operation: queryOrgMembers, expect: 403, code: authz.break_glass_reason_required }
+      - { persona: platform_admin, operation: adminSuspendOrg, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: queryOrgMembers, expect: 403, code: orgs.org_suspended }
+      - { persona: support, operation: queryOrgMembers,
+          headers: { X-Koro-Access-Reason: "Destek talebi 4711: askı inceleniyor" }, expect: 200 }
+      - { persona: platform_admin, operation: adminReactivateOrg, path_params: { org_id: club_a }, expect: 200 }
+      - { persona: club_admin, operation: queryOrgMembers, expect: 200 }

@@ -1,5 +1,6 @@
 # Authz matrix of the orgs module (03 §5.2, 04 §2.2; BE-017 + BE-019; BE-120 listCompanies; BE-206 tax identifier
-# review; BE-241 previewOrgInvitation; BE-243 listCompanySectors). 29 operations × 18 personas.
+# review; BE-241 previewOrgInvitation; BE-243 listCompanySectors; BE-285 queryOrgMembers). 30 operations × 18
+# personas.
 # Public profile (03 §3.6): active/suspended orgs for everyone; pending_review/closed only for
 # members and platform_admin, support, moderator (others 404). Org management surface
 # (updateOrg, closeOrg, transferOrgOwnership; 03 §7.6): members without the role → 403,
@@ -399,6 +400,75 @@ operations:
         path_params: { org_id: club_sensitive }
         headers: { X-Koro-Access-Reason: "Destek talebi 4711: üyelik kaydı inceleniyor" }
         note: k4/Y2 — only club_sensitive's club_admin (a helper) lists; staff see nothing, even by break-glass
+        expect:
+          anonymous: 401
+          club_member: 403
+          user_unverified: 404
+          student: 404
+          student_minor: 404
+          club_admin: 404
+          other_club_admin: 404
+          event_staff: 404
+          university_rep: 404
+          company_member: 404
+          company_admin: 404
+          other_company_member: 404
+          "@platform_staff": 404
+      - name: company_org
+        path_params: { org_id: company_a }
+        expect:
+          anonymous: 401
+          "@outsiders_company_a": 404
+          company_member: 200
+          company_admin: 200
+          "@no_bg_staff": 403
+          support: 403
+          platform_admin: 403
+      - name: university_org
+        path_params: { org_id: uni_a }
+        expect:
+          anonymous: 401
+          "@outsiders_uni_a": 404
+          university_rep: 200
+          "@no_bg_staff": 403
+          support: 403
+          platform_admin: 403
+      - name: unknown_org
+        path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000aa" }
+        expect:
+          anonymous: 401
+          "@signed_in": 404
+
+  queryOrgMembers:
+    method: POST
+    path: /api/v1/orgs/{org_id}/members/search
+    action: orgs.member.list
+    path_params: { org_id: club_a }
+    body: bodies/orgs/query_members.json
+    note: BE-285 — listOrgMembers searched by name (the name in the body, BE-128); the list's own cells
+    expect:
+      anonymous: 401
+      "@outsiders_club_a": 404
+      club_member: 403          # T-20: members do not see each other
+      club_admin: 200
+      "@no_bg_staff": 403
+      support: 403              # B without X-Koro-Access-Reason
+      platform_admin: 403
+    variants:
+      - name: break_glass
+        headers: { X-Koro-Access-Reason: "Destek talebi 4711: üyelik kaydı inceleniyor" }
+        expect:
+          anonymous: 401
+          "@outsiders_club_a": 404
+          club_member: 403
+          club_admin: 200
+          "@no_bg_staff": 403
+          support: 200
+          platform_admin: 200
+      - name: sensitive_club
+        path_params: { org_id: club_sensitive }
+        headers: { X-Koro-Access-Reason: "Destek talebi 4711: üyelik kaydı inceleniyor" }
+        note: k4/Y2 — only club_sensitive's club_admin (a helper) searches; staff find nothing, even by break-glass
         expect:
           anonymous: 401
           club_member: 403

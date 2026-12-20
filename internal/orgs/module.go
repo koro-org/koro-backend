@@ -211,9 +211,10 @@ type Service interface {
 	AdminRejectTaxIDChange(ctx context.Context, a authz.Actor, id uuid.UUID, ifMatch, reason string,
 		proof identity.ReauthProof) (OrgView, error)
 
-	// ListMembers is listOrgMembers (orgs.member.list; B for support and
-	// platform_admin). A sensitive club's list is its club_admin's only and
-	// every read is audited.
+	// ListMembers is listOrgMembers and, with q.Name, queryOrgMembers
+	// (orgs.member.list; B for support and platform_admin; BE-285). A
+	// sensitive club's list is its club_admin's only and every read is
+	// audited.
 	ListMembers(ctx context.Context, a authz.Actor, orgID uuid.UUID, q MemberQuery, access Access) (MemberPage, error)
 	// GetMember is getOrgMember (orgs.member.read): an open membership.
 	GetMember(ctx context.Context, a authz.Actor, orgID, id uuid.UUID, access Access) (MemberView, error)

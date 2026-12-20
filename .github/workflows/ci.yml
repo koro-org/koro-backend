@@ -1,21 +1,35 @@
-# CI (docs/design/05 §15.5, OPS-001): fmt → lint → tidy → OpenAPI diff
-# (check) → unit + integration tests under -race (test-integration) →
-# govulncheck/gosec + gitleaks + OSV-Scanner + hadolint (security) → image
-# build + Trivy + SBOM
-# (image, pull requests) or, on main, the same plus GHCR push, cosign
-# signature and SBOM attestation (publish; OPS-008). Every action is pinned
-# to a commit SHA (tag in the comment); GITHUB_TOKEN is read-only except in
-# `publish`. The Go version comes from go.mod.
+# CI (docs/design/05 §15.5, OPS-001, OPS-042). Jobs, all beside each other
+# after a seconds-long `gate`:
+#   check             fmt → lint → tidy → OpenAPI diff
+#   test-shard (1..4) `make test-integration` (unit + integration, -race)
+#                     split in four (.github/scripts/test-shard.sh)
+#   test-integration  the shards' sum: proves they ran every package and
+#                     every test once, records the tested tree
+#   security          govulncheck/gosec + gitleaks + OSV-Scanner + hadolint
+#                     + Opengrep
+#   image             pull requests touching the image's inputs: build +
+#                     Trivy + SBOM
+#   publish           main: the same plus GHCR push, cosign signature and
+#                     SBOM attestation (OPS-008)
+#   cache             main: refreshes the Go caches pull requests start from
+# Every action is pinned to a commit SHA (tag in the comment); GITHUB_TOKEN
+# is read-only except in `publish` (and `actions: read` in `gate`). The Go
+# version comes from go.mod.
 #
-# Budget: private repo on the free plan (2000 min/month; runners have
-# 2 vCPU, 7.9 GB RAM, 3 GB swap). Go caches are restored in every job and
-# saved only on main pushes (or when nothing was restored), so pull
-# requests start warm. Before a save the build cache entries the run did
-# not use are dropped (go-cache-prune.sh, OPS-017): the caches used to grow
-# with every main push until the security job's 3 GB cache filled the
-# runner's disk while being restored (go-sec-v2 starts it afresh). A pull request run whose head is already on main
-# stops after `check` (the push run tests it). Measurements and the
-# budget: OPS-001.
+# One test run per tree (OPS-042): verify-merge.sh fast-forwards main to the
+# commit whose pull request run it waited for, so the main push carries a
+# tree CI has already passed. `gate` looks that tree up
+# (.github/scripts/tested-tree.sh); when it was tested, check, security and
+# the tests are skipped and publish starts at once. Any doubt (another tree,
+# no record, an API error) runs everything. Pull request runs always run
+# everything.
+#
+# Budget: the repository is public, so the standard runners (4 vCPU, 16 GB)
+# cost no minutes; were it private again, each pull request would cost
+# about four times its wall time (OPS-001, BE-063). Go caches are restored
+# in every job and saved only by the `cache` job on main pushes, so pull
+# requests start warm; before a save the build cache entries the run did
+# not use are dropped (go-cache-prune.sh, OPS-017).
 name: ci
 
 on:
@@ -37,18 +51,27 @@ concurrency:
 
 env:
   GOTOOLCHAIN: local
+  # test-shard's matrix lists 1..TEST_SHARDS; change both together.
+  TEST_SHARDS: 4
 
 defaults:
   run:
     shell: bash # -eo pipefail
 
 jobs:
-  check:
+  # Seconds: the tree every job of this run checks out (for a pull request,
+  # GitHub's merge commit), whether the change touches the image, and on a
+  # main push whether that tree already passed CI.
+  gate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # tested-tree.sh: artifacts, runs and jobs of ci.yml
     outputs:
-      image: ${{ steps.changes.outputs.image }}
-      merged: ${{ steps.merged.outputs.merged }}
+      tree: ${{ steps.tree.outputs.tree }}
+      image: ${{ steps.tree.outputs.image }}
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,21 +80,47 @@ jobs:
       # The image job runs on pull requests that touch the image's inputs
       # (Dockerfile, modules, CI); Go code is tested by the other jobs and
       # every main push builds, scans and publishes the image (publish).
-      - name: Does the change touch the image?
-        id: changes
+      - name: Tree, and does the change touch the image?
+        id: tree
         run: |
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >>"$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" != pull_request ] ||
             git diff --name-only HEAD^1 HEAD | grep -qE '^(deploy/|go\.mod$|go\.sum$|\.dockerignore$|\.github/)'; then
             echo "image=true" >>"$GITHUB_OUTPUT"
           else
             echo "image=false" >>"$GITHUB_OUTPUT"
           fi
+      - name: Was this tree already tested? (main pushes)
+        id: tested
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.tree.outputs.tree }}
+        run: |
+          .github/scripts/tested-tree.sh find "$TREE" | tee -a "$GITHUB_OUTPUT" >"$RUNNER_TEMP/tested"
+          if grep -qx tested=true "$RUNNER_TEMP/tested"; then
+            run=$(sed -n 's/^run=//p' "$RUNNER_TEMP/tested")
+            msg="tree $TREE passed check, security and every test shard in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run: they are skipped, publish starts now"
+          else
+            msg="tree $TREE has no successful ci run on record: everything runs"
+          fi
+          echo "::notice::$msg"
+          echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+
+  check:
+    needs: gate
+    if: needs.gate.outputs.tested != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -82,9 +131,6 @@ jobs:
           restore-keys: |
             go-check-${{ runner.os }}-${{ hashFiles('go.sum') }}-
             go-check-${{ runner.os }}-
-      # OPS-017: .github/scripts/go-cache-prune.sh (logs the disk and cache sizes).
-      - name: Mark the restored Go build cache
-        run: .github/scripts/go-cache-prune.sh mark ~/.cache/go-build ~/.cache/golangci-lint
       - name: Cache tools (golangci-lint, govulncheck built with Go 1.27)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -95,59 +141,32 @@ jobs:
       - run: make lint
       - run: make tidy-check
       - run: make openapi-check
-      - name: Drop the Go build cache entries this run did not use
-        if: github.event_name == 'push' || steps.go-cache.outputs.cache-matched-key == ''
-        run: .github/scripts/go-cache-prune.sh prune ~/.cache/go-build ~/.cache/golangci-lint
-      - name: Save Go caches
-        if: github.event_name == 'push' || steps.go-cache.outputs.cache-matched-key == ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/golangci-lint
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
-      # verify-merge.sh pushes the rebased pull request head and, seconds
-      # later, main (fast-forward), so GitHub runs this workflow twice for
-      # the same commit (pull_request + push). When the head is already on
-      # the base branch, the push run tests it (and builds the image); the
-      # pull request run stops after `check`. Asked last, when the push has
-      # long landed; if the API call fails, everything runs.
-      - name: Is the head already on the base branch?
-        id: merged
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: |
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...$BASE_REF" --jq .status) || status=unknown
-          echo "$BASE_REF compared to $HEAD_SHA: $status"
-          if [ "$status" = identical ] || [ "$status" = ahead ]; then
-            echo "::notice::$HEAD_SHA is already on $BASE_REF; its push run tests it, this run stops after check"
-            echo "merged=true" >>"$GITHUB_OUTPUT"
-          fi
 
   # `-tags=integration ./...` runs every unit test too (no file is excluded
-  # by the tag), so this job is also the -race unit test run of CI; `check`
-  # does not run `make test` (the same tests twice would double the
-  # minutes).
+  # by the tag), so these jobs are also the -race unit test run of CI;
+  # `check` does not run `make test` (the same tests twice).
+  #
+  # OPS-042: one job took ~17 minutes, ~15 of them the cmd/koro package
+  # (the authz matrix and the commerce flows, whose fixtures run one at a
+  # time per process). test-shard.sh deals cmd/koro's top-level tests and
+  # every other package round-robin over four runners; each shard starts
+  # its own containers (PostgreSQL 18, Redis 8, SeaweedFS, Mailpit, ClamAV,
+  # OpenBao) and runs the Makefile's own go test command on its part. The
+  # `test-integration` job below proves the four parts add up to the whole.
   #
   # Memory (OPS-001): under -race the cmd/koro test binary grows to 6+ GB
-  # RSS (the authz matrix and its self-tests). Without a limit the runner
-  # ran out of RAM and swap and `make test` was killed (exit 143, main
-  # 9c6345f). GOMEMLIMIT keeps the Go heap at 2 GiB per process; the race
-  # detector's shadow memory comes on top of it.
-  #
-  # Time (OPS-001): on 2 vCPU the cmd/koro package alone takes 15–20 min
-  # under -race (873 s and 1220 s in two runs of the same commit), at the
-  # Makefile's 20m per-package timeout; CI gives it 40m. Speeding the matrix
-  # up is application work (see the OPS-001 notes).
-  test-integration:
-    needs: check
-    if: needs.check.outputs.merged != 'true'
+  # RSS (the authz matrix and its self-tests). GOMEMLIMIT keeps the Go heap
+  # at 2 GiB per process; the race detector's shadow memory comes on top.
+  test-shard:
+    name: test-integration shard ${{ matrix.shard }}/4
+    needs: gate
+    if: needs.gate.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false # every failing test is reported, as by the single job
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       GOFLAGS: -shuffle=on -json
       GOMEMLIMIT: 2GiB
@@ -160,7 +179,6 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -170,42 +188,173 @@ jobs:
           restore-keys: |
             go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
             go-race-${{ runner.os }}-
-      # OPS-017: .github/scripts/go-cache-prune.sh (logs the disk and cache sizes).
-      - name: Mark the restored Go build cache
-        run: .github/scripts/go-cache-prune.sh mark ~/.cache/go-build
-      # testcontainers uses the runner's Docker daemon (PostgreSQL 18, Redis 8,
-      # SeaweedFS, Mailpit, ClamAV, OpenBao).
-      # -json carries every test's log (the smoke test's flow time too)
-      # without a -v wall of text; test-report.sh keeps the log short.
-      - name: make test-integration (unit + integration, -race)
+      # The test images are pulled while Go compiles (best effort: a miss is
+      # pulled by testcontainers as before). -json carries every test's log
+      # (the smoke test's flow time too) without a -v wall of text;
+      # test-report.sh keeps the log short.
+      - name: make test-integration, shard ${{ matrix.shard }}/4 (unit + integration, -race)
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
+          [ "$SHARD_TOTAL" = "$TEST_SHARDS" ] || { echo "::error::matrix has $SHARD_TOTAL shards, TEST_SHARDS is $TEST_SHARDS"; exit 1; }
+          grep -rhoE --include='*.go' '"(postgres|redis|chrislusf/seaweedfs|axllent/mailpit|clamav/clamav|openbao/openbao):[^"]+"' cmd internal |
+            tr -d '"' | sort -u | xargs -r -P 4 -n 1 docker pull --quiet >/dev/null 2>&1 &
           .github/scripts/resmon.sh 60 &
-          trap 'kill $!' EXIT
-          make test-integration TEST_TIMEOUT=40m | tee "$RUNNER_TEMP/test.json" | .github/scripts/test-report.sh live
+          resmon=$!
+          trap 'kill "$resmon" 2>/dev/null || true' EXIT
+          TEST_TIMEOUT=40m .github/scripts/test-shard.sh run "$SHARD" "$TEST_SHARDS" "$RUNNER_TEMP/shard"
       - name: Failed tests (full output)
         if: failure()
-        run: .github/scripts/test-report.sh failures "$RUNNER_TEMP/test.json"
+        run: |
+          cat "$RUNNER_TEMP"/shard/*.json >"$RUNNER_TEMP/test.json"
+          .github/scripts/test-report.sh failures "$RUNNER_TEMP/test.json"
       - name: Slowest packages and tests
         if: success() || failure()
-        run: .github/scripts/test-report.sh slowest "$RUNNER_TEMP/test.json"
+        run: |
+          cat "$RUNNER_TEMP"/shard/*.json >"$RUNNER_TEMP/test.json"
+          .github/scripts/test-report.sh slowest "$RUNNER_TEMP/test.json"
       - name: Runner resources and OOM records
         if: always()
         run: .github/scripts/resmon.sh report
+      # The plan and the per-test results (no logs) for test-integration's
+      # coverage proof.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: test-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/shard/*.txt
+            ${{ runner.temp }}/shard/results.tsv
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  # The name verify-merge.sh (wait_ci) and the gate wait for. Green when
+  # every shard passed and the shards add up to `go test ./...`: every
+  # package of `go list ./...` ran, cmd/koro's tests and the other packages
+  # each in exactly one shard, every declared cmd/koro test among them.
+  # When check and security passed too, it records the tree as tested
+  # (artifact tested-tree-<tree>, read by the gate of a later main push).
+  test-integration:
+    needs: [gate, check, security, test-shard]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.tested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-shard-*
+          path: ${{ runner.temp }}/shards
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.test-shard.result }}
+        run: |
+          test "$RESULT" = success || { echo "::error::test shards: $RESULT"; exit 1; }
+      - name: The shards add up to make test-integration
+        if: success() || failure()
+        run: .github/scripts/test-shard.sh verify "$TEST_SHARDS" "$RUNNER_TEMP/shards"
+      - name: Record the tested tree
+        if: success() && needs.check.result == 'success' && needs.security.result == 'success'
+        env:
+          TREE: ${{ needs.gate.outputs.tree }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tested-tree"
+          printf 'tree %s\ncommit %s\nevent %s\nrun %s/%s/actions/runs/%s\n' "$TREE" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" | tee "$RUNNER_TEMP/tested-tree/tested-tree.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() && needs.check.result == 'success' && needs.security.result == 'success'
+        with:
+          name: tested-tree-${{ needs.gate.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree/tested-tree.txt
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  # main pushes: refreshes the three Go caches pull requests restore (only
+  # caches of the default branch are shared between pull requests). It runs
+  # the commands whose cache entries those jobs use, prunes the rest
+  # (OPS-017) and saves; it is not a check (continue-on-error) and nothing
+  # waits for it.
+  cache:
+    name: cache (${{ matrix.kind }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: check
+            key: go-check
+            paths: |
+              ~/go/pkg/mod
+              ~/.cache/go-build
+              ~/.cache/golangci-lint
+            prune: ~/.cache/go-build ~/.cache/golangci-lint
+            run: make tools && make lint
+          - kind: race
+            key: go-race
+            paths: |
+              ~/go/pkg/mod
+              ~/.cache/go-build
+            prune: ~/.cache/go-build
+            # Builds and vets every test binary as test-shard does (same
+            # build flags) without running one: -exec /bin/true.
+            run: go test -race -tags=integration -count=1 -exec /bin/true ./... >/dev/null
+          - kind: sec
+            key: go-sec-v2
+            paths: |
+              ~/go/pkg/mod
+              ~/.cache/go-build
+              ~/.cache/golangci-lint
+            prune: ~/.cache/go-build ~/.cache/golangci-lint
+            run: make tools && make sec
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The same paths as the job that restores it: the paths are part
+          # of the cache version.
+          path: ${{ matrix.paths }}
+          key: ${{ matrix.key }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ matrix.key }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            ${{ matrix.key }}-${{ runner.os }}-
+      # OPS-017: .github/scripts/go-cache-prune.sh (logs the disk and cache sizes).
+      - name: Mark the restored Go build cache
+        run: .github/scripts/go-cache-prune.sh mark ${{ matrix.prune }}
+      - name: Cache tools (golangci-lint, govulncheck built with Go 1.27)
+        if: matrix.kind != 'race'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: tools-${{ runner.os }}-${{ hashFiles('Makefile', 'go.mod') }}
+      - name: Use the cache as ${{ matrix.kind }} does
+        run: ${{ matrix.run }}
       - name: Drop the Go build cache entries this run did not use
-        if: github.event_name == 'push' || steps.go-cache.outputs.cache-matched-key == ''
-        run: .github/scripts/go-cache-prune.sh prune ~/.cache/go-build
+        run: .github/scripts/go-cache-prune.sh prune ${{ matrix.prune }}
       - name: Save Go caches
-        if: github.event_name == 'push' || steps.go-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
+          path: ${{ matrix.paths }}
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   security:
-    needs: check
-    if: needs.check.outputs.merged != 'true'
+    needs: gate
+    if: needs.gate.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # OPS-019: the pinned release binaries; job-level so the cache key below
@@ -240,9 +389,6 @@ jobs:
           restore-keys: |
             go-sec-v2-${{ runner.os }}-${{ hashFiles('go.sum') }}-
             go-sec-v2-${{ runner.os }}-
-      # OPS-017: .github/scripts/go-cache-prune.sh (logs the disk and cache sizes).
-      - name: Mark the restored Go build cache
-        run: .github/scripts/go-cache-prune.sh mark ~/.cache/go-build ~/.cache/golangci-lint
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bin
@@ -330,23 +476,12 @@ jobs:
           for c in "${rules[@]}"; do args+=(--config "$c"); done
           "$bin" scan "${args[@]}" --error --exclude '*_test.go' --exclude '*test' --exclude testdata cmd internal
 
-      - name: Drop the Go build cache entries this run did not use
-        if: github.event_name == 'push' || steps.go-cache.outputs.cache-matched-key == ''
-        run: .github/scripts/go-cache-prune.sh prune ~/.cache/go-build ~/.cache/golangci-lint
-      - name: Save Go caches
-        if: github.event_name == 'push' || steps.go-cache.outputs.cache-matched-key == ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/golangci-lint
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
-
   # Pull requests: build and scan only (no registry, read-only token).
+  # OPS-042: runs beside the tests (it never needed their result: the
+  # image is not pushed, and main builds, scans and publishes its own).
   image:
-    needs: [check, test-integration, security]
-    if: github.event_name == 'pull_request' && needs.check.outputs.image == 'true' && needs.check.outputs.merged != 'true'
+    needs: gate
+    if: github.event_name == 'pull_request' && needs.gate.outputs.image == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -408,9 +543,17 @@ jobs:
   # scanned image. Deployers verify the signature against this workflow on
   # refs/heads/main (koro-infra scripts/deploy/verify-image.sh), so an image
   # pushed but not signed (a failed or cancelled run) is never deployed.
+  #
+  # OPS-042: on a main push whose tree a pull request run already passed
+  # (gate: tested=true) check, security and the tests are skipped and
+  # publish starts right after the gate; otherwise it waits for all three.
   publish:
-    needs: [check, test-integration, security]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [gate, check, security, test-integration]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.gate.result == 'success'
+      && (needs.gate.outputs.tested == 'true'
+      || (needs.check.result == 'success' && needs.security.result == 'success' && needs.test-integration.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:

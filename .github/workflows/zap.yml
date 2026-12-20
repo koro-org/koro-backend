@@ -105,7 +105,8 @@ jobs:
       # Anonymous: every operation, examples + coverage + fuzzing (no
       # stateful phase: links are not declared). Signed in: the bearer token
       # of a mobile sign-in of the demo company owner (no cookie, so no
-      # CSRF check), GET operations only. Each pass has a 10-minute budget.
+      # CSRF check), GET operations only. Each pass has a 10-minute budget;
+      # the two run at the same time (OPS-042).
       # Both passes read schemathesis.toml (BE-171, BE-179; Schemathesis v4
       # [parameters]): path parameters are the demo IDs, so the public reads
       # and the company owner's /orgs/{org_id}/... reads, child records
@@ -119,7 +120,7 @@ jobs:
       # on an HTTP response. The 401/403, missing-data (404) and
       # "schema validation mismatch" (422 on opaque cursors, tokens and
       # text rules) warnings are informational and do not fail the run.
-      - name: Schemathesis (anonymous, then signed-in GET)
+      - name: Schemathesis (anonymous and signed-in GET, side by side)
         id: st
         if: success() || failure()
         run: |
@@ -137,20 +138,38 @@ jobs:
               --report junit,ndjson "$@"
           }
           set +e
-          st --report-dir /out/anonymous
-          anon=$?
+          # Signed in first, then both passes side by side (OPS-042: the
+          # 10-minute budgets ran one after the other, 20 of the job's 25
+          # minutes; the stack's rate limits are off). Each pass logs to its
+          # own file outside the artifact (the signed-in log may carry the
+          # bearer token, masked in the job log), printed when both end.
           body=$(jq -n --arg e demo.sirket@example.test --arg p "$KORO_DEMO_PASSWORD" '{email: $e, password: $p}')
           token=$(curl -fsS -H 'X-Koro-Client: mobile' -H 'Content-Type: application/json' -d "$body" \
             http://127.0.0.1:8080/api/v1/auth/sessions | jq -r '.token // empty')
+          st --report-dir /out/anonymous >"$RUNNER_TEMP/st-anonymous.log" 2>&1 &
+          anon_pid=$!
+          signed_pid=
           if [ -n "$token" ]; then
             echo "::add-mask::$token"
             st --report-dir /out/company-get --include-method GET \
-              -H "Authorization: Bearer $token" -H 'X-Koro-Client: mobile'
-            signed=$?
+              -H "Authorization: Bearer $token" -H 'X-Koro-Client: mobile' >"$RUNNER_TEMP/st-company-get.log" 2>&1 &
+            signed_pid=$!
           else
             echo "::error::sign-in of the demo company owner failed; the signed-in pass did not run"
             signed=3
           fi
+          wait "$anon_pid"
+          anon=$?
+          if [ -n "$signed_pid" ]; then
+            wait "$signed_pid"
+            signed=$?
+          fi
+          for pass in anonymous company-get; do
+            [ -f "$RUNNER_TEMP/st-$pass.log" ] || continue
+            echo "::group::Schemathesis: $pass"
+            cat "$RUNNER_TEMP/st-$pass.log"
+            echo "::endgroup::"
+          done
           echo "anonymous=$anon" >>"$GITHUB_OUTPUT"
           echo "signed=$signed" >>"$GITHUB_OUTPUT"
           echo "Schemathesis exit codes: anonymous $anon, signed-in GET $signed (0 = pass, 1 = a check failed, 2 = could not run)"

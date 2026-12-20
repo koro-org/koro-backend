@@ -128,3 +128,22 @@ func (m *MemStore) PurchaseStats(_ context.Context, buyerOrgID uuid.UUID, from, 
 	}
 	return st, nil
 }
+
+// SponsoredEvents implements StatsStore.
+func (m *MemStore) SponsoredEvents(_ context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) ([]uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []uuid.UUID
+	for _, l := range m.lines {
+		o, ok := m.orders[l.OrderID]
+		if !ok || o.OrgID != buyerOrgID || l.OrgID != buyerOrgID || l.EventID == nil || !slices.Contains(eventIDs, *l.EventID) ||
+			l.Dropped() || l.FulfillmentStatus == FulfillCancelled ||
+			o.Status == StatusCancelled || o.Status == StatusExpired || o.Status == StatusRefunded {
+			continue
+		}
+		if !slices.Contains(out, *l.EventID) {
+			out = append(out, *l.EventID)
+		}
+	}
+	return out, nil
+}

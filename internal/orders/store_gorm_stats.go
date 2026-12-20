@@ -173,3 +173,21 @@ func (s gormStore) PurchaseStats(ctx context.Context, buyerOrgID uuid.UUID, from
 	}
 	return st, nil
 }
+
+// sponsoredLeftOut are the order states that do not count as a
+// company's sponsorship of an event (SponsoredEvents).
+var sponsoredLeftOut = []string{string(StatusCancelled), string(StatusExpired), string(StatusRefunded)}
+
+// SponsoredEvents implements StatsStore: keyed by the buyer on both tables
+// (orders_org_idx).
+func (s gormStore) SponsoredEvents(ctx context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	err := db.Conn(ctx, s.orm).Raw(`SELECT DISTINCT l.event_id FROM order_lines l JOIN orders o ON o.id = l.order_id
+	  WHERE o.org_id = @org_id AND l.org_id = @org_id AND l.event_id = ANY( @events)
+	    AND l.dropped_at IS NULL AND l.fulfillment_status <> 'cancelled' AND o.status NOT IN @left_out`,
+		map[string]any{"org_id": buyerOrgID, "events": db.UUIDArray(eventIDs), "left_out": sponsoredLeftOut}).Scan(&out).Error
+	if err != nil {
+		return nil, fmt.Errorf("orders: sponsored events: %w", err)
+	}
+	return out, nil
+}

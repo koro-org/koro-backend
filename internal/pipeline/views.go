@@ -257,12 +257,19 @@ func (s *service) claimed(ctx context.Context, orgID uuid.UUID) (*bool, error) {
 func hostCard(it Item, hosts map[uuid.UUID]orgs.OrgSummary, logos map[uuid.UUID]string,
 	unis map[uuid.UUID]directory.University,
 ) HostCard {
-	c := HostCard{OrgID: it.HostOrgID, Kind: it.HostOrgKind}
-	if o, ok := hosts[it.HostOrgID]; ok {
-		c.Name, c.Slug, c.Status = o.Name, o.Slug, string(o.Status)
+	o, ok := hosts[it.HostOrgID]
+	if !ok {
+		o = orgs.OrgSummary{ID: it.HostOrgID}
 	}
-	c.LogoURL = logos[it.HostOrgID]
-	if u, ok := unis[it.HostOrgID]; ok {
+	return orgCard(o, it.HostOrgKind, logos, unis)
+}
+
+// orgCard is the public card of a counterpart org o of kind (its row's
+// name, slug and status; its public logo; a club's university).
+func orgCard(o orgs.OrgSummary, kind HostKind, logos map[uuid.UUID]string, unis map[uuid.UUID]directory.University) HostCard {
+	c := HostCard{OrgID: o.ID, Kind: kind, Name: o.Name, Slug: o.Slug, Status: string(o.Status)}
+	c.LogoURL = logos[o.ID]
+	if u, ok := unis[o.ID]; ok {
 		ref := &UniversityRef{ID: u.ID, Name: u.Name}
 		if u.ShortName != nil {
 			ref.ShortName = *u.ShortName

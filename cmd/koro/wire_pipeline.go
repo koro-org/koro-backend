@@ -23,8 +23,10 @@ import (
 // read and the summaries of a list), c.orgs.svc (the company's status, the
 // counterparts' cards and logos, the assignee's membership),
 // c.directory.svc (a club counterpart's university and claim),
-// c.identity.svc (the members' names), c.audit.svc and
-// c.infra.idempotency.
+// c.identity.svc (the members' names), c.audit.svc,
+// c.infra.idempotency and, for the calendar's marks (BE-287), the
+// Statistics reads of c.orders.svc (SponsoredEvents) and c.catalog.svc
+// (EventsWithOpenOfferings), asserted on their services like stats does.
 //
 // Provided, set in build: svc (pipeline.Service), the KVKK provider
 // (pipeline_items, pipeline_notes, pipeline_activities) and the retention
@@ -55,10 +57,18 @@ func (w *pipelineWiring) build(c *container) error {
 	if c.events.svc == nil || c.orgs.svc == nil || c.directory.svc == nil || c.identity.svc == nil || c.audit.svc == nil {
 		return errors.New("pipeline: events, orgs, directory, identity or audit is not built")
 	}
+	purchases, ok := c.orders.svc.(pipeline.Purchases)
+	if !ok {
+		return errors.New("pipeline: orders is not built or without SponsoredEvents")
+	}
+	offerings, ok := c.catalog.svc.(pipeline.Offerings)
+	if !ok {
+		return errors.New("pipeline: catalog is not built or without EventsWithOpenOfferings")
+	}
 	mod, err := pipeline.New(pipeline.Deps{
 		Store: store, Tx: tx, Audit: c.audit.svc, Idempotency: c.infra.idempotency, Clock: c.infra.clock,
 		Log: c.infra.log.With("module", "pipeline"), Events: c.events.svc, Orgs: c.orgs.svc, Clubs: c.directory.svc,
-		Users: c.identity.svc,
+		Users: c.identity.svc, Purchases: purchases, Offerings: offerings,
 	})
 	if err != nil {
 		return err
@@ -72,6 +82,7 @@ func (w *pipelineWiring) build(c *container) error {
 // tasks: none in slice 1 (BE-288 subscribes to Koro's own events).
 func (w *pipelineWiring) tasks(*container) {}
 
-// routes: the eight operations of slice 1 (design §5.1); w.svc is nil
-// under `koro openapi`, which Register tolerates.
+// routes: the eight operations of slice 1 and the calendar and the CSV
+// export of slice 2 (design §5.1; BE-287); w.svc is nil under
+// `koro openapi`, which Register tolerates.
 func (w *pipelineWiring) routes(_ *container, api huma.API) { pipeline.Register(api, w.svc) }

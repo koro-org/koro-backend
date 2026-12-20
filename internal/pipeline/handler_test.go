@@ -142,3 +142,64 @@ func TestHTTP_PipelineContract(t *testing.T) {
 		t.Fatal("the record is still there")
 	}
 }
+
+// TestHTTP_CalendarAndExportContract pins listCompanyCalendar and
+// exportPipelineItems for the web (BE-287): the calendar's window and
+// entries (tracking when followed; sponsored and has_open_offerings absent,
+// not null, for a recruiter), 422 for a malformed window, and the CSV
+// download (text/csv, attachment with the dated name, no-store, BOM).
+func TestHTTP_CalendarAndExportContract(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	app := newHTTP(t, e)
+	e.shop.sponsored[eventA] = true
+	if rec, _ := call(t, app, "company_member", http.MethodPost, itemsPath(companyA), map[string]any{"event_id": eventA.String()}, nil); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	base := "/api/v1/orgs/" + companyA.String() + "/pipeline/"
+	rec, cal := call(t, app, "company_member", http.MethodGet, base+"calendar?from=2027-01-15&to=2027-01-31", nil, nil)
+	items, _ := cal["items"].([]any)
+	if rec.Code != http.StatusOK || cal["from"] != "2027-01-15" || cal["to"] != "2027-01-31" || cal["truncated"] != false || len(items) != 4 {
+		t.Fatalf("calendar = %d %s", rec.Code, rec.Body)
+	}
+	first, _ := items[0].(map[string]any)
+	ev, _ := first["event"].(map[string]any)
+	host, _ := first["host"].(map[string]any)
+	tr, _ := first["tracking"].(map[string]any)
+	if ev["event_id"] != eventA.String() || ev["slug"] != "kariyer-gunu" || host["kind"] != "club" || tr["stage"] != "interested" ||
+		tr["item_id"] == "" {
+		t.Fatalf("first entry = %v", first)
+	}
+	for _, k := range []string{"sponsored", "has_open_offerings"} {
+		if _, ok := first[k]; ok {
+			t.Fatalf("a recruiter got %s: %v", k, first)
+		}
+	}
+	_, cal = call(t, app, "company_admin", http.MethodGet, base+"calendar?from=2027-01-15&to=2027-01-31&tracked=true", nil, nil)
+	items, _ = cal["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["sponsored"] != true || items[0].(map[string]any)["has_open_offerings"] != false {
+		t.Fatalf("admin's tracked calendar = %v", cal)
+	}
+	for _, q := range []string{"from=2027-01-15&to=2027-04-01", "from=bad", "host_org_id=bad", "stage=done"} {
+		if rec, _ := call(t, app, "company_admin", http.MethodGet, base+"calendar?"+q, nil, nil); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("calendar?%s = %d %s", q, rec.Code, rec.Body)
+		}
+	}
+	if rec, _ := call(t, app, "club_admin", http.MethodGet, base+"calendar?from=bad", nil, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("an outsider's malformed calendar = %d", rec.Code)
+	}
+
+	rec, _ = call(t, app, "company_member", http.MethodGet, base+"export?stage=interested&sort=next_step_on", nil, nil)
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/csv") ||
+		rec.Header().Get("Content-Disposition") != `attachment; filename="koro-takip-2026-12-21.csv"` ||
+		rec.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(rec.Body.String(), "\uFEFFEtkinlik;") ||
+		!strings.Contains(rec.Body.String(), "Kariyer Günü") {
+		t.Fatalf("export = %d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+	if rec, _ := call(t, app, "company_member", http.MethodGet, base+"export?due=soon", nil, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("export?due=soon = %d", rec.Code)
+	}
+	if rec, _ := call(t, app, "platform_admin", http.MethodGet, base+"export", nil, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("platform_admin's export = %d", rec.Code)
+	}
+}

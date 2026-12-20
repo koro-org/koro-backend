@@ -36,6 +36,28 @@ type Events interface {
 	// events.ErrNotFound: the cards of a list, shown live only while the
 	// event is public and published or over (otherwise the snapshot).
 	Get(ctx context.Context, eventID uuid.UUID) (events.EventSummary, error)
+	// ListEvents is a page of listEvents (events.event.list): the calendar
+	// reads it as the anonymous visitor, so only public events come
+	// (design §3.3), at most a few pages (BE-287).
+	ListEvents(ctx context.Context, a authz.Actor, q events.ListQuery) (events.EventPage, error)
+}
+
+// Purchases reads whether the company bought something at an event
+// (orders, L10; BE-287): the calendar's "sponsored" mark.
+type Purchases interface {
+	// SponsoredEvents reports, among eventIDs, the events where buyerOrgID
+	// holds a line of an order that was not cancelled, did not expire and
+	// was not refunded (a line dropped or cancelled left out).
+	SponsoredEvents(ctx context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error)
+}
+
+// Offerings reads whether an event has packages on sale (catalog, L9;
+// BE-287): the calendar's "has offerings" mark.
+type Offerings interface {
+	// EventsWithOpenOfferings reports, among eventIDs, the events with an
+	// offering the marketplace lists now (browseOfferings: active, its
+	// sale not ended).
+	EventsWithOpenOfferings(ctx context.Context, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
 // Orgs reads the company of the path, the counterparts and the company's

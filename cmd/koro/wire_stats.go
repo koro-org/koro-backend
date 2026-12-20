@@ -29,7 +29,8 @@ import (
 // (BE-192: gated by the queue's own list action; getAdminQueues, BE-196,
 // reads the same ports). The org panels' home page (getOrgHomeSummary,
 // BE-234) also reads the modules' own gated reads: parties' payees,
-// catalog's org offerings and ingest's club suggestions; ingest is built
+// catalog's org offerings, pipeline's due follow-up steps (BE-287) and
+// ingest's club suggestions; ingest is built
 // after stats in the same layer, so its read is adapted to plain types and
 // resolved at call time (statsSuggestions). The public summary (BE-232)
 // reads directory's and events' public counts and ingest's, resolved at
@@ -66,6 +67,7 @@ func (w *statsWiring) build(c *container) error {
 	port("identity edu queue statistics", c.identity.svc, func(v any) (ok bool) { d.StudentDocs, ok = v.(stats.StudentDocuments); return })
 	port("parties payees", c.parties.svc, func(v any) (ok bool) { d.Payees, ok = v.(stats.Payees); return })
 	port("catalog org offerings", c.catalog.svc, func(v any) (ok bool) { d.OrgOfferings, ok = v.(stats.OrgOfferings); return })
+	port("pipeline due steps", c.pipeline.svc, func(v any) (ok bool) { d.Pipeline, ok = v.(stats.Pipeline); return })
 	d.Suggestions = statsSuggestions{c: c}
 	port("directory public catalog", c.directory.svc, func(v any) (ok bool) { d.PublicCatalog, ok = v.(stats.PublicCatalog); return })
 	port("events public upcoming", c.events.svc, func(v any) (ok bool) { d.KoroEvents, ok = v.(stats.KoroEvents); return })

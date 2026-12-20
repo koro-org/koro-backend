@@ -77,6 +77,9 @@ type fake struct {
 	payees          []parties.PayeeView // ListOrgPayees
 	orgOffers       int                 // ListOrgOfferings' items
 	suggestionsErr  error               // PendingSuggestions' failure after the gate
+	// BE-287: pipeline's gated due steps.
+	dueSteps int
+	dueAsk   uuid.UUID // DueSteps' caller
 }
 
 func (f *fake) Get(_ context.Context, id uuid.UUID) (orgs.OrgSummary, error) {
@@ -241,7 +244,7 @@ func world(t *testing.T) (*fake, stats.Service) {
 	}
 	mod, err := stats.New(stats.Deps{Orgs: f, Clubs: f, Users: f, OrgCounts: f, Content: f, Events: f, Sales: f, Purchases: f,
 		EventInfo: eventDir{f}, Outreach: f, Contacts: f, Packages: f, Students: f, Universities: f, Offerings: f,
-		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f,
+		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f, Pipeline: f,
 		PublicCatalog: f, KoroEvents: f, ImportedEvents: f, Clock: clock.NewFake(now), Log: obs.Discard()})
 	if err != nil {
 		t.Fatal(err)

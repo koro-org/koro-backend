@@ -155,3 +155,10 @@ type Payees interface {
 type OrgOfferings interface {
 	ListOrgOfferings(ctx context.Context, a authz.Actor, orgID uuid.UUID, q catalog.OrgQuery) (catalog.OfferingPage, error)
 }
+
+// Pipeline counts the company's follow-up steps due today or before that
+// are the caller's or nobody's (pipeline.Reminders, BE-287): pipeline's own
+// gated read (pipeline.item.list), left out when it refuses.
+type Pipeline interface {
+	DueSteps(ctx context.Context, a authz.Actor, orgID uuid.UUID) (int, error)
+}

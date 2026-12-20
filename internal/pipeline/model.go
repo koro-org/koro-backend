@@ -261,11 +261,13 @@ func KeyOf(i Item, s Sort) ItemKey {
 	return k
 }
 
-// AssigneeFilter narrows a list by assignee: a user, or the records
-// without one.
+// AssigneeFilter narrows a list by assignee: a user, the records without
+// one, or (OrNone) a user's and the records without one (the home page's
+// due steps, BE-287).
 type AssigneeFilter struct {
 	None   bool
 	UserID uuid.UUID
+	OrNone bool
 }
 
 // Due narrows a list to the open records whose next step is due.
@@ -288,6 +290,9 @@ type ItemFilter struct {
 	Assignee  *AssigneeFilter
 	HostOrgID *uuid.UUID
 	EventID   *uuid.UUID
+	// EventIDs keeps the records of these events when non-nil (an empty,
+	// non-nil slice matches nothing): the calendar's marks (BE-287).
+	EventIDs []uuid.UUID
 	// DueBy keeps the open records whose next step falls on or before it;
 	// DueBefore those strictly before it (overdue).
 	DueBy     *civil.Date

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,10 @@ func actor(name string) authz.Actor {
 type fakeEvents struct {
 	mu   sync.Mutex
 	rows map[uuid.UUID]events.Event
+	orgs *fakeOrgs
+	// lists records the actors and queries of ListEvents.
+	lists []events.ListQuery
+	kinds []authz.Kind
 }
 
 func (f *fakeEvents) put(e events.Event) {
@@ -103,6 +108,75 @@ func (f *fakeEvents) Get(_ context.Context, id uuid.UUID) (events.EventSummary, 
 	}
 	return events.EventSummary{ID: e.ID, OrgID: e.OrgID, Title: e.Title, Slug: e.Slug, Status: e.Status,
 		StartsAt: e.StartsAt, EndsAt: e.EndsAt, Visibility: e.Visibility}, nil
+}
+
+// ListEvents is listEvents in short over published and completed events
+// (the fake does not apply the viewer: the calendar must keep the public
+// ones itself), soonest first, by organiser and start window, keyset paged.
+func (f *fakeEvents) ListEvents(ctx context.Context, a authz.Actor, q events.ListQuery) (events.EventPage, error) {
+	f.mu.Lock()
+	f.lists, f.kinds = append(f.lists, q), append(f.kinds, a.Kind)
+	var rows []events.Event
+	for _, e := range f.rows {
+		switch {
+		case e.Status != events.StatusPublished && e.Status != events.StatusCompleted,
+			q.OrgIDs != nil && !slices.Contains(q.OrgIDs, e.OrgID),
+			q.StartsFrom != nil && e.StartsAt.Before(*q.StartsFrom),
+			q.StartsTo != nil && !e.StartsAt.Before(*q.StartsTo),
+			q.After != nil && (e.StartsAt.Before(q.After.At) || e.StartsAt.Equal(q.After.At) && e.ID.String() <= q.After.ID.String()):
+			continue
+		}
+		rows = append(rows, e)
+	}
+	f.mu.Unlock()
+	slices.SortFunc(rows, func(a, b events.Event) int {
+		if c := a.StartsAt.Compare(b.StartsAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	p := events.EventPage{Items: []events.EventView{}, Sort: events.SortStartsAt}
+	if len(rows) > q.Limit {
+		rows = rows[:q.Limit]
+		last := rows[len(rows)-1]
+		p.Next = &events.After{At: last.StartsAt, ID: last.ID}
+	}
+	for _, e := range rows {
+		o, err := f.orgs.Get(ctx, e.OrgID)
+		if err != nil {
+			return events.EventPage{}, err
+		}
+		p.Items = append(p.Items, events.EventView{Event: e, Org: o, CoverPublicURL: "https://media.example.test/" + e.Slug + ".webp"})
+	}
+	return p, nil
+}
+
+// fakeCommerce answers the calendar's commerce marks.
+type fakeCommerce struct {
+	sponsored map[uuid.UUID]bool // events company_a bought at
+	offered   map[uuid.UUID]bool // events with a package on sale
+	asked     int
+}
+
+func (c *fakeCommerce) SponsoredEvents(_ context.Context, buyer uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	c.asked++
+	out := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		if buyer == companyA && c.sponsored[id] {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+func (c *fakeCommerce) EventsWithOpenOfferings(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		if c.offered[id] {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 type fakeOrgs struct {
@@ -200,6 +274,7 @@ type env struct {
 	store  pipeline.Store
 	events *fakeEvents
 	orgs   *fakeOrgs
+	shop   *fakeCommerce
 	audit  *audittest.Recorder
 	mod    pipeline.Module
 	svc    pipeline.Service
@@ -217,7 +292,9 @@ func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxMan
 		clk: clk, store: store, audit: &audittest.Recorder{},
 		events: &fakeEvents{rows: map[uuid.UUID]events.Event{}},
 		orgs:   &fakeOrgs{rows: map[uuid.UUID]orgs.OrgSummary{}, members: map[uuid.UUID]map[uuid.UUID]authz.MemberRole{}},
+		shop:   &fakeCommerce{sponsored: map[uuid.UUID]bool{}, offered: map[uuid.UUID]bool{}},
 	}
+	e.events.orgs = e.orgs
 	for id, kind := range map[uuid.UUID]orgs.Kind{
 		companyA: orgs.KindCompany, companyB: orgs.KindCompany, clubA: orgs.KindClub, clubB: orgs.KindClub,
 		clubSusp: orgs.KindClub, uniA: orgs.KindUniversity, platformID: orgs.KindPlatform,
@@ -249,7 +326,7 @@ func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxMan
 	idem := idempotency.New(idempotency.Deps{Tx: tx, Store: keys, Clock: clk, Log: obs.Discard()})
 	mod, err := pipeline.New(pipeline.Deps{
 		Store: store, Tx: tx, Audit: e.audit, Idempotency: idem, Clock: clk, Log: obs.Discard(),
-		Events: e.events, Orgs: e.orgs, Clubs: fakeClubs{}, Users: fakeUsers{},
+		Events: e.events, Orgs: e.orgs, Clubs: fakeClubs{}, Users: fakeUsers{}, Purchases: e.shop, Offerings: e.shop,
 	})
 	if err != nil {
 		t.Fatal(err)

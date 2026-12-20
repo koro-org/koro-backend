@@ -65,6 +65,22 @@ func (f *fake) ListOrgOfferings(ctx context.Context, a authz.Actor, orgID uuid.U
 	return out, nil
 }
 
+// DueSteps gates like pipeline does (pipeline.item.list on the company's
+// follow-up surface), then answers the fake's count.
+func (f *fake) DueSteps(ctx context.Context, a authz.Actor, orgID uuid.UUID) (int, error) {
+	org, nobody := orgID, uuid.Nil()
+	if err := authz.Can(ctx, a, authz.PipelineItemList, authz.Resource{Type: authz.TypePipelineItem, OrgID: &org,
+		OwnerUserID: &nobody, Attrs: map[string]string{authz.AttrPipelineStage: ""}}); err != nil {
+		return 0, err
+	}
+	if o, ok := f.orgs[orgID]; !ok || o.Kind != orgs.KindCompany {
+		return 0, orgs.ErrNotFound
+	}
+	f.reads["DueSteps"]++
+	f.dueAsk = a.UserID
+	return f.dueSteps, nil
+}
+
 // todos reads the to-do items as "key=count" ("+" when more), in order.
 func todos(h stats.HomeSummary) string {
 	var b []string
@@ -227,14 +243,18 @@ func TestHome_CompanyTodosAndMetrics(t *testing.T) {
 		ByFulfillment:  map[orders.Fulfillment]int{orders.FulfillMarked: 5, orders.FulfillPending: 1},
 		OpenDeliveries: map[orders.Fulfillment]int{orders.FulfillMarked: 4, orders.FulfillPending: 1}}
 	f.posts = feed.OrgPostStats{Published: 7}
+	f.dueSteps = 3
 	f.contacts = messaging.ContactRequestStats{Sent: 9, ByStatus: map[messaging.Status]int{messaging.StatusAccepted: 3,
 		messaging.StatusDeclined: 1, messaging.StatusPending: 5}}
 	h, err := svc.Home(t.Context(), persona(t, "company_admin"), authztest.ID("company_a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := todos(h), "orders_awaiting_payment=2 deliveries_to_confirm=4"; got != want {
+	if got, want := todos(h), "orders_awaiting_payment=2 deliveries_to_confirm=4 pipeline_due=3"; got != want {
 		t.Fatalf("todos = %q, want %q", got, want)
+	}
+	if f.dueAsk != authztest.ID("company_admin") {
+		t.Fatalf("due steps asked for %v, want the caller", f.dueAsk)
 	}
 	if got, want := metrics(h), "posts_published=7 contact_requests_sent=9 contact_acceptance_rate=0.75 orders_placed=5"; got != want {
 		t.Fatalf("metrics = %q, want %q", got, want)
@@ -300,9 +320,9 @@ func TestHome_EachPartOnlyForTheRolesThatMayWorkIt(t *testing.T) {
 		{"platform_admin", persona(t, "platform_admin"), "club_a", "event_suggestions orders_to_deliver payout_account_missing|next|metrics"},
 		{"club_admin_sensitive", persona(t, "club_admin_sensitive"), "club_sensitive",
 			"membership_requests event_suggestions orders_to_deliver payout_account_missing|next|metrics"},
-		{"company_admin", persona(t, "company_admin"), "company_a", "orders_awaiting_payment deliveries_to_confirm|metrics"},
-		{"company_member", persona(t, "company_member"), "company_a", "orders_awaiting_payment deliveries_to_confirm|metrics"},
-		{"platform_admin", persona(t, "platform_admin"), "company_a", "|metrics"}, // orders.order.list is the members'
+		{"company_admin", persona(t, "company_admin"), "company_a", "orders_awaiting_payment deliveries_to_confirm pipeline_due|metrics"},
+		{"company_member", persona(t, "company_member"), "company_a", "orders_awaiting_payment deliveries_to_confirm pipeline_due|metrics"},
+		{"platform_admin", persona(t, "platform_admin"), "company_a", "|metrics"}, // orders.order.list and pipeline.item.list are the members'
 
 		{"university_rep", persona(t, "university_rep"), "uni_a", "offering_approvals club_claims|metrics"},
 		{"career_staff", career, "uni_a", "|metrics"}, // k-cs: neither approvals nor claims

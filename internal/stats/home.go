@@ -43,6 +43,9 @@ import (
 //	            metrics                 stats.club.read
 //	company     orders_awaiting_payment orders.order.list          PurchaseStats.ByStatus[awaiting_payment]
 //	            deliveries_to_confirm   orders.order.list          PurchaseStats.OpenDeliveries[marked]
+//	            pipeline_due            pipeline.item.list         (pipeline's gated DueSteps: open records whose
+//	                                                               next step is today or before, the caller's or
+//	                                                               nobody's; BE-287)
 //	            metrics                 stats.company.read
 //	university  offering_approvals      catalog.offering.university_decide
 //	            club_claims             directory.club_claim.list (the rep's scope)
@@ -59,6 +62,7 @@ const (
 	TodoPayoutAccountMissing  = "payout_account_missing"
 	TodoOrdersAwaitingPayment = "orders_awaiting_payment"
 	TodoDeliveriesToConfirm   = "deliveries_to_confirm"
+	TodoPipelineDue           = "pipeline_due"
 	TodoOfferingApprovals     = "offering_approvals"
 	TodoClubClaims            = "club_claims"
 )
@@ -306,6 +310,12 @@ func (h *home) company(ctx context.Context) error {
 		}
 		h.todo(TodoOrdersAwaitingPayment, st.ByStatus[orders.StatusAwaitingPayment], false)
 		h.todo(TodoDeliveriesToConfirm, st.OpenDeliveries[orders.FulfillMarked], false)
+	}
+	switch n, err := h.s.d.Pipeline.DueSteps(ctx, h.a, h.o.ID); {
+	case err == nil:
+		h.todo(TodoPipelineDue, n, false)
+	case !refused(err):
+		return err
 	}
 	if !h.may(ctx, authz.StatsCompanyRead, h.panel) {
 		return nil

@@ -179,9 +179,12 @@ func filterSQL(f ItemFilter, withStages bool, args map[string]any) string {
 		w, args["stages"] = append(w, `stage IN @stages`), st
 	}
 	if f.Assignee != nil {
-		if f.Assignee.None {
+		switch {
+		case f.Assignee.None:
 			w = append(w, `assignee_user_id IS NULL`)
-		} else {
+		case f.Assignee.OrNone:
+			w, args["assignee"] = append(w, `(assignee_user_id = @assignee OR assignee_user_id IS NULL)`), f.Assignee.UserID
+		default:
 			w, args["assignee"] = append(w, `assignee_user_id = @assignee`), f.Assignee.UserID
 		}
 	}
@@ -190,6 +193,9 @@ func filterSQL(f ItemFilter, withStages bool, args map[string]any) string {
 	}
 	if f.EventID != nil {
 		w, args["event"] = append(w, `event_id = @event`), *f.EventID
+	}
+	if f.EventIDs != nil {
+		w, args["event_ids"] = append(w, `event_id = ANY( @event_ids)`), db.UUIDArray(f.EventIDs)
 	}
 	if f.DueBy != nil || f.DueBefore != nil {
 		w = append(w, `closed_at IS NULL AND next_step_on IS NOT NULL`)

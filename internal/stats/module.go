@@ -124,6 +124,7 @@ type Deps struct {
 	Suggestions  Suggestions
 	Payees       Payees
 	OrgOfferings OrgOfferings
+	Pipeline     Pipeline // the company's due follow-up steps (BE-287)
 	// The public summary (BE-232).
 	PublicCatalog  PublicCatalog
 	KoroEvents     KoroEvents
@@ -145,6 +146,7 @@ func (d Deps) validate() error {
 		{"Students", d.Students != nil}, {"Universities", d.Universities != nil}, {"Offerings", d.Offerings != nil},
 		{"DataRequests", d.DataRequests != nil}, {"StudentDocs", d.StudentDocs != nil},
 		{"Suggestions", d.Suggestions != nil}, {"Payees", d.Payees != nil}, {"OrgOfferings", d.OrgOfferings != nil},
+		{"Pipeline", d.Pipeline != nil},
 		{"PublicCatalog", d.PublicCatalog != nil}, {"KoroEvents", d.KoroEvents != nil},
 		{"ImportedEvents", d.ImportedEvents != nil},
 		{"Clock", d.Clock != nil}, {"Log", d.Log != nil},

@@ -1692,6 +1692,12 @@
     "type": "urn:koro:problem:pipeline.event_not_trackable"
   },
   {
+    "code": "pipeline.export_too_large",
+    "status": 422,
+    "title": "Too many records to export; narrow the filter",
+    "type": "urn:koro:problem:pipeline.export_too_large"
+  },
+  {
     "code": "pipeline.host_not_trackable",
     "status": 422,
     "title": "This organization cannot be followed",

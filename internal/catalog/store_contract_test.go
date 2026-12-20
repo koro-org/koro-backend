@@ -276,6 +276,17 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (catalog.Store, wor
 		if got := browse(catalog.BrowseFilter{EventID: &ev}, nil); !slices.Equal(got, []uuid.UUID{a1.ID}) {
 			t.Fatalf("event = %v", got)
 		}
+		// BE-287: the events among those asked that the marketplace sells a
+		// package of now (a draft's event, an ended sale's event and an event
+		// not asked left out).
+		draftEv, endedEv, unasked := w.event(t, a.org), w.event(t, a.org), w.event(t, a.org)
+		ended := t0.Add(-time.Hour)
+		offering(t, s, sv, a, func(o *catalog.Offering) { o.EventID = &draftEv })
+		activate(t, s, offering(t, s, sv, a, func(o *catalog.Offering) { o.EventID, o.SalesEndAt = &endedEv, &ended }), approver)
+		activate(t, s, offering(t, s, sv, a, func(o *catalog.Offering) { o.EventID = &unasked }), approver)
+		if got, err := s.OpenOfferingEvents(ctx, []uuid.UUID{ev, draftEv, endedEv}, t0); err != nil || !slices.Equal(got, []uuid.UUID{ev}) {
+			t.Fatalf("open offering events = %v, %v", got, err)
+		}
 		if got := mine(browse(catalog.BrowseFilter{Category: catalog.CategoryBooth, PriceMax: ptr(int64(500))}, nil)); !slices.Equal(got, []uuid.UUID{a1.ID}) {
 			t.Fatalf("category and price = %v", got)
 		}

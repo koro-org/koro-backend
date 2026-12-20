@@ -285,6 +285,20 @@ func (s gormStore) BrowseOfferings(ctx context.Context, f BrowseFilter, after *B
 	return out, nil
 }
 
+// OpenOfferingEvents implements Store.
+//
+// cross-org: the marketplace spans every seller (BrowseOfferings' rule).
+func (s gormStore) OpenOfferingEvents(ctx context.Context, eventIDs []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	err := s.offerings(ctx).Distinct("event_id").
+		Where("status = 'active' AND (sales_end_at IS NULL OR sales_end_at > ?) AND event_id = ANY( ?)", now, db.UUIDArray(eventIDs)).
+		Pluck("event_id", &out).Error
+	if err != nil {
+		return nil, fmt.Errorf("catalog: open offering events: %w", err)
+	}
+	return out, nil
+}
+
 // queue returns a page of a review queue, oldest submission first.
 //
 // cross-org: the review queues span every seller (see ReviewQueue,

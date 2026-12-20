@@ -22,6 +22,12 @@ type Statistics interface {
 	// their seller lines by fulfilment and the events those lines are
 	// bound to (BE-189).
 	PurchaseStats(ctx context.Context, buyerOrgID uuid.UUID, from, to time.Time) (PurchaseStats, error)
+	// SponsoredEvents reports, among eventIDs, the events where buyerOrgID
+	// holds a line of an order that was not cancelled, did not expire and
+	// was not refunded, the line itself neither dropped nor cancelled
+	// (the company calendar's "sponsored" mark, pipeline BE-287; the
+	// caller gates it with orders.order.create).
+	SponsoredEvents(ctx context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
 // TodoSince predates every order. Home counters and their unfiltered
@@ -90,6 +96,9 @@ type StatsStore interface {
 	// at most limit events; keyed by the buyer of the caller's path
 	// (orders_org_idx).
 	PurchaseStats(ctx context.Context, buyerOrgID uuid.UUID, from, to time.Time, limit int) (PurchaseStats, error)
+	// SponsoredEvents returns, among eventIDs, the events of the buyer's
+	// live lines (SponsoredEvents of Statistics); keyed by the buyer.
+	SponsoredEvents(ctx context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) ([]uuid.UUID, error)
 }
 
 var _ Statistics = (*service)(nil)
@@ -101,6 +110,22 @@ func (s *service) SalesStats(ctx context.Context, sellerOrgID uuid.UUID, from, t
 		return SalesStats{}, fmt.Errorf("orders: sales stats: %w", err)
 	}
 	return st, nil
+}
+
+// SponsoredEvents implements Statistics.
+func (s *service) SponsoredEvents(ctx context.Context, buyerOrgID uuid.UUID, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(eventIDs) == 0 {
+		return out, nil
+	}
+	ids, err := s.d.Store.SponsoredEvents(ctx, buyerOrgID, eventIDs)
+	if err != nil {
+		return nil, fmt.Errorf("orders: sponsored events: %w", err)
+	}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }
 
 // PurchaseStats implements Statistics: the store's counts with the states

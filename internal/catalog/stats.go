@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"time"
 	"uuid"
 )
 
@@ -15,12 +16,19 @@ type Statistics interface {
 	// wait for a university decision (T-21: pending_approval,
 	// requires_university_approval, university_approval_status pending).
 	PendingUniversityDecisions(ctx context.Context, sellerOrgIDs []uuid.UUID) (int, error)
+	// EventsWithOpenOfferings reports, among eventIDs, the events with an
+	// offering browseOfferings lists now (active, its sale not ended): the
+	// company calendar's mark (pipeline, BE-287).
+	EventsWithOpenOfferings(ctx context.Context, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
 // StatsStore is the persistence of Statistics, part of Store.
 type StatsStore interface {
 	// CountUniversityQueue counts UniversityQueue's offerings of sellerOrgIDs.
 	CountUniversityQueue(ctx context.Context, sellerOrgIDs []uuid.UUID) (int, error)
+	// OpenOfferingEvents returns, among eventIDs, the events with an
+	// offering on sale at now (BrowseOfferings' rule).
+	OpenOfferingEvents(ctx context.Context, eventIDs []uuid.UUID, now time.Time) ([]uuid.UUID, error)
 }
 
 var _ Statistics = (*service)(nil)
@@ -35,4 +43,20 @@ func (s *service) PendingUniversityDecisions(ctx context.Context, sellerOrgIDs [
 		return 0, fmt.Errorf("catalog: pending university decisions: %w", err)
 	}
 	return n, nil
+}
+
+// EventsWithOpenOfferings implements Statistics.
+func (s *service) EventsWithOpenOfferings(ctx context.Context, eventIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(eventIDs) == 0 {
+		return out, nil
+	}
+	ids, err := s.d.Store.OpenOfferingEvents(ctx, eventIDs, s.now())
+	if err != nil {
+		return nil, fmt.Errorf("catalog: events with open offerings: %w", err)
+	}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }

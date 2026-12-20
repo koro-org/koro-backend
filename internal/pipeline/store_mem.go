@@ -221,9 +221,14 @@ func matches(it Item, f ItemFilter) bool {
 		return false
 	case f.EventID != nil && (it.EventID == nil || *it.EventID != *f.EventID):
 		return false
+	case f.EventIDs != nil && (it.EventID == nil || !slices.Contains(f.EventIDs, *it.EventID)):
+		return false
 	case f.Assignee != nil && f.Assignee.None && it.AssigneeUserID != nil:
 		return false
-	case f.Assignee != nil && !f.Assignee.None && (it.AssigneeUserID == nil || *it.AssigneeUserID != f.Assignee.UserID):
+	case f.Assignee != nil && f.Assignee.OrNone && it.AssigneeUserID != nil && *it.AssigneeUserID != f.Assignee.UserID:
+		return false
+	case f.Assignee != nil && !f.Assignee.None && !f.Assignee.OrNone &&
+		(it.AssigneeUserID == nil || *it.AssigneeUserID != f.Assignee.UserID):
 		return false
 	}
 	if f.DueBy != nil || f.DueBefore != nil {

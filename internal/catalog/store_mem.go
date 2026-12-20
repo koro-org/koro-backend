@@ -395,6 +395,21 @@ func (s *MemStore) CountUniversityQueue(_ context.Context, sellerOrgIDs []uuid.U
 	return n, nil
 }
 
+// OpenOfferingEvents implements Store.
+func (s *MemStore) OpenOfferingEvents(_ context.Context, eventIDs []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []uuid.UUID
+	for _, o := range s.offerings {
+		if o.Status != OfferingActive || o.SalesEndAt != nil && !o.SalesEndAt.After(now) || o.EventID == nil ||
+			!slices.Contains(eventIDs, *o.EventID) || slices.Contains(out, *o.EventID) {
+			continue
+		}
+		out = append(out, *o.EventID)
+	}
+	return out, nil
+}
+
 // LiveEventOfferings implements Store.
 func (s *MemStore) LiveEventOfferings(_ context.Context, orgID, eventID uuid.UUID) ([]Offering, error) {
 	s.mu.Lock()

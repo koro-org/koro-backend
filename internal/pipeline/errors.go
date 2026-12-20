@@ -31,6 +31,10 @@ var (
 	// not become) lost.
 	ErrLostReasonStage = problem.New(problem.Invalid, "pipeline.lost_reason_stage",
 		"A lost reason needs the lost stage")
+	// ErrExportTooLarge: the filter of exportPipelineItems matches more than
+	// MaxExportRows records (BE-287); the caller narrows it.
+	ErrExportTooLarge = problem.New(problem.Invalid, "pipeline.export_too_large",
+		"Too many records to export; narrow the filter")
 	// ErrEmptyPatch: updatePipelineItem without a field.
 	ErrEmptyPatch = problem.New(problem.Invalid, "pipeline.empty_patch", "Nothing to update")
 )

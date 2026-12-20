@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"net/http"
+	"slices"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -18,8 +20,8 @@ import (
 // tag is the OpenAPI tag of the module's operations.
 const tag = "pipeline"
 
-// Register adds the eight operations of slice 1 (design §5.1; BE-286) to
-// api. svc may be nil (`koro openapi`): handlers only touch it when called.
+// Register adds the eight operations of slice 1 (BE-286) and the calendar
+// and the CSV export of slice 2 (BE-287; design §5.1) to api. svc may be nil (`koro openapi`): handlers only touch it when called.
 func Register(api huma.API, svc Service) {
 	h := handler{svc: svc}
 	const who = " Only the company's recruiters and admins; platform staff and the club never see a record."
@@ -102,6 +104,40 @@ func Register(api huma.API, svc Service) {
 		Description: "A recruiter deletes the notes it wrote (403 otherwise); an admin any. The history keeps a " +
 			"note_deleted line." + who,
 	}, op.Meta{Action: string(authz.PipelineNoteDelete), Surface: op.SurfaceOrg}, h.removeNote)
+
+	op.Register(api, tag, huma.Operation{
+		OperationID: "listCompanyCalendar", Method: http.MethodGet, Path: "/orgs/{org_id}/pipeline/calendar",
+		Summary: "List the company's event calendar",
+		Description: "The public, published (or completed) events of clubs and universities that start between from and to " +
+			"(days in Europe/Istanbul, both included; from defaults to today, to to from + 41 days; at most 62 days, 422 " +
+			"otherwise), soonest first: what a visitor sees, never a draft, a members' or a university-only event. " +
+			"university_id and host_org_id (repeatable, ORed within, intersected together), category, format and city " +
+			"narrow the events like listEvents; tracked=true keeps the events the company follows, stage (repeatable) those " +
+			"it follows at one of the stages. Each event carries its organiser's public card and, when the company follows " +
+			"it, tracking (the record, its stage, assignee and next step day). sponsored (the company holds a line of an " +
+			"order of the event that was not cancelled, did not expire and was not refunded) and has_open_offerings (the " +
+			"marketplace sells a package of the event) come only to the company's admins (those who may buy: " +
+			"orders.order.create), never null otherwise. No cursor: at most 500 events, truncated=true when more start in " +
+			"the window (narrow it by university or category)." + who,
+	}, op.Meta{Action: string(authz.PipelineCalendarRead), Surface: op.SurfaceOrg,
+		QuerySyntax: map[string]op.ParamSyntax{"from": op.Day, "to": op.Day}}, h.calendar)
+
+	exportOp := huma.Operation{
+		OperationID: "exportPipelineItems", Method: http.MethodGet, Path: "/orgs/{org_id}/pipeline/export",
+		Summary: "Export the company's follow-up records as CSV",
+		Description: "The records of listPipelineItems' filters (stage, assignee, host_org_id, event_id, due, sort) as a " +
+			"CSV file for spreadsheets: UTF-8 with a byte order mark, ';' between cells, CRLF line ends, one header row " +
+			"(Turkish), dates as DD.MM.YYYY [HH:MM] in Europe/Istanbul; a cell that starts with =, +, -, @, tab or " +
+			"carriage return gets a leading apostrophe. Notes are never exported; people are shown as first name and " +
+			"last initial. At most 2000 records: a filter that matches more is 422 pipeline.export_too_large. The " +
+			"file name is koro-takip-YYYY-MM-DD.csv. Every export is audited with its row count and filters." + who,
+		Responses: map[string]*huma.Response{"200": {
+			Description: "The CSV file",
+			Content:     map[string]*huma.MediaType{"text/csv": {Schema: &huma.Schema{Type: "string"}}},
+		}},
+	}
+	op.Register(api, tag, exportOp, op.Meta{Action: string(authz.PipelineItemExport), Surface: op.SurfaceOrg,
+		RateLimit: op.RateExport}, h.export)
 }
 
 type handler struct{ svc Service }
@@ -468,4 +504,99 @@ func (h handler) removeNote(ctx context.Context, in *pipelineNoteInput) (*struct
 		return nil, err
 	}
 	return nil, h.svc.DeleteNote(ctx, a, httpx.ParseID(in.OrgID), httpx.ParseID(in.ItemID), httpx.ParseID(in.NoteID))
+}
+
+// ---- listCompanyCalendar
+
+type listCompanyCalendarInput struct {
+	OrgPath
+	From         string   `query:"from" maxLength:"10" doc:"First day (YYYY-MM-DD, Europe/Istanbul); default today"`
+	To           string   `query:"to" maxLength:"10" doc:"Last day, included (YYYY-MM-DD); default from + 41 days; at most 62 days"`
+	UniversityID []string `query:"university_id,explode" maxItems:"20" doc:"University IDs: the university's own org and its clubs (repeat the parameter)"`
+	HostOrgID    []string `query:"host_org_id,explode" maxItems:"20" doc:"Organiser org IDs: clubs or universities (repeat the parameter)"`
+	Category     string   `query:"category" enum:"workshop,talk,competition,career,social,trip,sports,culture,volunteering,other"`
+	Format       string   `query:"format" enum:"in_person,online,hybrid"`
+	City         string   `query:"city" maxLength:"60"`
+	Tracked      bool     `query:"tracked" doc:"Only the events the company follows"`
+	Stage        []string `query:"stage,explode" maxItems:"5" enum:"interested,contacted,negotiating,won,lost" doc:"Only the events the company follows at one of these stages (repeat the parameter)"`
+}
+
+type calendarOutput struct{ Body PipelineCalendar }
+
+func (h handler) calendar(ctx context.Context, in *listCompanyCalendarInput) (*calendarOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := CalendarQuery{From: in.From, To: in.To, Category: in.Category, Format: in.Format, City: in.City, Tracked: in.Tracked,
+		Stages: page.Set[Stage](in.Stage)}
+	if q.UniversityIDs, err = ids("query.university_id", in.UniversityID); err != nil {
+		return nil, err
+	}
+	if q.HostOrgIDs, err = ids("query.host_org_id", in.HostOrgID); err != nil {
+		return nil, err
+	}
+	c, err := h.svc.Calendar(ctx, a, httpx.ParseID(in.OrgID), q)
+	if err != nil {
+		return nil, err
+	}
+	return &calendarOutput{Body: calendarDTO(c)}, nil
+}
+
+// ids parses repeated UUID query values (422 naming loc for a malformed one).
+func ids(loc string, raw []string) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	for _, v := range raw {
+		id, err := httpx.OptID(loc, v)
+		if err != nil {
+			return nil, err
+		}
+		if id != nil && !slices.Contains(out, *id) {
+			out = append(out, *id)
+		}
+	}
+	return out, nil
+}
+
+// ---- exportPipelineItems
+
+type exportPipelineItemsInput struct {
+	OrgPath
+	Stage     []string `query:"stage,explode" maxItems:"5" enum:"interested,contacted,negotiating,won,lost" doc:"Stages (repeat the parameter); none: every stage"`
+	Assignee  string   `query:"assignee" enum:"me,none" doc:"me: assigned to the caller; none: without an assignee; absent: everyone's"`
+	HostOrgID string   `query:"host_org_id" format:"uuid" doc:"The records of one club or university"`
+	EventID   string   `query:"event_id" format:"uuid" doc:"The record of one event"`
+	Due       string   `query:"due" enum:"overdue,today,week" doc:"Open records whose next step is due (Europe/Istanbul)"`
+	Sort      string   `query:"sort" enum:"last_activity,next_step_on,event_starts_at" doc:"Order (default last_activity)"`
+}
+
+type exportOutput struct {
+	ContentType        string `header:"Content-Type"`
+	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control"`
+	Body               []byte
+}
+
+func (h handler) export(ctx context.Context, in *exportPipelineItemsInput) (*exportOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	host, err := httpx.OptID("query.host_org_id", in.HostOrgID)
+	if err != nil {
+		return nil, err
+	}
+	event, err := httpx.OptID("query.event_id", in.EventID)
+	if err != nil {
+		return nil, err
+	}
+	f, err := h.svc.Export(ctx, a, httpx.ParseID(in.OrgID), ListQuery{
+		Stages: page.Set[Stage](in.Stage), AssigneeMe: in.Assignee == "me", AssigneeNone: in.Assignee == "none",
+		HostOrgID: host, EventID: event, Due: Due(in.Due), Sort: Sort(in.Sort),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &exportOutput{ContentType: "text/csv; charset=utf-8", ContentDisposition: `attachment; filename="` + f.Name + `"`,
+		CacheControl: "no-store", Body: f.Body}, nil
 }

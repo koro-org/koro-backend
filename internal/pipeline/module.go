@@ -49,6 +49,13 @@
 //     rows; the erasure deletes the notes they wrote (the history keeps a
 //     note_deleted line by Koro) and clears them from every record and
 //     history row. The company's records stay.
+//   - Slice 2 (BE-287): the calendar (listCompanyCalendar: the public club
+//     and university events of a window of at most 62 days, read from the
+//     events module as the anonymous visitor, at most 500, with the
+//     company's record of each; whether the company bought at the event and
+//     whether packages are on sale only for its admins, orders.order.create),
+//     the CSV export of a list filter (at most 2000 records, no note text,
+//     audited) and the home page's count of due steps (Reminders).
 //   - Retention (design §4.5, K8): a closed record goes 24 months after
 //     its closing (pipeline_item_closed), an open one 24 months after its
 //     last activity (pipeline_item_stale); notes and history go with it.
@@ -76,8 +83,9 @@ const (
 	MaxNote     = 2000
 )
 
-// Service is the pipeline service: the eight operations of slice 1 (design
-// §5.1). Every method calls authz.Can first (05 §5.3).
+// Service is the pipeline service: the eight operations of slice 1 and the
+// calendar and the export of slice 2 (design §5.1; BE-286, BE-287). Every
+// method calls authz.Can first (05 §5.3).
 type Service interface {
 	// ListItems is listPipelineItems (pipeline.item.list).
 	ListItems(ctx context.Context, a authz.Actor, orgID uuid.UUID, q ListQuery) (ItemPage, error)
@@ -96,6 +104,21 @@ type Service interface {
 	AddNote(ctx context.Context, a authz.Actor, orgID, itemID uuid.UUID, in NoteInput) (EntryView, error)
 	// DeleteNote is deletePipelineNote (pipeline.note.delete).
 	DeleteNote(ctx context.Context, a authz.Actor, orgID, itemID, noteID uuid.UUID) error
+	// Calendar is listCompanyCalendar (pipeline.calendar.read; BE-287).
+	Calendar(ctx context.Context, a authz.Actor, orgID uuid.UUID, q CalendarQuery) (Calendar, error)
+	// Export is exportPipelineItems (pipeline.item.export; BE-287): the
+	// records of q as a CSV file.
+	Export(ctx context.Context, a authz.Actor, orgID uuid.UUID, q ListQuery) (ExportFile, error)
+}
+
+// Reminders is the home page's read of pipeline (stats' getOrgHomeSummary,
+// BE-287; 03 k40 pipeline_due): a count, no person. The service gates it
+// itself with pipeline.item.list.
+type Reminders interface {
+	// DueSteps counts the company's open records whose next step falls
+	// today or before (Europe/Istanbul) and that are the caller's or
+	// nobody's.
+	DueSteps(ctx context.Context, a authz.Actor, orgID uuid.UUID) (int, error)
 }
 
 // ListQuery is listPipelineItems (design §5.1). Exactly one of the
@@ -174,10 +197,12 @@ type Deps struct {
 	Clock       clock.Clock
 	Log         *slog.Logger
 
-	Events Events
-	Orgs   Orgs
-	Clubs  Clubs
-	Users  Users
+	Events    Events
+	Orgs      Orgs
+	Clubs     Clubs
+	Users     Users
+	Purchases Purchases // the calendar's sponsored mark (BE-287)
+	Offerings Offerings // the calendar's offerings mark (BE-287)
 }
 
 func (d Deps) validate() error {
@@ -188,7 +213,8 @@ func (d Deps) validate() error {
 	}{
 		{"Store", d.Store != nil}, {"Tx", d.Tx != nil}, {"Audit", d.Audit != nil}, {"Idempotency", d.Idempotency != nil},
 		{"Clock", d.Clock != nil}, {"Log", d.Log != nil}, {"Events", d.Events != nil}, {"Orgs", d.Orgs != nil},
-		{"Clubs", d.Clubs != nil}, {"Users", d.Users != nil},
+		{"Clubs", d.Clubs != nil}, {"Users", d.Users != nil}, {"Purchases", d.Purchases != nil},
+		{"Offerings", d.Offerings != nil},
 	} {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("pipeline.Deps.%s is missing", c.name))
@@ -220,7 +246,10 @@ func New(d Deps) (Module, error) {
 
 type service struct{ d Deps }
 
-var _ Service = (*service)(nil)
+var (
+	_ Service   = (*service)(nil)
+	_ Reminders = (*service)(nil)
+)
 
 // now is the service clock in the database's precision (microseconds).
 func (s *service) now() time.Time { return s.d.Clock.Now().UTC().Truncate(time.Microsecond) }

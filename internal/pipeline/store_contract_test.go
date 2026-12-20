@@ -222,6 +222,12 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (pipeline.Store, wo
 			{"event start after c", pipeline.ItemQuery{Sort: pipeline.SortEventStartsAt, After: ptr(pipeline.KeyOf(c, pipeline.SortEventStartsAt)), Limit: 10},
 				[]uuid.UUID{dd.ID}},
 			{"activity after c, limit 1", pipeline.ItemQuery{After: ptr(pipeline.KeyOf(c, pipeline.SortLastActivity)), Limit: 1}, []uuid.UUID{b.ID}},
+			// BE-287: the calendar's events and the home page's "mine or nobody's".
+			{"events", pipeline.ItemQuery{ItemFilter: pipeline.ItemFilter{EventIDs: []uuid.UUID{*a.EventID, *c.EventID, uuid.NewV7()}}, Limit: 10},
+				[]uuid.UUID{c.ID, a.ID}},
+			{"no event asked", pipeline.ItemQuery{ItemFilter: pipeline.ItemFilter{EventIDs: []uuid.UUID{}}, Limit: 10}, []uuid.UUID{}},
+			{"mine or nobody's", pipeline.ItemQuery{ItemFilter: pipeline.ItemFilter{Assignee: &pipeline.AssigneeFilter{UserID: by, OrNone: true}}, Limit: 10},
+				[]uuid.UUID{dd.ID, c.ID, a.ID}},
 		} {
 			if got := list(tc.q); !slices.Equal(got, tc.want) {
 				t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
@@ -233,6 +239,10 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (pipeline.Store, wo
 		}
 		if len(counts) != 2 || counts[pipeline.StageInterested] != 1 || counts[pipeline.StageContacted] != 1 {
 			t.Fatalf("counts = %v (stages ignored, host applied)", counts)
+		}
+		due, err := s.CountItemsByStage(ctx, co, pipeline.ItemFilter{Assignee: &pipeline.AssigneeFilter{UserID: them, OrNone: true}, DueBy: d(5)})
+		if err != nil || len(due) != 1 || due[pipeline.StageContacted] != 1 {
+			t.Fatalf("due counts = %v, %v (b only: c is closed, dd has no day, a is by's)", due, err)
 		}
 		if _, err := s.ListItems(ctx, uuid.Nil(), pipeline.ItemQuery{}); err == nil {
 			t.Fatal("ListItems without a company ran")

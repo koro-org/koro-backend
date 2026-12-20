@@ -198,4 +198,42 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 			t.Fatalf("fully refunded marked line = %+v, %v", lines, err)
 		}
 	})
+
+	// sponsored events (BE-287): among the asked events, those where the
+	// buyer holds a line of an order that was not cancelled (nor expired,
+	// nor refunded); another buyer's line and an event not asked are left
+	// out; no event asked answers none.
+	t.Run("sponsored events", func(t *testing.T) {
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		b, other, sl := w.buyer(t), w.buyer(t), w.seller(t)
+		live, gone, theirs, unasked := w.event(t, sl.org), w.event(t, sl.org), w.event(t, sl.org), w.event(t, sl.org)
+		insert := func(buyer buyerRef, ev uuid.UUID) fixture {
+			t.Helper()
+			f := newFixture(buyer, t0, []offeringRef{w.offering(t, sl)}, []sellerRef{sl})
+			f.lines[0].EventID = &ev
+			if err := s.InsertOrder(ctx, f.o, f.lines); err != nil {
+				t.Fatalf("InsertOrder: %v", err)
+			}
+			return f
+		}
+		insert(b, live)
+		insert(b, unasked)
+		insert(other, theirs)
+		c := insert(b, gone)
+		at, why := t0.Add(time.Hour), "vazgeçildi"
+		next := c.o
+		next.Status, next.CancelledAt, next.CancelReason = orders.StatusCancelled, &at, &why
+		if _, err := s.UpdateOrder(ctx, next, orders.StatusAwaitingPayment); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		got, err := s.SponsoredEvents(ctx, b.org, []uuid.UUID{live, gone, theirs})
+		if err != nil || len(got) != 1 || got[0] != live {
+			t.Fatalf("SponsoredEvents = %v, %v, want [%s]", got, err, live)
+		}
+		if got, err := s.SponsoredEvents(ctx, b.org, []uuid.UUID{}); err != nil || len(got) != 0 {
+			t.Fatalf("no event = %v, %v", got, err)
+		}
+	})
 }

@@ -179,3 +179,67 @@ func entryDTO(e EntryView) PipelineTimelineEntryDTO {
 	}
 	return out
 }
+
+// PipelineCalendarEventDTO is the public facts of a calendar event.
+type PipelineCalendarEventDTO struct {
+	EventID  string    `json:"event_id" format:"uuid"`
+	Slug     string    `json:"slug" doc:"The public page's slug"`
+	Title    string    `json:"title"`
+	Status   string    `json:"status" enum:"published,completed"`
+	StartsAt time.Time `json:"starts_at"`
+	EndsAt   time.Time `json:"ends_at"`
+	Category string    `json:"category"`
+	Format   string    `json:"format"`
+	City     string    `json:"city,omitempty"`
+	CoverURL string    `json:"cover_public_url,omitempty" doc:"The permanent public cover"`
+}
+
+// PipelineTrackingDTO is the company's record of a calendar event.
+type PipelineTrackingDTO struct {
+	ItemID     string             `json:"item_id" format:"uuid" doc:"getPipelineItem's record"`
+	Stage      string             `json:"stage" enum:"interested,contacted,negotiating,won,lost"`
+	Assignee   *PipelinePersonDTO `json:"assignee,omitempty"`
+	NextStepOn string             `json:"next_step_on,omitempty" format:"date"`
+	Overdue    bool               `json:"overdue" doc:"Open and the next step's day is before today (Europe/Istanbul)"`
+}
+
+// PipelineCalendarEntryDTO is one event of the company calendar with the
+// company's own marks.
+type PipelineCalendarEntryDTO struct {
+	Event            PipelineCalendarEventDTO `json:"event"`
+	Host             PipelineHostDTO          `json:"host" doc:"The organiser (claimed is not given here: getPipelineItem)"`
+	Tracking         *PipelineTrackingDTO     `json:"tracking,omitempty" doc:"Present when the company follows the event"`
+	Sponsored        *bool                    `json:"sponsored,omitempty" doc:"The company's admins only: it holds a line of a live order of the event"`
+	HasOpenOfferings *bool                    `json:"has_open_offerings,omitempty" doc:"The company's admins only: the marketplace sells a package of the event"`
+}
+
+// PipelineCalendar is the body of listCompanyCalendar.
+type PipelineCalendar struct {
+	From      string                     `json:"from" format:"date" doc:"The window's first day"`
+	To        string                     `json:"to" format:"date" doc:"The window's last day (included)"`
+	Items     []PipelineCalendarEntryDTO `json:"items" doc:"Soonest first"`
+	Truncated bool                       `json:"truncated" doc:"More events start in the window than the 500 listed: narrow it"`
+}
+
+func calendarDTO(c Calendar) PipelineCalendar {
+	out := PipelineCalendar{From: c.From.String(), To: c.To.String(), Truncated: c.Truncated,
+		Items: make([]PipelineCalendarEntryDTO, len(c.Items))}
+	for i, e := range c.Items {
+		ev := e.Event
+		d := PipelineCalendarEntryDTO{
+			Event: PipelineCalendarEventDTO{EventID: ev.ID.String(), Slug: ev.Slug, Title: ev.Title, Status: ev.Status,
+				StartsAt: ev.StartsAt.UTC(), EndsAt: ev.EndsAt.UTC(), Category: ev.Category, Format: ev.Format, City: ev.City,
+				CoverURL: ev.CoverURL},
+			Host: hostDTO(e.Host), Sponsored: e.Sponsored, HasOpenOfferings: e.HasOfferings,
+		}
+		if t := e.Tracking; t != nil {
+			d.Tracking = &PipelineTrackingDTO{ItemID: t.ItemID.String(), Stage: string(t.Stage), Assignee: personDTO(t.Assignee),
+				Overdue: t.Overdue}
+			if t.NextStepOn != nil {
+				d.Tracking.NextStepOn = t.NextStepOn.String()
+			}
+		}
+		out.Items[i] = d
+	}
+	return out
+}

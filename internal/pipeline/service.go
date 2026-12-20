@@ -59,25 +59,32 @@ func noteResource(id, orgID uuid.UUID, author *uuid.UUID) authz.Resource {
 // nothing (403 orgs.org_suspended), a closed one is not found. A company
 // pending review may prepare its records.
 func (s *service) company(ctx context.Context, orgID uuid.UUID, write bool) error {
+	_, err := s.companyOrg(ctx, orgID, write)
+	return err
+}
+
+// companyOrg is company returning the company's row (the calendar's gate
+// of the commerce marks takes its kind and status).
+func (s *service) companyOrg(ctx context.Context, orgID uuid.UUID, write bool) (orgs.OrgSummary, error) {
 	o, err := s.d.Orgs.Get(ctx, orgID)
 	switch {
 	case errors.Is(err, orgs.ErrNotFound):
-		return ErrNotFound
+		return orgs.OrgSummary{}, ErrNotFound
 	case err != nil:
-		return err
+		return orgs.OrgSummary{}, err
 	case o.Kind != orgs.KindCompany:
-		return ErrNotFound
+		return orgs.OrgSummary{}, ErrNotFound
 	}
 	if !write {
-		return nil
+		return o, nil
 	}
 	switch o.Status {
 	case orgs.StatusSuspended:
-		return orgs.ErrOrgSuspended
+		return orgs.OrgSummary{}, orgs.ErrOrgSuspended
 	case orgs.StatusClosed:
-		return ErrNotFound
+		return orgs.OrgSummary{}, ErrNotFound
 	}
-	return nil
+	return o, nil
 }
 
 // auditEvent is the audit record of a write: codes and IDs only (design §7).

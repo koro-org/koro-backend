@@ -8220,7 +8220,7 @@ components:
           $ref: "#/components/schemas/RangeDTO"
           description: "The period of metrics: the last 30 days, today included (Europe/Istanbul)"
         todos:
-          description: "The to-do items of the org's kind that the caller may work, in the order to show; each is gated by the list action of its module and missing without it. A count of 0 means nothing to do (hide the row); an empty list means no work the caller may see. club: membership_requests (orgs.member.list), event_suggestions (ingest.suggestion.list), orders_to_deliver (orders.line.list_sales), payout_account_missing (catalog.offering.list_org and parties.payee.list); company: orders_awaiting_payment, deliveries_to_confirm (orders.order.list); university: offering_approvals (catalog.offering.university_decide), club_claims (directory.club_claim.list, the representative's queue)"
+          description: "The to-do items of the org's kind that the caller may work, in the order to show; each is gated by the list action of its module and missing without it. A count of 0 means nothing to do (hide the row); an empty list means no work the caller may see. club: membership_requests (orgs.member.list), event_suggestions (ingest.suggestion.list), orders_to_deliver (orders.line.list_sales), payout_account_missing (catalog.offering.list_org and parties.payee.list); company: orders_awaiting_payment, deliveries_to_confirm (orders.order.list), pipeline_due (pipeline.item.list: the open follow-up records whose next step is today or before, the caller's or nobody's); university: offering_approvals (catalog.offering.university_decide), club_claims (directory.club_claim.list, the representative's queue)"
           items:
             $ref: "#/components/schemas/HomeTodoDTO"
           type: array
@@ -8237,7 +8237,7 @@ components:
           minimum: 0
           type: integer
         key:
-          description: "membership_requests: join requests awaiting a decision; event_suggestions: upcoming imported events waiting for the club (listClubImportedEvents); orders_to_deliver: orders on the club's offerings paid or in fulfilment; payout_account_missing: 1 when the club has an offering (drafts included) and no payee that can be paid now (active, with an approved bank account), else 0; orders_awaiting_payment: the company's orders awaiting payment; deliveries_to_confirm: lines of the company's orders marked delivered by the seller, awaiting the company's confirmation or dispute; offering_approvals: offerings of the university's clubs awaiting its decision; club_claims: claims of its clubs its representative decides"
+          description: "membership_requests: join requests awaiting a decision; event_suggestions: upcoming imported events waiting for the club (listClubImportedEvents); orders_to_deliver: orders on the club's offerings paid or in fulfilment; payout_account_missing: 1 when the club has an offering (drafts included) and no payee that can be paid now (active, with an approved bank account), else 0; orders_awaiting_payment: the company's orders awaiting payment; deliveries_to_confirm: lines of the company's orders marked delivered by the seller, awaiting the company's confirmation or dispute; pipeline_due: the company's open follow-up records (Takip) whose next step falls today or before (Europe/Istanbul), assigned to the caller or to nobody; offering_approvals: offerings of the university's clubs awaiting its decision; club_claims: claims of its clubs its representative decides"
           enum:
             - membership_requests
             - event_suggestions
@@ -8245,6 +8245,7 @@ components:
             - payout_account_missing
             - orders_awaiting_payment
             - deliveries_to_confirm
+            - pipeline_due
             - offering_approvals
             - club_claims
           type: string
@@ -13543,6 +13544,93 @@ components:
           $ref: "#/components/schemas/ReauthDTO"
           description: "Re-authentication proof (03 §6.2): password, or totp_code on a TOTP account"
       type: object
+    PipelineCalendar:
+      additionalProperties: false
+      properties:
+        from:
+          description: The window's first day
+          format: date
+          type: string
+        items:
+          description: Soonest first
+          items:
+            $ref: "#/components/schemas/PipelineCalendarEntryDTO"
+          type: array
+        to:
+          description: The window's last day (included)
+          format: date
+          type: string
+        truncated:
+          description: "More events start in the window than the 500 listed: narrow it"
+          type: boolean
+      required:
+        - from
+        - to
+        - items
+        - truncated
+      type: object
+    PipelineCalendarEntryDTO:
+      additionalProperties: false
+      properties:
+        event:
+          $ref: "#/components/schemas/PipelineCalendarEventDTO"
+        has_open_offerings:
+          description: "The company's admins only: the marketplace sells a package of the event"
+          type: boolean
+        host:
+          $ref: "#/components/schemas/PipelineHostDTO"
+          description: "The organiser (claimed is not given here: getPipelineItem)"
+        sponsored:
+          description: "The company's admins only: it holds a line of a live order of the event"
+          type: boolean
+        tracking:
+          $ref: "#/components/schemas/PipelineTrackingDTO"
+          description: Present when the company follows the event
+      required:
+        - event
+        - host
+      type: object
+    PipelineCalendarEventDTO:
+      additionalProperties: false
+      properties:
+        category:
+          type: string
+        city:
+          type: string
+        cover_public_url:
+          description: The permanent public cover
+          type: string
+        ends_at:
+          format: date-time
+          type: string
+        event_id:
+          format: uuid
+          type: string
+        format:
+          type: string
+        slug:
+          description: The public page's slug
+          type: string
+        starts_at:
+          format: date-time
+          type: string
+        status:
+          enum:
+            - published
+            - completed
+          type: string
+        title:
+          type: string
+      required:
+        - event_id
+        - slug
+        - title
+        - status
+        - starts_at
+        - ends_at
+        - category
+        - format
+      type: object
     PipelineEventDTO:
       additionalProperties: false
       properties:
@@ -13815,6 +13903,34 @@ components:
         - system
         - can_delete
         - created_at
+      type: object
+    PipelineTrackingDTO:
+      additionalProperties: false
+      properties:
+        assignee:
+          $ref: "#/components/schemas/PipelinePersonDTO"
+        item_id:
+          description: getPipelineItem's record
+          format: uuid
+          type: string
+        next_step_on:
+          format: date
+          type: string
+        overdue:
+          description: Open and the next step's day is before today (Europe/Istanbul)
+          type: boolean
+        stage:
+          enum:
+            - interested
+            - contacted
+            - negotiating
+            - won
+            - lost
+          type: string
+      required:
+        - item_id
+        - stage
+        - overdue
       type: object
     PipelineUniversityDTO:
       additionalProperties: false
@@ -42943,6 +43059,248 @@ paths:
         - ledger
       x-koro-action: ledger.payout.read
       x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/pipeline/calendar:
+    get:
+      description: "The public, published (or completed) events of clubs and universities that start between from and to (days in Europe/Istanbul, both included; from defaults to today, to to from + 41 days; at most 62 days, 422 otherwise), soonest first: what a visitor sees, never a draft, a members' or a university-only event. university_id and host_org_id (repeatable, ORed within, intersected together), category, format and city narrow the events like listEvents; tracked=true keeps the events the company follows, stage (repeatable) those it follows at one of the stages. Each event carries its organiser's public card and, when the company follows it, tracking (the record, its stage, assignee and next step day). sponsored (the company holds a line of an order of the event that was not cancelled, did not expire and was not refunded) and has_open_offerings (the marketplace sells a package of the event) come only to the company's admins (those who may buy: orders.order.create), never null otherwise. No cursor: at most 500 events, truncated=true when more start in the window (narrow it by university or category). Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: listCompanyCalendar
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: First day (YYYY-MM-DD, Europe/Istanbul); default today
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: First day (YYYY-MM-DD, Europe/Istanbul); default today
+            format: date
+            maxLength: 10
+            type: string
+        - description: Last day, included (YYYY-MM-DD); default from + 41 days; at most 62 days
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: Last day, included (YYYY-MM-DD); default from + 41 days; at most 62 days
+            format: date
+            maxLength: 10
+            type: string
+        - description: "University IDs: the university's own org and its clubs (repeat the parameter)"
+          explode: true
+          in: query
+          name: university_id
+          schema:
+            description: "University IDs: the university's own org and its clubs (repeat the parameter)"
+            items:
+              format: uuid
+              type: string
+            maxItems: 20
+            type: array
+        - description: "Organiser org IDs: clubs or universities (repeat the parameter)"
+          explode: true
+          in: query
+          name: host_org_id
+          schema:
+            description: "Organiser org IDs: clubs or universities (repeat the parameter)"
+            items:
+              format: uuid
+              type: string
+            maxItems: 20
+            type: array
+        - explode: false
+          in: query
+          name: category
+          schema:
+            enum:
+              - workshop
+              - talk
+              - competition
+              - career
+              - social
+              - trip
+              - sports
+              - culture
+              - volunteering
+              - other
+            type: string
+        - explode: false
+          in: query
+          name: format
+          schema:
+            enum:
+              - in_person
+              - online
+              - hybrid
+            type: string
+        - explode: false
+          in: query
+          name: city
+          schema:
+            maxLength: 60
+            type: string
+        - description: Only the events the company follows
+          explode: false
+          in: query
+          name: tracked
+          schema:
+            description: Only the events the company follows
+            type: boolean
+        - description: Only the events the company follows at one of these stages (repeat the parameter)
+          explode: true
+          in: query
+          name: stage
+          schema:
+            description: Only the events the company follows at one of these stages (repeat the parameter)
+            items:
+              enum:
+                - interested
+                - contacted
+                - negotiating
+                - won
+                - lost
+              type: string
+            maxItems: 5
+            type: array
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineCalendar"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List the company's event calendar
+      tags:
+        - pipeline
+      x-koro-action: pipeline.calendar.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/pipeline/export:
+    get:
+      description: "The records of listPipelineItems' filters (stage, assignee, host_org_id, event_id, due, sort) as a CSV file for spreadsheets: UTF-8 with a byte order mark, ';' between cells, CRLF line ends, one header row (Turkish), dates as DD.MM.YYYY [HH:MM] in Europe/Istanbul; a cell that starts with =, +, -, @, tab or carriage return gets a leading apostrophe. Notes are never exported; people are shown as first name and last initial. At most 2000 records: a filter that matches more is 422 pipeline.export_too_large. The file name is koro-takip-YYYY-MM-DD.csv. Every export is audited with its row count and filters. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: exportPipelineItems
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: "Stages (repeat the parameter); none: every stage"
+          explode: true
+          in: query
+          name: stage
+          schema:
+            description: "Stages (repeat the parameter); none: every stage"
+            items:
+              enum:
+                - interested
+                - contacted
+                - negotiating
+                - won
+                - lost
+              type: string
+            maxItems: 5
+            type: array
+        - description: "me: assigned to the caller; none: without an assignee; absent: everyone's"
+          explode: false
+          in: query
+          name: assignee
+          schema:
+            description: "me: assigned to the caller; none: without an assignee; absent: everyone's"
+            enum:
+              - me
+              - none
+            type: string
+        - description: The records of one club or university
+          explode: false
+          in: query
+          name: host_org_id
+          schema:
+            description: The records of one club or university
+            format: uuid
+            type: string
+        - description: The record of one event
+          explode: false
+          in: query
+          name: event_id
+          schema:
+            description: The record of one event
+            format: uuid
+            type: string
+        - description: Open records whose next step is due (Europe/Istanbul)
+          explode: false
+          in: query
+          name: due
+          schema:
+            description: Open records whose next step is due (Europe/Istanbul)
+            enum:
+              - overdue
+              - today
+              - week
+            type: string
+        - description: Order (default last_activity)
+          explode: false
+          in: query
+          name: sort
+          schema:
+            description: Order (default last_activity)
+            enum:
+              - last_activity
+              - next_step_on
+              - event_starts_at
+            type: string
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: The CSV file
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Content-Disposition:
+              schema:
+                type: string
+            Content-Type:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Export the company's follow-up records as CSV
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.export
+      x-koro-rate-limit: export
       x-koro-surface: org
   /api/v1/orgs/{org_id}/pipeline/items:
     get:

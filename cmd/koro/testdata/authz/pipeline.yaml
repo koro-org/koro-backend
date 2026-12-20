@@ -1,4 +1,4 @@
-# Authz matrix of the pipeline module (03 §5.26 doc patch; BE-286, design sirket-takvim-takip-2026-12-21 §5). 8 operations
+# Authz matrix of the pipeline module (03 §5.26 doc patch; BE-286, BE-287, design sirket-takvim-takip-2026-12-21 §5). 10 operations
 # × 18 personas + variants. A company's follow-up records live on its org surface (/orgs/{org_id}/pipeline/…): the
 # recruiter (company_member: cmm S) and the company_admin/owner (cma S) of company_a; company_b's admin
 # (other_company_member) on company_b's. Members of another org (the counterpart club_a's admin included) and everyone
@@ -9,7 +9,8 @@
 # pipeline_item_a is company_a's record of event_b opened by company_admin, pipeline_item_own its club-level record of
 # club_a opened by company_member, pipeline_item_b company_b's record of event_a; pipeline_note_a (by company_admin)
 # and pipeline_note_own (by company_member) are notes of pipeline_item_a. The records' ETag is "1hmhuo3hji000"
-# (updated_at 2026-10-01). pipeline.calendar.read and pipeline.item.export are BE-287's operations.
+# (updated_at 2026-10-01). listCompanyCalendar and exportPipelineItems (BE-287): the same surface rule; the commerce
+# marks of the calendar (admins only) and the CSV's content are the service's tests.
 version: 1
 groups:
   # signed-in users who are neither members of company_a nor platform staff (company_a's surface: 404).
@@ -21,10 +22,6 @@ groups:
   # signed-in users without a platform role (a missing org has no members: 404).
   pl_no_platform_role: [user_unverified, student, student_minor, club_member, club_admin, other_club_admin, event_staff,
                         university_rep, company_member, company_admin, other_company_member]
-
-pending_actions:
-  - pipeline.calendar.read # BE-287: listCompanyCalendar
-  - pipeline.item.export   # BE-287: exportPipelineItems (CSV)
 
 operations:
   listPipelineItems:
@@ -166,3 +163,48 @@ operations:
       - name: other_company
         path_params: { org_id: company_b }
         expect: { anonymous: 401, other_company_member: 404, "@pl_not_company_b": 404, "@platform_staff": 403 }
+
+  listCompanyCalendar:
+    method: GET
+    path: /api/v1/orgs/{org_id}/pipeline/calendar
+    action: pipeline.calendar.read
+    path_params: { org_id: company_a }
+    expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: company_b
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 200, "@pl_not_company_b": 404, "@platform_staff": 403 }
+      - name: filters
+        query: { from: "2026-10-01", to: "2026-11-30", tracked: "true", stage: interested, category: career }
+        expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: window_too_long
+        query: { from: "2026-10-01", to: "2026-12-31" }
+        note: over 62 days is 422 after the authorisation (03 §7.2)
+        expect: { anonymous: 401, company_member: 422, company_admin: 422, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: club_org
+        path_params: { org_id: club_a }
+        note: club_a's members see the surface but hold no company role (403)
+        expect: { anonymous: 401, "@outsiders_a": 404, club_member: 403, club_admin: 403, "@platform_staff": 403 }
+      - name: unknown_org
+        path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000e1" }
+        expect: { anonymous: 401, "@pl_no_platform_role": 404, "@platform_staff": 403 }
+
+  exportPipelineItems:
+    method: GET
+    path: /api/v1/orgs/{org_id}/pipeline/export
+    action: pipeline.item.export
+    path_params: { org_id: company_a }
+    expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: company_b
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 200, "@pl_not_company_b": 404, "@platform_staff": 403 }
+      - name: filters
+        query: { stage: interested, assignee: me, due: week, sort: next_step_on }
+        expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: club_org
+        path_params: { org_id: club_a }
+        expect: { anonymous: 401, "@outsiders_a": 404, club_member: 403, club_admin: 403, "@platform_staff": 403 }
+      - name: unknown_org
+        path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000e1" }
+        expect: { anonymous: 401, "@pl_no_platform_role": 404, "@platform_staff": 403 }

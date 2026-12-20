@@ -40,6 +40,10 @@ Bu repo Koro'nun Go backend'idir (tek modül `koro`, tek binary `cmd/koro`). Tic
   yeni hesap üretmez; operatörün aktif varsayılan hesap bırakmama tercihi ve mevcut platform tarafının unvanı/statüsü korunur.
   Boş hesap tablosuyla ilk kurulumda Model A demo siparişinin ödeme talimatı açılır. Model C doğrudan talimatı ayrıca onaylı payee banka hesabı gerektirir;
   seed payee banka hesabı, ödeme/dekont, defter veya fatura geçmişi üretmez. Prod tahsilat hesabı normal dört göz API akışından kurulur.
+- Sunum senaryoları (BE-283, en sona eklenir; önceki satırlar değişmez): `demo.kapi@example.test` (öğrenci, ana kulübün
+  "Söyleşi: …" etkinliğinde `scanner` kapı görevlisi), demo tahsilat hesabında iki eşleşmemiş havale (biri `KRDEM00000`
+  kodu ve tutarıyla), `STORAGE_PROVIDER=s3` ise `demo.belge1/2@example.test` için karantinaya yüklenmiş bekleyen öğrenci
+  belgesi (tarama files'ın `rescan_pending` işiyle, ≤ 10 dk; seed dosyayı asla temiz işaretlemez).
 - Uçtan uca duman testi: `cmd/koro/smoke_integration_test.go` (`TestSmoke_ClubFirstPilotFlow`, `make test-integration`).
 
 ## Kod kuralları (özet; ayrıntı 05)

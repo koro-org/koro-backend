@@ -23,7 +23,7 @@ import (
 // part is the kind's base plus the row's ordinal (demoID).
 var kinds = []string{"user", "role", "edu", "org", "member", "ent", "usage", "segment", "event", "form", "formver",
 	"reg", "ticket", "checkin", "post", "notice", "party", "payee", "service", "offering", "policy", "order", "line", "commerce_ent", "collection",
-	"contact", "conversation", "message", "dispatch"}
+	"contact", "conversation", "message", "dispatch", "file", "transfer"}
 
 // istanbul is the zone of the demo's local times (events at 18:00).
 var istanbul = func() *time.Location {

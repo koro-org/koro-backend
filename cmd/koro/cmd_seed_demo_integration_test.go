@@ -52,6 +52,9 @@ func TestSeedDemo_Idempotent(t *testing.T) {
 	t.Parallel()
 	d := testutil.NewDB(t)
 	environ := seedEnviron(t, d)
+	// BE-283: no object storage here, so no student document is planned
+	// (db/seed's presentation tests stage them in memory).
+	environ["STORAGE_PROVIDER"] = "mem"
 	seedCmd(t, environ, "reference")
 	summary := func(out string) (int, int) {
 		t.Helper()
@@ -70,6 +73,9 @@ func TestSeedDemo_Idempotent(t *testing.T) {
 	}
 	if bytes.Contains([]byte(out), []byte(demoPassword)) {
 		t.Fatal("the output shows the password")
+	}
+	if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(seed.DoorEmail) + ` +student, door scanner \(Söyleşi: `).MatchString(out) {
+		t.Fatalf("the door worker (BE-283) is not listed:\n%s", out)
 	}
 	tables := []string{"users", "organizations", "clubs", "org_members", "student_profiles", "events", "event_registrations",
 		"registration_tickets", "event_checkins", "posts", "post_reactions", "segments", "entitlements", "platform_role_assignments"}

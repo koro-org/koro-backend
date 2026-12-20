@@ -20,6 +20,7 @@ import (
 	"koro/internal/platform/db"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/passwd"
+	"koro/internal/platform/storage"
 )
 
 // demoMinPassword is the shortest -password of `seed demo` (BE-282, user
@@ -64,12 +65,50 @@ func runSeedDemo(ctx context.Context, args []string, environ map[string]string, 
 		return err
 	}
 	defer database.Close()
+	var notes []string
+	if plan.HasDocuments() {
+		// BE-283: the pending student documents go to the quarantine bucket
+		// like a browser upload; the files module's rescan_pending job scans
+		// them. A storage failure only leaves them out of this run.
+		objects, oerr := demoObjects(environ)
+		if oerr == nil {
+			oerr = seed.StageDocuments(ctx, database.Pool, objects, plan)
+		}
+		if oerr != nil {
+			notes = append(notes, "student documents not uploaded: "+oerr.Error())
+		}
+	}
 	res, err := seed.Apply(ctx, database.Pool, plan)
 	if err != nil {
 		return err
 	}
+	res.Notes = slices.Concat(notes, res.Notes)
 	printDemo(stdout, plan, res, *password != "")
 	return nil
+}
+
+// demoObjects is the object storage of the demo's student documents
+// (BE-283): the S3 adapter of STORAGE_PROVIDER=s3, built as the files
+// module builds it. The in-memory provider keeps nothing between
+// processes, so it stores no document.
+func demoObjects(environ map[string]string) (seed.ObjectPutter, error) {
+	cfg, err := config.LoadSeed(environ)
+	if err != nil {
+		return nil, err
+	}
+	sc := cfg.Platform.Storage
+	if sc.Provider != config.StorageProviderS3 {
+		return nil, fmt.Errorf("STORAGE_PROVIDER=%s keeps no object", sc.Provider)
+	}
+	s3, err := storage.NewS3(storage.Config{
+		Endpoint: sc.Endpoint, PresignEndpoint: sc.PresignEndpoint, Region: sc.Region,
+		AccessKey: sc.AccessKey.Reveal(), SecretKey: sc.SecretKey.Reveal(),
+		PathStyle: sc.PathStyle, Timeout: sc.Timeout, Clock: clock.Real(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("object storage: %w", err)
+	}
+	return s3, nil
 }
 
 // runSeedDemoParams runs `koro seed demo-params [-seed N]` (BE-171): it
@@ -139,7 +178,11 @@ func buildDemoPlan(ctx context.Context, environ map[string]string, logw io.Write
 	ref, err := loadSeedReference(ctx, database.Pool)
 	if err == nil {
 		var plan *seed.Plan
-		if plan, err = seed.Build(ref, seed.Options{Now: clk.Now(), Seed: rnd, PasswordHash: hash, Tickets: tickets}); err == nil {
+		o := seed.Options{Now: clk.Now(), Seed: rnd, PasswordHash: hash, Tickets: tickets}
+		if cfg.Platform.Storage.Provider == config.StorageProviderS3 {
+			o.QuarantineBucket = cfg.Platform.Storage.BucketQuarantine // BE-283: pending student documents
+		}
+		if plan, err = seed.Build(ref, o); err == nil {
 			return plan, database, nil
 		}
 	}
@@ -204,7 +247,14 @@ func printDemo(stdout io.Writer, plan *seed.Plan, res seed.Result, withPassword 
 	_, _ = fmt.Fprintf(stdout, "demo seed: %d rows inserted, %d already there\n", inserted, existing)
 	counts := plan.Counts()
 	for _, table := range slices.Sorted(maps.Keys(counts)) {
-		_, _ = fmt.Fprintf(stdout, "  %-28s %5d planned, %5d inserted\n", table, counts[table], res.Inserted[table])
+		_, _ = fmt.Fprintf(stdout, "  %-28s %5d planned, %5d inserted", table, counts[table], res.Inserted[table])
+		if n := res.Skipped[table]; n > 0 {
+			_, _ = fmt.Fprintf(stdout, ", %d skipped", n)
+		}
+		_, _ = fmt.Fprintln(stdout)
+	}
+	for _, n := range res.Notes {
+		_, _ = fmt.Fprintf(stdout, "note: %s\n", n)
 	}
 	pw := "no password: use the password reset"
 	if withPassword {

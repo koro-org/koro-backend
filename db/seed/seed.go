@@ -29,6 +29,11 @@
 // unpaid orders and their pending/revoked rights. A synthetic default Koro
 // collection account is initialized only when it cannot replace operator
 // choices; payee bank accounts and paid histories require separate setup.
+// The presentation scenarios (BE-283, presentation.go) come last: a door
+// worker (DoorEmail), two unmatched incoming transfers on the demo
+// collection account, and, when the quarantine bucket is known, two
+// pending student documents uploaded like a browser upload (StageDocuments)
+// and scanned by the files module's own job.
 package seed
 
 import (
@@ -96,6 +101,11 @@ type Options struct {
 	PasswordHash string
 	// Tickets derives the ticket tokens (CRYPTO_TOKEN_KEYS).
 	Tickets events.TicketKeys
+	// QuarantineBucket is the files module's quarantine bucket
+	// (S3_BUCKET_QUARANTINE). Set, the plan holds the pending student
+	// documents (BE-283), which StageDocuments uploads there before Apply;
+	// "" plans none.
+	QuarantineBucket string
 }
 
 // Demo names the rows a demo or a test starts from.
@@ -116,6 +126,7 @@ type Demo struct {
 	DispatchID          uuid.UUID // the completed dispatch of CompanyOrgID's targeted post (BE-179)
 	SensitiveClubOrgIDs []uuid.UUID
 	Commerce            CommerceDemo
+	Presentation        PresentationDemo // BE-283
 }
 
 // Account is a well-known demo account and what it is for. NoPassword
@@ -136,6 +147,11 @@ type Plan struct {
 	// collection is conditional setup after Rows; its candidate rows are
 	// included in Strings and Counts, and never replace operator records.
 	collection *collectionPlan
+	// transfers and docs are conditional as well (BE-283): the incoming
+	// transfers need the approved demo collection account, the student
+	// documents their staged objects (StageDocuments).
+	transfers *transferPlan
+	docs      *documentPlan
 }
 
 // StudentCount is the number of demo students (BE-033: at least 300).
@@ -171,5 +187,8 @@ func Build(ref Reference, o Options) (*Plan, error) {
 		return nil, err
 	}
 	b.collectionAccount()
+	if err := b.presentation(); err != nil {
+		return nil, err
+	}
 	return b.p, nil
 }

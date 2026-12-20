@@ -20,6 +20,7 @@ func TestSeedDemo_CollectionPaymentInstructions(t *testing.T) {
 	t.Parallel()
 	d := testutil.NewDB(t)
 	env := seedEnviron(t, d)
+	env["STORAGE_PROVIDER"] = "mem" // no object storage: no student document (BE-283)
 	seedCmd(t, env, "reference")
 	seedCmd(t, env, "demo", "-password", demoPassword)
 	seedCmd(t, env, "demo", "-password", demoPassword)
@@ -64,9 +65,14 @@ func TestSeedDemo_CollectionPaymentInstructions(t *testing.T) {
 	if problem["code"] != "parties.no_approved_account" {
 		t.Fatalf("Model C separate account requirement: %v", problem)
 	}
-	for _, table := range []string{"payee_bank_accounts", "payments", "incoming_bank_transfers", "ledger_transactions", "ledger_entries", "invoices"} {
+	for _, table := range []string{"payee_bank_accounts", "payments", "ledger_transactions", "ledger_entries", "invoices"} {
 		if err := d.Pool.QueryRow(t.Context(), "SELECT count(*) FROM "+table).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("unexpected %s history: %d (%v)", table, n, err)
 		}
+	}
+	// BE-283: two transfers wait for finance on the demo account; none is matched.
+	if err := d.Pool.QueryRow(t.Context(), `SELECT count(*) FROM incoming_bank_transfers
+ WHERE status = 'unmatched' AND matched_order_id IS NULL`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("demo transfers: %d (%v)", n, err)
 	}
 }

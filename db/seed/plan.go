@@ -109,8 +109,21 @@ func (p *Plan) Counts() map[string]int {
 }
 
 func (p *Plan) plannedRows() []Row {
-	if p.collection == nil {
-		return p.Rows
+	out := p.Rows
+	if p.collection == nil && p.transfers == nil && p.docs == nil {
+		return out
 	}
-	return append(append([]Row(nil), p.Rows...), p.collection.rows...)
+	out = append([]Row(nil), out...)
+	if p.collection != nil {
+		out = append(out, p.collection.rows...)
+	}
+	if p.transfers != nil {
+		out = append(out, p.transfers.rows...)
+	}
+	if p.docs != nil {
+		for _, d := range p.docs.items {
+			out = append(out, d.file, d.edu)
+		}
+	}
+	return out
 }

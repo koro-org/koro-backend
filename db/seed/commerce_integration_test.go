@@ -45,7 +45,7 @@ func TestSeedDemo_CommerceIdempotent(t *testing.T) {
 			t.Fatalf("%s: %d, want %d (%v)", query, got, want, err)
 		}
 	}
-	count(`SELECT count(*) FROM users WHERE signup_persona = 'student'`, seed.StudentCount)
+	count(`SELECT count(*) FROM users WHERE signup_persona = 'student'`, seed.StudentCount+1) // + the BE-283 door worker
 	count(`SELECT count(*) FROM users u JOIN platform_role_assignments r ON r.user_id = u.id
 		WHERE u.password_hash IS NOT NULL`, 0)
 	count(`SELECT count(*) FROM legal_parties WHERE status = 'verified' AND tax_no IS NOT NULL
@@ -96,10 +96,12 @@ func TestSeedDemo_CommerceIdempotent(t *testing.T) {
 		AND e.quantity_total = 5 AND e.quantity_used = 0 AND e.activated_at IS NULL
 		AND ((o.status = 'awaiting_payment' AND e.status = 'pending' AND l.fulfillment_status = 'not_applicable')
 		 OR (o.status = 'expired' AND e.status = 'revoked' AND e.revoked_at = o.expires_at AND l.fulfillment_status = 'cancelled'))`, 2)
-	for _, table := range []string{"payee_bank_accounts", "payments", "incoming_bank_transfers",
+	for _, table := range []string{"payee_bank_accounts", "payments",
 		"ledger_transactions", "ledger_entries", "invoices", "outbox"} {
 		count("SELECT count(*) FROM "+table, 0)
 	}
+	// BE-283: only unmatched transfers waiting for finance, no money moved.
+	count(`SELECT count(*) FROM incoming_bank_transfers WHERE status = 'unmatched' AND matched_order_id IS NULL`, 2)
 
 	snapshot := func() map[string]string {
 		t.Helper()

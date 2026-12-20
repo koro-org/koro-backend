@@ -169,8 +169,9 @@ func TestSeedDemo_CollectionExistingSetup(t *testing.T) {
      WHERE a.is_default AND a.status = 'active' AND p.title = 'ÖRNEK Mevcut platform' AND p.status = 'draft'`).Scan(&n); err != nil || n != 1 {
 					t.Fatalf("existing platform preserved/reused = %d (%v)", n, err)
 				}
-				if added, _ := result.Total(); added != 1 {
-					t.Fatalf("new account only: %d inserted", added)
+				// The new demo account, and the BE-283 transfers recorded on it.
+				if added, _ := result.Total(); added != 1+p.Counts()["incoming_bank_transfers"] {
+					t.Fatalf("new account and its demo transfers only: %d inserted", added)
 				}
 			}
 		})

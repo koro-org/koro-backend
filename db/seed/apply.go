@@ -26,6 +26,11 @@ type Stmt struct {
 type Result struct {
 	Inserted map[string]int
 	Existing map[string]int
+	// Skipped counts the conditional rows that were not written because
+	// their precondition does not hold (BE-283: no approved demo collection
+	// account, student documents not staged); Notes says why.
+	Skipped map[string]int
+	Notes   []string
 }
 
 // Total returns the inserted and existing row counts.
@@ -45,7 +50,7 @@ func (r Result) Total() (inserted, existing int) {
 // and never touches what the demo users changed since. Conditional collection
 // setup may approve only the pending account it inserts in this transaction.
 func Apply(ctx context.Context, pool *pgxpool.Pool, p *Plan) (Result, error) {
-	res := Result{Inserted: map[string]int{}, Existing: map[string]int{}}
+	res := Result{Inserted: map[string]int{}, Existing: map[string]int{}, Skipped: map[string]int{}}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('koro.seed.demo'))`); err != nil {
 			return fmt.Errorf("seed: lock: %w", err)
@@ -80,7 +85,17 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, p *Plan) (Result, error) {
 			}
 		}
 		if p.collection != nil {
-			return p.collection.apply(ctx, tx, &res)
+			if err := p.collection.apply(ctx, tx, &res); err != nil {
+				return err
+			}
+		}
+		if p.transfers != nil {
+			if err := p.transfers.apply(ctx, tx, &res); err != nil {
+				return err
+			}
+		}
+		if p.docs != nil {
+			return p.docs.apply(ctx, tx, &res)
 		}
 		return nil
 	})

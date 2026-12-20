@@ -256,6 +256,7 @@ type container struct {
 	orders       ordersWiring       // L10
 	ledger       ledgerWiring       // L11
 	billing      billingWiring      // L11
+	pipeline     pipelineWiring     // L11 (BE-286: reads events, directory, orgs, identity)
 	payments     paymentsWiring     // L12
 	kvkk         kvkkWiring         // L13
 	stats        statsWiring        // L13 (BE-163: reads every lower layer)
@@ -327,7 +328,7 @@ type moduleEntry struct {
 	w     moduleWiring
 }
 
-// modules returns the 25 feature modules in the layer order of 01 §5.1
+// modules returns the 26 feature modules in the layer order of 01 §5.1
 // (lower layers first). The order is the build, task and route order.
 func (c *container) modules() []moduleEntry {
 	return []moduleEntry{
@@ -351,6 +352,7 @@ func (c *container) modules() []moduleEntry {
 		{"orders", 10, &c.orders},
 		{"ledger", 11, &c.ledger},
 		{"billing", 11, &c.billing},
+		{"pipeline", 11, &c.pipeline},
 		{"payments", 12, &c.payments},
 		{"kvkk", 13, &c.kvkk},
 		{"stats", 13, &c.stats},

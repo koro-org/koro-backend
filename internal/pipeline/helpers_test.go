@@ -1,0 +1,341 @@
+package pipeline_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+	"uuid"
+
+	"koro/internal/audit/audittest"
+	"koro/internal/authz"
+	"koro/internal/authz/authztest"
+	"koro/internal/directory"
+	"koro/internal/events"
+	"koro/internal/identity"
+	"koro/internal/orgs"
+	"koro/internal/pipeline"
+	"koro/internal/platform/clock"
+	"koro/internal/platform/db"
+	"koro/internal/platform/httpx"
+	"koro/internal/platform/idempotency"
+	"koro/internal/platform/obs"
+)
+
+// t0 is the test clock: 2026-12-21 09:00 in Istanbul (06:00 UTC).
+var t0 = time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+
+var (
+	companyA   = authztest.ID("company_a")
+	companyB   = authztest.ID("company_b")
+	clubA      = authztest.ID("club_a")
+	clubB      = authztest.ID("club_b")
+	clubSusp   = authztest.ID("club_suspended")
+	uniA       = authztest.ID("uni_a")
+	platformID = authztest.ID("platform_org")
+
+	eventA       = authztest.ID("event_a")         // club_a, public, published
+	eventB       = authztest.ID("event_b")         // club_b, public, published
+	eventUni     = authztest.ID("event_uni")       // uni_a, public, published
+	eventDraft   = authztest.ID("event_draft")     // club_a, draft
+	eventCancel  = authztest.ID("event_cancelled") // club_a, public, cancelled
+	eventMembers = authztest.ID("event_members")   // club_a, members only
+	eventCompany = authztest.ID("event_company")   // company_b's own public event
+	eventPast    = authztest.ID("event_past")      // club_b, public, completed
+
+	recruiter = actor("company_member")       // company_a recruiter
+	admin     = actor("company_admin")        // company_a admin (MFA)
+	owner     = actor("company_owner_a")      // company_a owner (MFA)
+	otherCo   = actor("other_company_member") // company_b admin
+	clubAdmin = actor("club_admin")           // club_a admin
+	padmin    = actor("platform_admin")
+)
+
+func actor(name string) authz.Actor {
+	p, ok := authztest.Get(name)
+	if !ok {
+		panic("unknown persona " + name)
+	}
+	return p.Actor
+}
+
+// ---- fakes
+
+type fakeEvents struct {
+	mu   sync.Mutex
+	rows map[uuid.UUID]events.Event
+}
+
+func (f *fakeEvents) put(e events.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[e.ID] = e
+}
+
+func (f *fakeEvents) get(id uuid.UUID) (events.Event, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.rows[id]
+	return e, ok
+}
+
+// GetEvent is events.event.read in short: a draft or a non-public event is
+// the organiser's members' only.
+func (f *fakeEvents) GetEvent(_ context.Context, a authz.Actor, id uuid.UUID) (events.EventView, error) {
+	e, ok := f.get(id)
+	if !ok {
+		return events.EventView{}, events.ErrNotFound
+	}
+	if (e.Status == events.StatusDraft || e.Visibility != events.VisibilityPublic) && !a.MemberOf(e.OrgID) {
+		return events.EventView{}, events.ErrNotFound
+	}
+	return events.EventView{Event: e, CoverPublicURL: "https://media.example.test/" + e.Slug + ".webp"}, nil
+}
+
+func (f *fakeEvents) Get(_ context.Context, id uuid.UUID) (events.EventSummary, error) {
+	e, ok := f.get(id)
+	if !ok {
+		return events.EventSummary{}, events.ErrNotFound
+	}
+	return events.EventSummary{ID: e.ID, OrgID: e.OrgID, Title: e.Title, Slug: e.Slug, Status: e.Status,
+		StartsAt: e.StartsAt, EndsAt: e.EndsAt, Visibility: e.Visibility}, nil
+}
+
+type fakeOrgs struct {
+	mu      sync.Mutex
+	rows    map[uuid.UUID]orgs.OrgSummary
+	members map[uuid.UUID]map[uuid.UUID]authz.MemberRole // org → user → role
+}
+
+func (o *fakeOrgs) set(id uuid.UUID, kind orgs.Kind, st orgs.Status) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.rows[id] = orgs.OrgSummary{ID: id, Kind: kind, Name: "Org " + id.String()[:8], Slug: "org-" + id.String()[:8], Status: st}
+}
+
+func (o *fakeOrgs) Get(_ context.Context, id uuid.UUID) (orgs.OrgSummary, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s, ok := o.rows[id]
+	if !ok {
+		return orgs.OrgSummary{}, orgs.ErrNotFound
+	}
+	return s, nil
+}
+
+func (o *fakeOrgs) GetMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := map[uuid.UUID]orgs.OrgSummary{}
+	for _, id := range ids {
+		if s, ok := o.rows[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+
+func (o *fakeOrgs) HasRole(_ context.Context, orgID, userID uuid.UUID, roles ...authz.MemberRole) (bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	r, ok := o.members[orgID][userID]
+	return ok && slices.Contains(roles, r), nil
+}
+
+func (o *fakeOrgs) PublicLogoURLs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	for _, id := range ids {
+		if id == clubA {
+			out[id] = "https://media.example.test/club-a.webp"
+		}
+	}
+	return out, nil
+}
+
+type fakeClubs struct{}
+
+func (fakeClubs) GetClub(_ context.Context, orgID uuid.UUID) (directory.Club, error) {
+	switch orgID {
+	case clubA:
+		return directory.Club{OrgID: orgID, UniversityID: uniA, ClaimStatus: directory.ClaimClaimed}, nil
+	case clubB, clubSusp:
+		return directory.Club{OrgID: orgID, UniversityID: uniA, ClaimStatus: directory.ClaimUnclaimed}, nil
+	}
+	return directory.Club{}, directory.ErrNotFound
+}
+
+func (fakeClubs) ClubUniversities(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]directory.University, error) {
+	short := "BOUN"
+	out := map[uuid.UUID]directory.University{}
+	for _, id := range ids {
+		if id == clubA || id == clubB {
+			out[id] = directory.University{ID: authztest.UniversityID("uni_a"), Name: "Matris Üniversitesi", ShortName: &short}
+		}
+	}
+	return out, nil
+}
+
+type fakeUsers struct{ erased map[uuid.UUID]bool }
+
+func (u fakeUsers) GetMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]identity.UserSummary, error) {
+	out := map[uuid.UUID]identity.UserSummary{}
+	for _, id := range ids {
+		if u.erased[id] {
+			out[id] = identity.UserSummary{ID: id, Status: identity.StatusErased}
+			continue
+		}
+		out[id] = identity.UserSummary{ID: id, Status: identity.StatusActive, FirstName: "Ayşe", LastName: "Kaya"}
+	}
+	return out, nil
+}
+
+// ---- env
+
+type env struct {
+	clk    *clock.Fake
+	store  pipeline.Store
+	events *fakeEvents
+	orgs   *fakeOrgs
+	audit  *audittest.Recorder
+	mod    pipeline.Module
+	svc    pipeline.Service
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	clk := clock.NewFake(t0)
+	return newEnvWith(t, clk, pipeline.NewMemStore(clk.Now), db.NopTx{}, idempotency.NewMemStore())
+}
+
+func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxManager, keys idempotency.Store) *env {
+	t.Helper()
+	e := &env{
+		clk: clk, store: store, audit: &audittest.Recorder{},
+		events: &fakeEvents{rows: map[uuid.UUID]events.Event{}},
+		orgs:   &fakeOrgs{rows: map[uuid.UUID]orgs.OrgSummary{}, members: map[uuid.UUID]map[uuid.UUID]authz.MemberRole{}},
+	}
+	for id, kind := range map[uuid.UUID]orgs.Kind{
+		companyA: orgs.KindCompany, companyB: orgs.KindCompany, clubA: orgs.KindClub, clubB: orgs.KindClub,
+		clubSusp: orgs.KindClub, uniA: orgs.KindUniversity, platformID: orgs.KindPlatform,
+	} {
+		e.orgs.set(id, kind, orgs.StatusActive)
+	}
+	e.orgs.set(clubSusp, orgs.KindClub, orgs.StatusSuspended)
+	e.orgs.members[companyA] = map[uuid.UUID]authz.MemberRole{
+		recruiter.UserID: authz.MemberRecruiter, admin.UserID: authz.MemberCompanyAdmin, owner.UserID: authz.MemberCompanyOwner,
+	}
+	e.orgs.members[companyB] = map[uuid.UUID]authz.MemberRole{otherCo.UserID: authz.MemberCompanyAdmin}
+	start := time.Date(2027, 1, 15, 15, 0, 0, 0, time.UTC)
+	city := "İstanbul"
+	for _, ev := range []events.Event{
+		{ID: eventA, OrgID: clubA, Title: "Kariyer Günü", Slug: "kariyer-gunu", Status: events.StatusPublished, Visibility: events.VisibilityPublic,
+			Category: "career", Format: "in_person", City: &city},
+		{ID: eventB, OrgID: clubB, Title: "Hackathon", Slug: "hackathon", Status: events.StatusPublished, Visibility: events.VisibilityPublic},
+		{ID: eventUni, OrgID: uniA, Title: "Bahar Şenliği", Slug: "bahar", Status: events.StatusPublished, Visibility: events.VisibilityPublic},
+		{ID: eventDraft, OrgID: clubA, Title: "Taslak", Slug: "taslak", Status: events.StatusDraft, Visibility: events.VisibilityPublic},
+		{ID: eventCancel, OrgID: clubA, Title: "İptal", Slug: "iptal", Status: events.StatusCancelled, Visibility: events.VisibilityPublic},
+		{ID: eventMembers, OrgID: clubA, Title: "Üyelere", Slug: "uyelere", Status: events.StatusPublished, Visibility: events.VisibilityMembers},
+		{ID: eventCompany, OrgID: companyB, Title: "Şirket etkinliği", Slug: "sirket", Status: events.StatusPublished, Visibility: events.VisibilityPublic},
+		{ID: eventPast, OrgID: clubB, Title: "Geçmiş", Slug: "gecmis", Status: events.StatusCompleted, Visibility: events.VisibilityPublic},
+	} {
+		ev.StartsAt, ev.EndsAt = start, start.Add(2*time.Hour)
+		start = start.Add(24 * time.Hour)
+		e.events.put(ev)
+	}
+	idem := idempotency.New(idempotency.Deps{Tx: tx, Store: keys, Clock: clk, Log: obs.Discard()})
+	mod, err := pipeline.New(pipeline.Deps{
+		Store: store, Tx: tx, Audit: e.audit, Idempotency: idem, Clock: clk, Log: obs.Discard(),
+		Events: e.events, Orgs: e.orgs, Clubs: fakeClubs{}, Users: fakeUsers{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mod, e.svc = mod, mod.Service
+	return e
+}
+
+// follow opens a record of an event (or a club without one) as a.
+func (e *env) follow(t *testing.T, a authz.Actor, org uuid.UUID, in pipeline.CreateInput) pipeline.ItemView {
+	t.Helper()
+	v, err := e.svc.CreateItem(t.Context(), a, org, in)
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+	return v
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// timeline returns every entry of a record, newest first.
+func (e *env) timeline(t *testing.T, a authz.Actor, org, id uuid.UUID) []pipeline.EntryView {
+	t.Helper()
+	p, err := e.svc.Timeline(t.Context(), a, org, id, nil, 100)
+	if err != nil {
+		t.Fatalf("Timeline: %v", err)
+	}
+	return p.Items
+}
+
+// kinds lists the kinds of entries, newest first.
+func kinds(es []pipeline.EntryView) []string {
+	out := make([]string, len(es))
+	for i, en := range es {
+		out[i] = en.Kind
+	}
+	return out
+}
+
+// ---- HTTP
+
+// newHTTP serves the pipeline operations of e with the persona resolver
+// and the Idempotency-Key middleware (as cmd/koro does).
+func newHTTP(t *testing.T, e *env) *httpx.App {
+	t.Helper()
+	app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: authztest.NewResolver(append(authztest.Personas(), authztest.Helpers()...)...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.API.UseMiddleware(idempotency.Middleware(app.API))
+	pipeline.Register(app.V1, e.svc)
+	return app
+}
+
+func call(t *testing.T, app *httpx.App, persona, method, path string, body any, hdr map[string]string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequestWithContext(t.Context(), method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	if p, _ := authztest.Get(persona); p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec, out
+}
+
+func itemsPath(org uuid.UUID) string { return "/api/v1/orgs/" + org.String() + "/pipeline/items" }
+
+func mustID(t *testing.T, s string) uuid.UUID {
+	t.Helper()
+	id, err := uuid.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}

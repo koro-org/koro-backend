@@ -21,6 +21,7 @@ var designCounts = map[string]int{
 	"feed": 28, "outreach": 8, "messaging": 17, "discovery": 2, "entitlements": 5, "talent": 6,
 	"parties": 18, "catalog": 14, "orders": 13, "payments": 34, "ledger": 11, "billing": 7,
 	"notify": 8, "files": 3, "audit": 4, "kvkk": 20, "stats": 7, "recommend": 1, "ingest": 21,
+	"pipeline": 9,
 }
 
 var actionRe = regexp.MustCompile(`^[a-z_]+\.[a-z_]+\.[a-z_]+$`)
@@ -28,15 +29,15 @@ var actionRe = regexp.MustCompile(`^[a-z_]+\.[a-z_]+\.[a-z_]+$`)
 func TestActions_CountMatchesDesign(t *testing.T) {
 	t.Parallel()
 	httpActions := authz.HTTPActions()
-	if len(httpActions) != 361 {
-		t.Fatalf("HTTP actions = %d, want 361 (03 §8)", len(httpActions))
+	if len(httpActions) != 370 {
+		t.Fatalf("HTTP actions = %d, want 370 (03 §8)", len(httpActions))
 	}
 	if n := len(authz.SystemActions()); n != 21 {
 		t.Fatalf("system actions = %d, want 21 (03 §3.7)", n)
 	}
 	// events.attendance.finalize is both an HTTP and a system action.
-	if n := len(authz.Actions()); n != 361+21-1 {
-		t.Fatalf("Actions() = %d unique, want 381", n)
+	if n := len(authz.Actions()); n != 370+21-1 {
+		t.Fatalf("Actions() = %d unique, want 390", n)
 	}
 	if !slices.IsSorted(authz.Actions()) {
 		t.Fatal("Actions() must be sorted")

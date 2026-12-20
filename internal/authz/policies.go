@@ -30,5 +30,6 @@ func modulePolicies() map[string]Policy {
 		"stats":        statsPolicy(),
 		"recommend":    recommendPolicy(),
 		"ingest":       ingestPolicy(),
+		"pipeline":     pipelinePolicy(),
 	}
 }

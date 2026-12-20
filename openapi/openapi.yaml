@@ -162,6 +162,30 @@ components:
         - bank_account_id
         - iban_masked
       type: object
+    AddPipelineNoteInputBody:
+      additionalProperties: false
+      properties:
+        body:
+          description: 1-2000 characters (after trimming); no students' or club members' personal data
+          maxLength: 8000
+          minLength: 1
+          type: string
+        kind:
+          description: note, or the contact made outside Koro
+          enum:
+            - note
+            - call
+            - email
+            - meeting
+          type: string
+        occurred_on:
+          description: The day the call, e-mail or meeting happened (not in the future)
+          format: date
+          type: string
+      required:
+        - kind
+        - body
+      type: object
     AddStaffInputBody:
       additionalProperties: false
       properties:
@@ -5717,6 +5741,53 @@ components:
         - tax_no
         - address
         - email
+      type: object
+    CreatePipelineItemInputBody:
+      additionalProperties: false
+      properties:
+        assignee_user_id:
+          description: "An active recruiter or admin of the company; absent: the caller; empty string: nobody"
+          maxLength: 36
+          type: string
+        event_id:
+          description: The event to follow (its club or university is the counterpart)
+          format: uuid
+          type: string
+        host_org_id:
+          description: The club or university to follow without an event
+          format: uuid
+          type: string
+        lost_reason:
+          description: Only with stage lost
+          enum:
+            - budget
+            - timing
+            - no_response
+            - club_declined
+            - audience_mismatch
+            - other
+          type: string
+        next_step:
+          description: The next step, 1-200 characters
+          maxLength: 800
+          type: string
+        next_step_on:
+          description: The next step's day (YYYY-MM-DD)
+          format: date
+          type: string
+        note:
+          description: A first note (kind note), 1-2000 characters
+          maxLength: 8000
+          type: string
+        stage:
+          description: Default interested
+          enum:
+            - interested
+            - contacted
+            - negotiating
+            - won
+            - lost
+          type: string
       type: object
     CreateRefundInputBody:
       additionalProperties: false
@@ -13472,6 +13543,293 @@ components:
           $ref: "#/components/schemas/ReauthDTO"
           description: "Re-authentication proof (03 §6.2): password, or totp_code on a TOTP account"
       type: object
+    PipelineEventDTO:
+      additionalProperties: false
+      properties:
+        category:
+          description: getPipelineItem, live only
+          type: string
+        city:
+          description: getPipelineItem, live only
+          type: string
+        cover_public_url:
+          description: "getPipelineItem, live only: the permanent public cover"
+          type: string
+        deleted:
+          description: The event no longer exists
+          type: boolean
+        ends_at:
+          description: Live only
+          format: date-time
+          type: string
+        event_id:
+          description: Absent once the event is deleted
+          format: uuid
+          type: string
+        format:
+          description: getPipelineItem, live only
+          type: string
+        live:
+          description: "true: read now (public; published, cancelled or over); false: the title and start taken when the record was opened"
+          type: boolean
+        slug:
+          description: The public page's slug (live only)
+          type: string
+        starts_at:
+          format: date-time
+          type: string
+        status:
+          description: Live only
+          enum:
+            - published
+            - cancelled
+            - completed
+          type: string
+        title:
+          type: string
+      required:
+        - live
+        - deleted
+        - title
+      type: object
+    PipelineHostDTO:
+      additionalProperties: false
+      properties:
+        claimed:
+          description: "getPipelineItem of a club's record: the club is run on Koro by its admins"
+          type: boolean
+        kind:
+          enum:
+            - club
+            - university
+          type: string
+        logo_public_url:
+          type: string
+        name:
+          type: string
+        org_id:
+          format: uuid
+          type: string
+        slug:
+          type: string
+        status:
+          description: The org's status (active, suspended, closed)
+          type: string
+        university:
+          $ref: "#/components/schemas/PipelineUniversityDTO"
+          description: A club's university
+      required:
+        - org_id
+        - kind
+        - name
+      type: object
+    PipelineItemDTO:
+      additionalProperties: false
+      properties:
+        assignee:
+          $ref: "#/components/schemas/PipelinePersonDTO"
+        closed_at:
+          description: Set while won or lost
+          format: date-time
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          $ref: "#/components/schemas/PipelinePersonDTO"
+          description: Absent once the creator's account is erased
+        event:
+          $ref: "#/components/schemas/PipelineEventDTO"
+          description: Absent on a club-level record
+        host:
+          $ref: "#/components/schemas/PipelineHostDTO"
+        item_id:
+          format: uuid
+          type: string
+        last_activity_at:
+          format: date-time
+          type: string
+        lost_reason:
+          enum:
+            - budget
+            - timing
+            - no_response
+            - club_declined
+            - audience_mismatch
+            - other
+          type: string
+        next_step:
+          type: string
+        next_step_on:
+          format: date
+          type: string
+        overdue:
+          description: Open and the next step's day is before today (Europe/Istanbul)
+          type: boolean
+        stage:
+          enum:
+            - interested
+            - contacted
+            - negotiating
+            - won
+            - lost
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - item_id
+        - stage
+        - overdue
+        - host
+        - last_activity_at
+        - created_at
+        - updated_at
+      type: object
+    PipelineItemList:
+      additionalProperties: false
+      properties:
+        counts_by_stage:
+          $ref: "#/components/schemas/PipelineStageCountsDTO"
+          description: With counts=true
+        items:
+          items:
+            $ref: "#/components/schemas/PipelineItemDTO"
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
+    PipelinePersonDTO:
+      additionalProperties: false
+      properties:
+        display_name:
+          description: First name and last initial ("Ayşe K."); empty for an erased account
+          type: string
+        user_id:
+          format: uuid
+          type: string
+      required:
+        - user_id
+        - display_name
+      type: object
+    PipelineRefDTO:
+      additionalProperties: false
+      properties:
+        id:
+          format: uuid
+          type: string
+        kind:
+          enum:
+            - user
+            - note
+          type: string
+      required:
+        - kind
+        - id
+      type: object
+    PipelineStageCountsDTO:
+      additionalProperties: false
+      properties:
+        contacted:
+          format: int64
+          type: integer
+        interested:
+          format: int64
+          type: integer
+        lost:
+          format: int64
+          type: integer
+        negotiating:
+          format: int64
+          type: integer
+        won:
+          format: int64
+          type: integer
+      required:
+        - interested
+        - contacted
+        - negotiating
+        - won
+        - lost
+      type: object
+    PipelineTimeline:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/PipelineTimelineEntryDTO"
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
+    PipelineTimelineEntryDTO:
+      additionalProperties: false
+      properties:
+        actor:
+          $ref: "#/components/schemas/PipelinePersonDTO"
+          description: "Who wrote or did it; absent: Koro (system) or an erased account"
+        body:
+          description: A note's text
+          type: string
+        can_delete:
+          description: A note the caller may delete
+          type: boolean
+        created_at:
+          format: date-time
+          type: string
+        entry_id:
+          format: uuid
+          type: string
+        from_value:
+          description: "An activity: the former code (a stage, a day; empty: none)"
+          type: string
+        kind:
+          description: "A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted (later slices add Koro's own: order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left, inquiry_sent, inquiry_answered)"
+          type: string
+        occurred_on:
+          description: "A note: the day the contact happened"
+          format: date
+          type: string
+        ref:
+          $ref: "#/components/schemas/PipelineRefDTO"
+          description: "An activity: the user assigned or unassigned, the note deleted"
+        system:
+          description: "No actor: Koro's own line (or an erased account's)"
+          type: boolean
+        to_value:
+          description: "An activity: the new code (a stage, a day, a note's kind; empty: none)"
+          type: string
+        type:
+          enum:
+            - note
+            - activity
+          type: string
+      required:
+        - entry_id
+        - type
+        - kind
+        - system
+        - can_delete
+        - created_at
+      type: object
+    PipelineUniversityDTO:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        short_name:
+          type: string
+        university_id:
+          format: uuid
+          type: string
+      required:
+        - university_id
+        - name
+      type: object
     PlatformContentDTO:
       additionalProperties: false
       properties:
@@ -19917,6 +20275,34 @@ components:
         title:
           maxLength: 300
           minLength: 2
+          type: string
+      type: object
+    UpdatePipelineItemInputBody:
+      additionalProperties: false
+      properties:
+        assignee_user_id:
+          description: "An active recruiter or admin of the company; empty string: nobody"
+          maxLength: 36
+          type: string
+        lost_reason:
+          description: budget, timing, no_response, club_declined, audience_mismatch or other; empty string clears it
+          maxLength: 40
+          type: string
+        next_step:
+          description: 1-200 characters; empty string clears it
+          maxLength: 800
+          type: string
+        next_step_on:
+          description: YYYY-MM-DD; empty string clears it
+          maxLength: 10
+          type: string
+        stage:
+          enum:
+            - interested
+            - contacted
+            - negotiating
+            - won
+            - lost
           type: string
       type: object
     UpdatePolicyInputBody:
@@ -42556,6 +42942,517 @@ paths:
       tags:
         - ledger
       x-koro-action: ledger.payout.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/pipeline/items:
+    get:
+      description: "The company's own records of events and clubs (the board and the list of 'Takip'). Filters: stage (repeatable), assignee (me: assigned to the caller; none: nobody's), host_org_id (one club or university), event_id (the record of one event), due (open records whose next step is due: overdue = before today, today = today or before, week = within seven days or before; Europe/Istanbul). sort: last_activity (default, newest first), next_step_on or event_starts_at (soonest first, records without the value last; the event's start is the one taken when the record was opened). counts=true adds counts_by_stage: the records per stage under the same filters, the stage filter and the page aside. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: listPipelineItems
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+        - description: "Stages (repeat the parameter); none: every stage"
+          explode: true
+          in: query
+          name: stage
+          schema:
+            description: "Stages (repeat the parameter); none: every stage"
+            items:
+              enum:
+                - interested
+                - contacted
+                - negotiating
+                - won
+                - lost
+              type: string
+            maxItems: 5
+            type: array
+        - description: "me: assigned to the caller; none: without an assignee; absent: everyone's"
+          explode: false
+          in: query
+          name: assignee
+          schema:
+            description: "me: assigned to the caller; none: without an assignee; absent: everyone's"
+            enum:
+              - me
+              - none
+            type: string
+        - description: The records of one club or university
+          explode: false
+          in: query
+          name: host_org_id
+          schema:
+            description: The records of one club or university
+            format: uuid
+            type: string
+        - description: The record of one event
+          explode: false
+          in: query
+          name: event_id
+          schema:
+            description: The record of one event
+            format: uuid
+            type: string
+        - description: Open records whose next step is due (Europe/Istanbul)
+          explode: false
+          in: query
+          name: due
+          schema:
+            description: Open records whose next step is due (Europe/Istanbul)
+            enum:
+              - overdue
+              - today
+              - week
+            type: string
+        - description: Order (default last_activity)
+          explode: false
+          in: query
+          name: sort
+          schema:
+            description: Order (default last_activity)
+            enum:
+              - last_activity
+              - next_step_on
+              - event_starts_at
+            type: string
+        - description: Add counts_by_stage
+          explode: false
+          in: query
+          name: counts
+          schema:
+            description: Add counts_by_stage
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineItemList"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List the company's follow-up records
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.list
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+    post:
+      description: "Exactly one of event_id and host_org_id. An event must be one the caller may read (otherwise 404), public and published or over (422 pipeline.event_not_trackable for a draft, a cancelled or a non-public one); its club or university is the record's counterpart. Without an event the record follows an active club or university (422 pipeline.host_not_trackable). One record per event and one per club without an event: a second is 409 pipeline.item_exists (find it with listPipelineItems?event_id= or ?host_org_id=). stage defaults to interested; assignee_user_id defaults to the caller, an empty string leaves the record without one, another value must be an active recruiter or admin of the company (422 pipeline.assignee_not_member). note adds a first note. A suspended company writes nothing (403 orgs.org_suspended); one pending review may. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: createPipelineItem
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePipelineItemInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineItemDTO"
+          description: Created
+          headers:
+            ETag:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Follow an event or a club
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.create
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/pipeline/items/{item_id}:
+    delete:
+      description: The record goes with its notes and history. A recruiter deletes the records it opened (403 otherwise); an admin any. Only the company's recruiters and admins; platform staff and the club never see a record.
+      operationId: deletePipelineItem
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Record ID (an unknown, malformed or other company's ID is 404)
+          in: path
+          name: item_id
+          required: true
+          schema:
+            description: Record ID (an unknown, malformed or other company's ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Delete a follow-up record
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.delete
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+    get:
+      description: "The ETag is the If-Match value of updatePipelineItem; a note does not change it. The event is read now when it is public (live: true); otherwise, or once it is deleted (deleted: true), the title and start taken when the record was opened. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: getPipelineItem
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Record ID (an unknown, malformed or other company's ID is 404)
+          in: path
+          name: item_id
+          required: true
+          schema:
+            description: Record ID (an unknown, malformed or other company's ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineItemDTO"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Get a follow-up record
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+    patch:
+      description: "If-Match with the ETag of getPipelineItem is required: missing → 428, stale → 412 (reload and show 'the record changed while you were looking'). An empty string clears lost_reason, assignee_user_id, next_step or next_step_on. won and lost close the record; an open stage reopens it. lost_reason only with lost (422 pipeline.lost_reason_stage); leaving lost clears it. An empty patch is 422 pipeline.empty_patch; a patch that changes nothing writes nothing. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: updatePipelineItem
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Record ID (an unknown, malformed or other company's ID is 404)
+          in: path
+          name: item_id
+          required: true
+          schema:
+            description: Record ID (an unknown, malformed or other company's ID is 404)
+            format: uuid
+            type: string
+        - description: "ETag of getPipelineItem (required: missing → 428, stale → 412)"
+          in: header
+          name: If-Match
+          schema:
+            description: "ETag of getPipelineItem (required: missing → 428, stale → 412)"
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePipelineItemInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineItemDTO"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Update a follow-up record
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.update
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/pipeline/items/{item_id}/notes:
+    post:
+      description: "kind: note, call, email or meeting (contact made outside Koro); occurred_on: the day it happened (not in the future). 1–2000 characters; a note never changes (a correction is a new note). Do not write students' or club members' personal data here. The record's ETag stays. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: addPipelineNote
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Record ID (an unknown, malformed or other company's ID is 404)
+          in: path
+          name: item_id
+          required: true
+          schema:
+            description: Record ID (an unknown, malformed or other company's ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddPipelineNoteInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineTimelineEntryDTO"
+          description: Created
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Add a note to a record
+      tags:
+        - pipeline
+      x-koro-action: pipeline.note.create
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/pipeline/items/{item_id}/notes/{note_id}:
+    delete:
+      description: A recruiter deletes the notes it wrote (403 otherwise); an admin any. The history keeps a note_deleted line. Only the company's recruiters and admins; platform staff and the club never see a record.
+      operationId: deletePipelineNote
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Record ID (an unknown, malformed or other company's ID is 404)
+          in: path
+          name: item_id
+          required: true
+          schema:
+            description: Record ID (an unknown, malformed or other company's ID is 404)
+            format: uuid
+            type: string
+        - description: Note ID (an unknown, malformed or other record's ID is 404)
+          in: path
+          name: note_id
+          required: true
+          schema:
+            description: Note ID (an unknown, malformed or other record's ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Delete a note
+      tags:
+        - pipeline
+      x-koro-action: pipeline.note.delete
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/pipeline/items/{item_id}/timeline:
+    get:
+      description: "Newest first: the notes (type note, with their text) and the history (type activity: codes only, from_value → to_value: stages or next step days; ref: the user of an assignment, the note of a deletion). An entry without an actor is Koro's (system: true). can_delete: the caller may delete the note. Only the company's recruiters and admins; platform staff and the club never see a record."
+      operationId: listPipelineItemTimeline
+      parameters:
+        - description: Company org ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Record ID (an unknown, malformed or other company's ID is 404)
+          in: path
+          name: item_id
+          required: true
+          schema:
+            description: Record ID (an unknown, malformed or other company's ID is 404)
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineTimeline"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List a record's notes and history
+      tags:
+        - pipeline
+      x-koro-action: pipeline.item.read
       x-koro-rate-limit: read_default
       x-koro-surface: org
   /api/v1/orgs/{org_id}/posts:

@@ -41,7 +41,7 @@ var (
 )
 
 // seedPolicies reads the retention_policies seed of the migrations
-// (000090 and the 000121/000123/000134/000142/000147/000148/000161/000162/000166/000169/000177/000179/000180/000187/000209/000219/000220 additions and updates) as kvkk.Policy rows, none
+// (000090 and the 000121/000123/000134/000142/000147/000148/000161/000162/000166/000169/000177/000179/000180/000187/000209/000219/000220/000222 additions and updates) as kvkk.Policy rows, none
 // legally approved (T-35).
 func seedPolicies(t *testing.T) map[string]kvkk.Policy {
 	t.Helper()
@@ -60,7 +60,8 @@ func seedPolicies(t *testing.T) map[string]kvkk.Policy {
 		"000187_create_ingest.up.sql",                             // BE-210: the events collected from official pages
 		"000209_unverified_account_policy.up.sql",                 // BE-265 (T-462): accounts never verified, 7 days
 		"000219_ingest_instagram_connections.up.sql",              // BE-226: the clubs' ended Instagram connections, 200 days
-		"000220_audit_events_retention_10_years.up.sql"} {         // BE-278: audit_events 2 → 10 years
+		"000220_audit_events_retention_10_years.up.sql",           // BE-278: audit_events 2 → 10 years
+		"000222_create_pipeline.up.sql"} {                         // BE-286: the companies' follow-up records, 24 months
 		b, err := fs.ReadFile(migrations.FS, name)
 		if err != nil {
 			t.Fatal(err)
@@ -88,8 +89,8 @@ func seedPolicies(t *testing.T) map[string]kvkk.Policy {
 			out[m[3]] = p
 		}
 	}
-	if len(out) != 58 { // 02 §24.2 (44) + privileged_action_history (000121) + talent_collection_off (000134) + talent_score_dropped (000142) + iys_netgsm_event (000147) + terms_acceptance (000148) + unsubscribe_link (000162) + post_media_dropped (000166) + conversation_closed (000169) + sms_code (000177) + web_push_subscription (000179) + org_logo_dropped (000180) + imported_event (000187) + unverified_account (000209) + instagram_connection (000219); TestSchema_RetentionSeedComplete
-		t.Fatalf("read %d seeded retention policies, want 58", len(out))
+	if len(out) != 60 { // 02 §24.2 (44) + privileged_action_history (000121) + talent_collection_off (000134) + talent_score_dropped (000142) + iys_netgsm_event (000147) + terms_acceptance (000148) + unsubscribe_link (000162) + post_media_dropped (000166) + conversation_closed (000169) + sms_code (000177) + web_push_subscription (000179) + org_logo_dropped (000180) + imported_event (000187) + unverified_account (000209) + instagram_connection (000219) + pipeline_item_closed, pipeline_item_stale (000222); TestSchema_RetentionSeedComplete
+		t.Fatalf("read %d seeded retention policies, want 60", len(out))
 	}
 	return out
 }

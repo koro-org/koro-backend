@@ -1,0 +1,168 @@
+# Authz matrix of the pipeline module (03 §5.26 doc patch; BE-286, design sirket-takvim-takip-2026-12-21 §5). 8 operations
+# × 18 personas + variants. A company's follow-up records live on its org surface (/orgs/{org_id}/pipeline/…): the
+# recruiter (company_member: cmm S) and the company_admin/owner (cma S) of company_a; company_b's admin
+# (other_company_member) on company_b's. Members of another org (the counterpart club_a's admin included) and everyone
+# else get 404, every platform role sees the surface and gets 403 (no cell, not even break-glass: K11). The O cells
+# of the deletes: the recruiter deletes the records it opened and the notes it wrote, the admin any. kP1 (the company,
+# the event, the counterpart) is the service's: an event the caller cannot read is 404, a counterpart that is no
+# active club or university 422, a second record of an event 409. Fixtures (fixtures/pipeline.yaml):
+# pipeline_item_a is company_a's record of event_b opened by company_admin, pipeline_item_own its club-level record of
+# club_a opened by company_member, pipeline_item_b company_b's record of event_a; pipeline_note_a (by company_admin)
+# and pipeline_note_own (by company_member) are notes of pipeline_item_a. The records' ETag is "1hmhuo3hji000"
+# (updated_at 2026-10-01). pipeline.calendar.read and pipeline.item.export are BE-287's operations.
+version: 1
+groups:
+  # signed-in users who are neither members of company_a nor platform staff (company_a's surface: 404).
+  pl_not_company_a: [user_unverified, student, student_minor, club_member, club_admin, other_club_admin, event_staff,
+                     university_rep, other_company_member]
+  # signed-in users who are neither members of company_b nor platform staff (company_b's surface: 404).
+  pl_not_company_b: [user_unverified, student, student_minor, club_member, club_admin, other_club_admin, event_staff,
+                     university_rep, company_member, company_admin]
+  # signed-in users without a platform role (a missing org has no members: 404).
+  pl_no_platform_role: [user_unverified, student, student_minor, club_member, club_admin, other_club_admin, event_staff,
+                        university_rep, company_member, company_admin, other_company_member]
+
+pending_actions:
+  - pipeline.calendar.read # BE-287: listCompanyCalendar
+  - pipeline.item.export   # BE-287: exportPipelineItems (CSV)
+
+operations:
+  listPipelineItems:
+    method: GET
+    path: /api/v1/orgs/{org_id}/pipeline/items
+    action: pipeline.item.list
+    path_params: { org_id: company_a }
+    expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: company_b
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 200, "@pl_not_company_b": 404, "@platform_staff": 403 }
+      - name: board_filters
+        query: { stage: interested, assignee: me, due: week, sort: next_step_on, counts: "true" }
+        expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: club_org
+        path_params: { org_id: club_a }
+        note: club_a's members see the surface but hold no company role (403); the club never reads a company's records
+        expect: { anonymous: 401, "@outsiders_a": 404, club_member: 403, club_admin: 403, "@platform_staff": 403 }
+      - name: unknown_org
+        path_params: { org_id: "literal:00000000-0000-7000-8000-0000000000e1" }
+        expect: { anonymous: 401, "@pl_no_platform_role": 404, "@platform_staff": 403 }
+
+  createPipelineItem:
+    method: POST
+    path: /api/v1/orgs/{org_id}/pipeline/items
+    action: pipeline.item.create
+    path_params: { org_id: company_a }
+    body: bodies/pipeline/create_event_a.json
+    note: kP1 — a public published event of club_a; its club is the counterpart (06 H-38)
+    expect: { anonymous: 401, company_member: 201, company_admin: 201, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: club_level
+        body: bodies/pipeline/create_club_b.json
+        note: a club followed without an event, with a stage and a next step
+        expect: { anonymous: 401, company_member: 201, company_admin: 201, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: company_b
+        path_params: { org_id: company_b }
+        body: bodies/pipeline/create_event_door.json
+        expect: { anonymous: 401, other_company_member: 201, "@pl_not_company_b": 404, "@platform_staff": 403 }
+      - name: already_followed
+        body: bodies/pipeline/create_event_b.json
+        note: company_a already follows event_b (pipeline_item_a) — 409 pipeline.item_exists
+        expect: { anonymous: 401, company_member: 409, company_admin: 409, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: draft_event
+        body: bodies/pipeline/create_event_draft.json
+        note: kP1 — a draft is no event the caller may read (the events module's 404)
+        expect: { anonymous: 401, company_member: 404, company_admin: 404, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: company_host
+        body: bodies/pipeline/create_company_host.json
+        note: kP1 — the counterpart must be an active club or university (422 pipeline.host_not_trackable)
+        expect: { anonymous: 401, company_member: 422, company_admin: 422, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: club_org
+        path_params: { org_id: club_a }
+        expect: { anonymous: 401, "@outsiders_a": 404, club_member: 403, club_admin: 403, "@platform_staff": 403 }
+
+  getPipelineItem:
+    method: GET
+    path: /api/v1/orgs/{org_id}/pipeline/items/{item_id}
+    action: pipeline.item.read
+    path_params: { org_id: company_a, item_id: pipeline_item_a }
+    expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: other_company
+        path_params: { org_id: company_b }
+        note: company_a's record is not found on company_b's surface (IDOR)
+        expect: { anonymous: 401, other_company_member: 404, "@pl_not_company_b": 404, "@platform_staff": 403 }
+      - name: other_companys_record
+        path_params: { item_id: pipeline_item_b }
+        note: company_b's record on company_a's surface (IDOR)
+        expect: { anonymous: 401, company_member: 404, company_admin: 404, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: unknown_record
+        path_params: { item_id: "literal:00000000-0000-7000-8000-0000000000e2" }
+        expect: { anonymous: 401, company_member: 404, company_admin: 404, "@pl_not_company_a": 404, "@platform_staff": 403 }
+
+  updatePipelineItem:
+    method: PATCH
+    path: /api/v1/orgs/{org_id}/pipeline/items/{item_id}
+    action: pipeline.item.update
+    path_params: { org_id: company_a, item_id: pipeline_item_a }
+    headers: { If-Match: '"1hmhuo3hji000"' }
+    body: bodies/pipeline/update_stage.json
+    expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: other_company
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 404, "@pl_not_company_b": 404, "@platform_staff": 403 }
+
+  deletePipelineItem:
+    method: DELETE
+    path: /api/v1/orgs/{org_id}/pipeline/items/{item_id}
+    action: pipeline.item.delete
+    path_params: { org_id: company_a, item_id: pipeline_item_a }
+    note: 03 §5.26 O — the recruiter deletes only the records it opened (company_admin opened this one)
+    expect: { anonymous: 401, company_member: 403, company_admin: 204, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: own_record
+        path_params: { item_id: pipeline_item_own }
+        note: company_member opened it
+        expect: { anonymous: 401, company_member: 204, company_admin: 204, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: other_company
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 404, "@pl_not_company_b": 404, "@platform_staff": 403 }
+
+  listPipelineItemTimeline:
+    method: GET
+    path: /api/v1/orgs/{org_id}/pipeline/items/{item_id}/timeline
+    action: pipeline.item.read
+    path_params: { org_id: company_a, item_id: pipeline_item_a }
+    expect: { anonymous: 401, company_member: 200, company_admin: 200, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: other_companys_record
+        path_params: { item_id: pipeline_item_b }
+        expect: { anonymous: 401, company_member: 404, company_admin: 404, "@pl_not_company_a": 404, "@platform_staff": 403 }
+
+  addPipelineNote:
+    method: POST
+    path: /api/v1/orgs/{org_id}/pipeline/items/{item_id}/notes
+    action: pipeline.note.create
+    path_params: { org_id: company_a, item_id: pipeline_item_a }
+    body: bodies/pipeline/note_call.json
+    expect: { anonymous: 401, company_member: 201, company_admin: 201, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: other_companys_record
+        path_params: { item_id: pipeline_item_b }
+        expect: { anonymous: 401, company_member: 404, company_admin: 404, "@pl_not_company_a": 404, "@platform_staff": 403 }
+
+  deletePipelineNote:
+    method: DELETE
+    path: /api/v1/orgs/{org_id}/pipeline/items/{item_id}/notes/{note_id}
+    action: pipeline.note.delete
+    path_params: { org_id: company_a, item_id: pipeline_item_a, note_id: pipeline_note_a }
+    note: 03 §5.26 O — the recruiter deletes only the notes it wrote (company_admin wrote this one)
+    expect: { anonymous: 401, company_member: 403, company_admin: 204, "@pl_not_company_a": 404, "@platform_staff": 403 }
+    variants:
+      - name: own_note
+        path_params: { note_id: pipeline_note_own }
+        expect: { anonymous: 401, company_member: 204, company_admin: 204, "@pl_not_company_a": 404, "@platform_staff": 403 }
+      - name: other_company
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 404, "@pl_not_company_b": 404, "@platform_staff": 403 }

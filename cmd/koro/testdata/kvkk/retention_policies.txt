@@ -93,3 +93,6 @@ dsr_erasure                   none:a destruction_logs category of account erasur
 # ingest (BE-210): operational and data-minimising, never deferred to the legal approval
 imported_event                job:ingest.purge_expired
 instagram_connection          job:ingest.purge_expired
+# pipeline (BE-286): a closed record 24 months after its closing, an open one 24 months after its last activity
+pipeline_item_closed          sweeper:pipeline
+pipeline_item_stale           sweeper:pipeline

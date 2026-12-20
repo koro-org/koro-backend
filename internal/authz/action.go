@@ -19,14 +19,14 @@ func (a Action) Module() string {
 // String returns the action name.
 func (a Action) String() string { return string(a) }
 
-// Modules returns the 25 feature modules in 03 §5 table order; every one has
+// Modules returns the 26 feature modules in 03 §5 table order; every one has
 // an actions_<module>.go and a policy_<module>.go (stats: BE-163, 03 §5.23;
-// recommend: BE-174, 03 §5.24; ingest: BE-210, 03 §5.25).
+// recommend: BE-174, 03 §5.24; ingest: BE-210, 03 §5.25; pipeline: BE-286, 03 §5.26).
 func Modules() []string {
 	return []string{
 		"identity", "orgs", "directory", "students", "consent", "events", "feed", "outreach",
 		"messaging", "discovery", "entitlements", "talent", "parties", "catalog", "orders",
-		"payments", "ledger", "billing", "notify", "files", "audit", "kvkk", "stats", "recommend", "ingest",
+		"payments", "ledger", "billing", "notify", "files", "audit", "kvkk", "stats", "recommend", "ingest", "pipeline",
 	}
 }
 
@@ -58,6 +58,7 @@ var httpActionsByModule = map[string][]Action{
 	"stats":        statsActions,
 	"recommend":    recommendActions,
 	"ingest":       ingestActions,
+	"pipeline":     pipelineActions,
 }
 
 // systemActions is the 03 §3.7 allow-list of SystemActor, in document order.

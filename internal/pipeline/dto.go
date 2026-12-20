@@ -1,0 +1,181 @@
+package pipeline
+
+import (
+	"time"
+
+	"koro/internal/platform/db"
+	"koro/internal/platform/httpx"
+)
+
+// PipelinePersonDTO is a member of the company on a record: the first name
+// and the initial of the last name (empty for an erased account).
+type PipelinePersonDTO struct {
+	UserID      string `json:"user_id" format:"uuid"`
+	DisplayName string `json:"display_name" doc:"First name and last initial (\"Ayşe K.\"); empty for an erased account"`
+}
+
+// PipelineEventDTO is the event of a record.
+type PipelineEventDTO struct {
+	EventID  string     `json:"event_id,omitempty" format:"uuid" doc:"Absent once the event is deleted"`
+	Live     bool       `json:"live" doc:"true: read now (public; published, cancelled or over); false: the title and start taken when the record was opened"`
+	Deleted  bool       `json:"deleted" doc:"The event no longer exists"`
+	Slug     string     `json:"slug,omitempty" doc:"The public page's slug (live only)"`
+	Title    string     `json:"title"`
+	Status   string     `json:"status,omitempty" enum:"published,cancelled,completed" doc:"Live only"`
+	StartsAt *time.Time `json:"starts_at,omitempty"`
+	EndsAt   *time.Time `json:"ends_at,omitempty" doc:"Live only"`
+	Category string     `json:"category,omitempty" doc:"getPipelineItem, live only"`
+	Format   string     `json:"format,omitempty" doc:"getPipelineItem, live only"`
+	City     string     `json:"city,omitempty" doc:"getPipelineItem, live only"`
+	CoverURL string     `json:"cover_public_url,omitempty" doc:"getPipelineItem, live only: the permanent public cover"`
+}
+
+// PipelineUniversityDTO is the university of a club counterpart.
+type PipelineUniversityDTO struct {
+	UniversityID string `json:"university_id" format:"uuid"`
+	Name         string `json:"name"`
+	ShortName    string `json:"short_name,omitempty"`
+}
+
+// PipelineHostDTO is the counterpart of a record (its public card).
+type PipelineHostDTO struct {
+	OrgID         string                 `json:"org_id" format:"uuid"`
+	Kind          string                 `json:"kind" enum:"club,university"`
+	Name          string                 `json:"name"`
+	Slug          string                 `json:"slug,omitempty"`
+	Status        string                 `json:"status,omitempty" doc:"The org's status (active, suspended, closed)"`
+	LogoPublicURL string                 `json:"logo_public_url,omitempty"`
+	University    *PipelineUniversityDTO `json:"university,omitempty" doc:"A club's university"`
+	Claimed       *bool                  `json:"claimed,omitempty" doc:"getPipelineItem of a club's record: the club is run on Koro by its admins"`
+}
+
+// PipelineItemDTO is a follow-up record (design §5.1).
+type PipelineItemDTO struct {
+	ItemID         string             `json:"item_id" format:"uuid"`
+	Stage          string             `json:"stage" enum:"interested,contacted,negotiating,won,lost"`
+	LostReason     string             `json:"lost_reason,omitempty" enum:"budget,timing,no_response,club_declined,audience_mismatch,other"`
+	ClosedAt       *time.Time         `json:"closed_at,omitempty" doc:"Set while won or lost"`
+	Assignee       *PipelinePersonDTO `json:"assignee,omitempty"`
+	NextStep       string             `json:"next_step,omitempty"`
+	NextStepOn     string             `json:"next_step_on,omitempty" format:"date"`
+	Overdue        bool               `json:"overdue" doc:"Open and the next step's day is before today (Europe/Istanbul)"`
+	Event          *PipelineEventDTO  `json:"event,omitempty" doc:"Absent on a club-level record"`
+	Host           PipelineHostDTO    `json:"host"`
+	CreatedBy      *PipelinePersonDTO `json:"created_by,omitempty" doc:"Absent once the creator's account is erased"`
+	LastActivityAt time.Time          `json:"last_activity_at"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+}
+
+// PipelineStageCountsDTO is the number of records per stage.
+type PipelineStageCountsDTO struct {
+	Interested  int `json:"interested"`
+	Contacted   int `json:"contacted"`
+	Negotiating int `json:"negotiating"`
+	Won         int `json:"won"`
+	Lost        int `json:"lost"`
+}
+
+// PipelineItemList is the body of listPipelineItems.
+type PipelineItemList struct {
+	Items         []PipelineItemDTO       `json:"items"`
+	NextCursor    string                  `json:"next_cursor,omitempty"`
+	CountsByStage *PipelineStageCountsDTO `json:"counts_by_stage,omitempty" doc:"With counts=true"`
+}
+
+// PipelineRefDTO is what a history row speaks of.
+type PipelineRefDTO struct {
+	Kind string `json:"kind" enum:"user,note"`
+	ID   string `json:"id" format:"uuid"`
+}
+
+// PipelineTimelineEntryDTO is one line of a record's timeline.
+type PipelineTimelineEntryDTO struct {
+	EntryID    string             `json:"entry_id" format:"uuid"`
+	Type       string             `json:"type" enum:"note,activity"`
+	Kind       string             `json:"kind" doc:"A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted (later slices add Koro's own: order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left, inquiry_sent, inquiry_answered)"`
+	Body       string             `json:"body,omitempty" doc:"A note's text"`
+	OccurredOn string             `json:"occurred_on,omitempty" format:"date" doc:"A note: the day the contact happened"`
+	FromValue  string             `json:"from_value,omitempty" doc:"An activity: the former code (a stage, a day; empty: none)"`
+	ToValue    string             `json:"to_value,omitempty" doc:"An activity: the new code (a stage, a day, a note's kind; empty: none)"`
+	Ref        *PipelineRefDTO    `json:"ref,omitempty" doc:"An activity: the user assigned or unassigned, the note deleted"`
+	Actor      *PipelinePersonDTO `json:"actor,omitempty" doc:"Who wrote or did it; absent: Koro (system) or an erased account"`
+	System     bool               `json:"system" doc:"No actor: Koro's own line (or an erased account's)"`
+	CanDelete  bool               `json:"can_delete" doc:"A note the caller may delete"`
+	CreatedAt  time.Time          `json:"created_at"`
+}
+
+// PipelineTimeline is the body of listPipelineItemTimeline.
+type PipelineTimeline struct {
+	Items      []PipelineTimelineEntryDTO `json:"items"`
+	NextCursor string                     `json:"next_cursor,omitempty"`
+}
+
+func personDTO(p *Person) *PipelinePersonDTO {
+	if p == nil {
+		return nil
+	}
+	return &PipelinePersonDTO{UserID: p.UserID.String(), DisplayName: p.DisplayName}
+}
+
+func itemDTO(v ItemView) PipelineItemDTO {
+	it := v.Item
+	out := PipelineItemDTO{
+		ItemID: it.ID.String(), Stage: string(it.Stage), ClosedAt: db.UTCPtr(it.ClosedAt), Assignee: personDTO(v.Assignee),
+		Overdue: v.Overdue, Host: hostDTO(v.Host), CreatedBy: personDTO(v.CreatedBy), LastActivityAt: it.LastActivityAt.UTC(),
+		CreatedAt: it.CreatedAt.UTC(), UpdatedAt: it.UpdatedAt.UTC(),
+	}
+	if it.LostReason != nil {
+		out.LostReason = string(*it.LostReason)
+	}
+	if it.NextStep != nil {
+		out.NextStep = *it.NextStep
+	}
+	if it.NextStepOn != nil {
+		out.NextStepOn = it.NextStepOn.String()
+	}
+	if e := v.Event; e != nil {
+		out.Event = &PipelineEventDTO{
+			EventID: httpx.IDStr(e.ID), Live: e.Live, Deleted: e.Deleted, Slug: e.Slug, Title: e.Title, Status: e.Status,
+			StartsAt: db.UTCPtr(e.StartsAt), EndsAt: db.UTCPtr(e.EndsAt), Category: e.Category, Format: e.Format, City: e.City,
+			CoverURL: e.CoverURL,
+		}
+	}
+	return out
+}
+
+func hostDTO(h HostCard) PipelineHostDTO {
+	out := PipelineHostDTO{OrgID: h.OrgID.String(), Kind: string(h.Kind), Name: h.Name, Slug: h.Slug, Status: h.Status,
+		LogoPublicURL: h.LogoURL, Claimed: h.Claimed}
+	if u := h.University; u != nil {
+		out.University = &PipelineUniversityDTO{UniversityID: u.ID.String(), Name: u.Name, ShortName: u.ShortName}
+	}
+	return out
+}
+
+func stageCounts(m map[Stage]int) PipelineStageCountsDTO {
+	return PipelineStageCountsDTO{Interested: m[StageInterested], Contacted: m[StageContacted],
+		Negotiating: m[StageNegotiating], Won: m[StageWon], Lost: m[StageLost]}
+}
+
+func entryDTO(e EntryView) PipelineTimelineEntryDTO {
+	out := PipelineTimelineEntryDTO{EntryID: e.ID.String(), Type: string(e.Type), Kind: e.Kind, Body: e.Body,
+		Actor: personDTO(e.Actor), System: e.ActorUserID == nil, CanDelete: e.CanDelete, CreatedAt: e.CreatedAt.UTC()}
+	if e.OccurredOn != nil {
+		out.OccurredOn = e.OccurredOn.String()
+	}
+	if e.FromValue != nil {
+		out.FromValue = *e.FromValue
+	}
+	if e.ToValue != nil {
+		out.ToValue = *e.ToValue
+	}
+	if e.RefID != nil {
+		kind := "user"
+		if ActivityKind(e.Kind) == ActivityNoteDeleted || ActivityKind(e.Kind) == ActivityNoteAdded {
+			kind = "note"
+		}
+		out.Ref = &PipelineRefDTO{Kind: kind, ID: e.RefID.String()}
+	}
+	return out
+}

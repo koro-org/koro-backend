@@ -1,0 +1,73 @@
+package pipeline
+
+import (
+	"context"
+	"uuid"
+
+	"koro/internal/audit"
+	"koro/internal/authz"
+	"koro/internal/directory"
+	"koro/internal/events"
+	"koro/internal/identity"
+	"koro/internal/orgs"
+)
+
+// The ports of pipeline (05 §1.3: consumer side, narrow). Each is a read
+// of the module that owns the rows; pipeline never joins another module's
+// table (01 §0-2). cmd/koro/wire_pipeline.go passes the modules' services.
+
+// AuditLogger is what pipeline needs from audit (L1): every write in the
+// business transaction, codes and IDs only (never a note's or a next
+// step's text; design §7).
+type AuditLogger interface {
+	// Log appends an audit event in the transaction carried by ctx.
+	//
+	// sync-write: audit.Logger.Log
+	Log(ctx context.Context, e audit.Event) error
+}
+
+// Events reads the event a record follows (events, L8).
+type Events interface {
+	// GetEvent is the caller's own read of an event (events.event.read):
+	// an event the caller may not read is the events module's 404. Used
+	// where one record is shown or opened (kP1).
+	GetEvent(ctx context.Context, a authz.Actor, id uuid.UUID) (events.EventView, error)
+	// Get is the system summary of an event (any status) or
+	// events.ErrNotFound: the cards of a list, shown live only while the
+	// event is public and published or over (otherwise the snapshot).
+	Get(ctx context.Context, eventID uuid.UUID) (events.EventSummary, error)
+}
+
+// Orgs reads the company of the path, the counterparts and the company's
+// members (orgs, L5).
+type Orgs interface {
+	// Get returns an org (any status) or orgs.ErrNotFound.
+	Get(ctx context.Context, orgID uuid.UUID) (orgs.OrgSummary, error)
+	// GetMany returns the orgs of ids that exist.
+	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]orgs.OrgSummary, error)
+	// HasRole reports whether userID actively holds one of roles in orgID
+	// (an assignee is a panel member of the company).
+	HasRole(ctx context.Context, orgID, userID uuid.UUID, roles ...authz.MemberRole) (bool, error)
+	// PublicLogoURLs returns the permanent public logo of each of ids that
+	// shows one (never a sensitive club's).
+	PublicLogoURLs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error)
+}
+
+// Clubs reads the catalog facts of a club counterpart (directory, L6).
+type Clubs interface {
+	// GetClub returns a club's catalog row (its claim status) or
+	// directory.ErrNotFound.
+	GetClub(ctx context.Context, orgID uuid.UUID) (directory.Club, error)
+	// ClubUniversities returns the university of each club among orgIDs.
+	ClubUniversities(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]directory.University, error)
+}
+
+// Users names the company's members on a record (identity, L4): the
+// assignee, the creator, the authors and actors of the timeline. Only the
+// first name and the initial of the last name leave (design §5.1: shown
+// to the same company's members only).
+type Users interface {
+	// GetMany returns the users of ids that exist (tombstones included:
+	// an erased account has no name).
+	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]identity.UserSummary, error)
+}

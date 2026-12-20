@@ -1,0 +1,100 @@
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"time"
+	"uuid"
+
+	"koro/internal/platform/db"
+)
+
+// errMissingScope is a store call of a company's surface without the
+// company (a programmer error, never a client's).
+var errMissingScope = fmt.Errorf("pipeline: %w", db.ErrMissingOrgScope)
+
+// Store is the persistence of pipeline (05 §2.2): pipeline_items,
+// pipeline_notes and pipeline_activities. Every method of a company's
+// surface takes the company (orgID) and scopes its rows by it; another
+// company's row is ErrNotFound (IDOR). The KVKK and retention methods are
+// cross-org by nature (a user's rows, a period's rows). The service reaches
+// it through three narrow views (items, notes, history; 05 §2.2) and the
+// KVKK provider through the whole of it.
+type Store interface {
+	ItemStore
+	NoteStore
+	HistoryStore
+	SubjectStore
+}
+
+// ItemStore is the records' aggregate.
+type ItemStore interface {
+	// InsertItem writes a record (created_at, updated_at: the database).
+	// The company's second record of an event, or of a club without one,
+	// is ErrItemExists.
+	InsertItem(ctx context.Context, it Item) (Item, error)
+	// GetItem returns the company's record or ErrNotFound.
+	GetItem(ctx context.Context, orgID, id uuid.UUID) (Item, error)
+	// LockItem is GetItem holding the row (FOR UPDATE) until the
+	// transaction carried by ctx ends.
+	LockItem(ctx context.Context, orgID, id uuid.UUID) (Item, error)
+	// SaveItem writes the editable columns of it (stage, lost_reason,
+	// closed_at, assignee, next step) and last_activity_at; it returns the
+	// row (updated_at moves only when an editable column changed).
+	SaveItem(ctx context.Context, it Item) (Item, error)
+	// TouchItem moves last_activity_at alone (a note): the ETag stays.
+	TouchItem(ctx context.Context, orgID, id uuid.UUID, at time.Time) error
+	// RemoveItem deletes the company's record with its notes and history
+	// (CASCADE); an unknown one is ErrNotFound.
+	RemoveItem(ctx context.Context, orgID, id uuid.UUID) error
+	// ListItems returns up to q.Limit records of the company in the order
+	// of q.Sort after q.After.
+	ListItems(ctx context.Context, orgID uuid.UUID, q ItemQuery) ([]Item, error)
+	// CountItemsByStage counts the company's records under f per stage
+	// (f.Stages is ignored: the board's column headers); a stage without a
+	// record has no key.
+	CountItemsByStage(ctx context.Context, orgID uuid.UUID, f ItemFilter) (map[Stage]int, error)
+
+	// The retention of 02 §24.2 (design §4.5), cross-org: closed records
+	// whose closing is before cutoff, open ones whose last activity is.
+	CountClosedBefore(ctx context.Context, cutoff time.Time) (int, error)
+	PurgeClosed(ctx context.Context, cutoff time.Time, limit int) (int, error)
+	CountStaleBefore(ctx context.Context, cutoff time.Time) (int, error)
+	PurgeStale(ctx context.Context, cutoff time.Time, limit int) (int, error)
+}
+
+// NoteStore is the notes of a record.
+type NoteStore interface {
+	// InsertNote writes a note (created_at: the database).
+	InsertNote(ctx context.Context, n Note) (Note, error)
+	// GetNote returns a note of the company's record or ErrNotFound.
+	GetNote(ctx context.Context, orgID, itemID, noteID uuid.UUID) (Note, error)
+	// RemoveNote deletes a note of the company; an unknown one is
+	// ErrNotFound.
+	RemoveNote(ctx context.Context, orgID, noteID uuid.UUID) error
+}
+
+// HistoryStore is the user-facing history of a record (design §4.3).
+type HistoryStore interface {
+	// InsertActivity appends a history row.
+	InsertActivity(ctx context.Context, a Activity) error
+	// Timeline returns up to limit entries of the company's record, notes
+	// and history rows together (note_added rows left out), newest first
+	// after after.
+	Timeline(ctx context.Context, orgID, itemID uuid.UUID, after *EntryKey, limit int) ([]Entry, error)
+}
+
+// SubjectStore is a data subject's rows across companies (the KVKK
+// provider, design §4.6).
+type SubjectStore interface {
+	// ItemsOf returns the records userID created or is assigned to.
+	ItemsOf(ctx context.Context, userID uuid.UUID) ([]Item, error)
+	// NotesBy returns the notes userID wrote.
+	NotesBy(ctx context.Context, userID uuid.UUID) ([]Note, error)
+	// ActivitiesBy returns the history rows of userID's own actions.
+	ActivitiesBy(ctx context.Context, userID uuid.UUID) ([]Activity, error)
+	// ClearUser removes userID from every record and history row
+	// (assignee, creator, actor, and the reference of an assignment) and
+	// returns how many rows changed. Notes are removed by the caller first.
+	ClearUser(ctx context.Context, userID uuid.UUID) (int, error)
+}

@@ -1674,6 +1674,42 @@
     "type": "urn:koro:problem:payments.transfer_already_matched"
   },
   {
+    "code": "pipeline.assignee_not_member",
+    "status": 422,
+    "title": "The assignee is not an active member of the company",
+    "type": "urn:koro:problem:pipeline.assignee_not_member"
+  },
+  {
+    "code": "pipeline.empty_patch",
+    "status": 422,
+    "title": "Nothing to update",
+    "type": "urn:koro:problem:pipeline.empty_patch"
+  },
+  {
+    "code": "pipeline.event_not_trackable",
+    "status": 422,
+    "title": "This event cannot be followed",
+    "type": "urn:koro:problem:pipeline.event_not_trackable"
+  },
+  {
+    "code": "pipeline.host_not_trackable",
+    "status": 422,
+    "title": "This organization cannot be followed",
+    "type": "urn:koro:problem:pipeline.host_not_trackable"
+  },
+  {
+    "code": "pipeline.item_exists",
+    "status": 409,
+    "title": "The company already follows this event or organization",
+    "type": "urn:koro:problem:pipeline.item_exists"
+  },
+  {
+    "code": "pipeline.lost_reason_stage",
+    "status": 422,
+    "title": "A lost reason needs the lost stage",
+    "type": "urn:koro:problem:pipeline.lost_reason_stage"
+  },
+  {
     "code": "precondition_failed",
     "status": 412,
     "title": "Precondition failed",

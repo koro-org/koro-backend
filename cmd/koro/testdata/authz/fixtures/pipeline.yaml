@@ -1,0 +1,11 @@
+# Fixtures of the pipeline module (cmd/koro/matrix_pipeline_test.go; BE-286). IDs are authztest.ID(name). An item is
+# a company's follow-up record of an event (event: its counterpart is the event's org) or, without one, of a club
+# (host), opened by creator, optionally assigned; its created_at/updated_at are 2026-10-01T00:00:00Z (ETag
+# "1hmhuo3hji000"). A note is a call note of an item by author. Fixtures run in name order (items before notes).
+version: 1
+fixtures:
+  pipeline_item_a: { kind: item, company: company_a, event: event_b, creator: company_admin, assignee: company_member }
+  pipeline_item_b: { kind: item, company: company_b, event: event_a, creator: other_company_member }
+  pipeline_item_own: { kind: item, company: company_a, host: club_a, creator: company_member }
+  pipeline_note_a: { kind: note, item: pipeline_item_a, author: company_admin }
+  pipeline_note_own: { kind: note, item: pipeline_item_a, author: company_member }

@@ -137,3 +137,7 @@ ingest_social_optouts       todo:BE-221
 ingest_instagram_connections policy:instagram_connection
 ingest_instagram_deletions  policy:instagram_connection
 ingest_instagram_withdrawals todo:BE-221
+# pipeline (BE-286): notes and history go with their record (FK ON DELETE CASCADE)
+pipeline_items              policy:pipeline_item_closed,pipeline_item_stale
+pipeline_notes              parent:pipeline_items
+pipeline_activities         parent:pipeline_items

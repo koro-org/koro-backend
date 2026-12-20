@@ -193,3 +193,9 @@ ingest_instagram_withdrawals personal  ingest        exempt:an objection record 
 # the connect attempts under way: a hash that names nobody and an expiry (ten minutes; ingest.purge_expired)
 ingest_instagram_states     none      ingest        -
 ingest_social_optouts       personal  ingest        exempt:an objection record (m.11) holding only the account name it stops; no user, nothing to export
+# pipeline (BE-286): a company's follow-up records of club events. The records and the history name the company's own
+# members (creator, assignee, actor); a note is a member's free text about the company's contact with a club. The
+# provider exports a member's notes, records and actions and erases the notes and the member's references.
+pipeline_items              personal  pipeline      provider:pipeline
+pipeline_notes              personal  pipeline      provider:pipeline
+pipeline_activities         personal  pipeline      provider:pipeline

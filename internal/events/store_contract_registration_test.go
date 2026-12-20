@@ -163,6 +163,15 @@ func registrationContract(t *testing.T, newStore func(t *testing.T) (events.Stor
 		if n, err := s.CountSeats(ctx, org, e.ID); err != nil || n != 1 {
 			t.Fatalf("CountSeats = %d, %v", n, err)
 		}
+		// BE-284: every registration of the event by status; another org's
+		// view of the event counts nothing.
+		if c, err := s.CountEventRegistrations(ctx, org, e.ID); err != nil || len(c) != 2 ||
+			c[events.RegCancelled] != 1 || c[events.RegConfirmed] != 1 {
+			t.Fatalf("CountEventRegistrations = %v, %v", c, err)
+		}
+		if c, err := s.CountEventRegistrations(ctx, other, e.ID); err != nil || len(c) != 0 {
+			t.Fatalf("CountEventRegistrations(other org) = %v, %v", c, err)
+		}
 		rs, err := s.RegistrationsOfUser(ctx, u)
 		if err != nil || len(rs) != 2 || rs[0].ID != r.ID || rs[1].ID != again.ID {
 			t.Fatalf("RegistrationsOfUser = %+v, %v", rs, err)

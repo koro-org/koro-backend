@@ -171,6 +171,9 @@ type EventRegistrationQuery struct {
 type RegistrationPage struct {
 	Items []RegistrationView
 	Next  *After
+	// Counts is every registration of the event by status, whatever the
+	// filter (listEventRegistrations only, BE-284); nil elsewhere.
+	Counts map[RegStatus]int
 }
 
 // regForm is the form a registration answers.

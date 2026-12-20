@@ -284,6 +284,19 @@ func (s *MemStore) ListEventRegistrations(_ context.Context, orgID, eventID uuid
 	return out, nil
 }
 
+// CountEventRegistrations implements Store.
+func (s *MemStore) CountEventRegistrations(_ context.Context, orgID, eventID uuid.UUID) (map[RegStatus]int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[RegStatus]int{}
+	for _, r := range s.regs {
+		if r.OrgID == orgID && r.EventID == eventID {
+			out[r.Status]++
+		}
+	}
+	return out, nil
+}
+
 // ListUserRegistrations implements Store.
 func (s *MemStore) ListUserRegistrations(_ context.Context, userID uuid.UUID, f MyRegFilter, after *After, limit int) ([]Registration, error) {
 	s.mu.Lock()

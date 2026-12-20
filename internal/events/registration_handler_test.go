@@ -142,3 +142,39 @@ func TestHTTP_CreateRegistration(t *testing.T) {
 		t.Fatalf("my list after the promotion: %d %v", rec.Code, out)
 	}
 }
+
+// TestHTTP_ListEventRegistrations_StatusCounts: status_counts counts every
+// registration of the event by status, whatever the status filter and the
+// page (BE-284); a caller without the list gets no numbers.
+func TestHTTP_ListEventRegistrations_StatusCounts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ev := e.regEvent(t, capacity(1, true), motivationField)
+	app := newHTTP(t, e)
+	path := "/api/v1/events/" + ev.Event.ID.String() + "/registrations"
+	body := `{"answers":{"motivation":"Veri bilimi"}}`
+	for i, who := range []string{"student", "club_member"} {
+		key := map[string]string{"Idempotency-Key": "reg-count-0000000" + string(rune('1'+i))}
+		if rec, out := call(t, app, who, http.MethodPost, path, body, key); rec.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %v", who, rec.Code, out)
+		}
+	}
+	want := map[string]float64{"total": 2, "confirmed": 1, "waitlisted": 1, "pending": 0, "rejected": 0, "cancelled": 0,
+		"checked_in": 0, "no_show": 0, "expired": 0, "withdrawn": 0}
+	for _, q := range []string{"", "?status=waitlisted", "?status=pending", "?limit=1&sort=-created_at"} {
+		rec, out := call(t, app, "club_admin", http.MethodGet, path+q, "", nil)
+		counts, _ := out["status_counts"].(map[string]any)
+		if rec.Code != http.StatusOK || len(counts) != len(want) {
+			t.Fatalf("%q: %d %v", q, rec.Code, out)
+		}
+		for k, n := range want {
+			if counts[k] != n {
+				t.Fatalf("%q: status_counts.%s = %v, want %v (%v)", q, k, counts[k], n, counts)
+			}
+		}
+	}
+	rec, out := call(t, app, "student", http.MethodGet, path, "", nil)
+	if rec.Code != http.StatusForbidden || out["status_counts"] != nil {
+		t.Fatalf("student: %d %v", rec.Code, out)
+	}
+}

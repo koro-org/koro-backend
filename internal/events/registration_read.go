@@ -236,8 +236,11 @@ func breakGlass(a authz.Actor, e Event) bool {
 // 403 authz.break_glass_reason_required for support/platform_admin
 // without a reason; 404 by break-glass on a sensitive event, Y2) → the
 // organiser's status (403 while suspended, not for break-glass; BE-251) →
-// the page → the audit record (every list, 03 §6.5; break-glass with the
-// reason). The sensitive answers are never in a list (k14).
+// the page and the status counts → the audit record (every list, 03 §6.5;
+// break-glass with the reason). The sensitive answers are never in a list
+// (k14). The counts (BE-284) are of every registration of the event, not
+// of the filter: numbers only, read under the same decision and audit
+// record as the page (no read of their own).
 func (s *service) ListEventRegistrations(ctx context.Context, a authz.Actor, eventID uuid.UUID, q EventRegistrationQuery, access Access) (RegistrationPage, error) {
 	e, err := s.d.Store.GetEvent(ctx, eventID)
 	if err != nil {
@@ -262,6 +265,10 @@ func (s *service) ListEventRegistrations(ctx context.Context, a authz.Actor, eve
 		return RegistrationPage{}, err
 	}
 	rows, more := page.Cut(rows, limit)
+	counts, err := s.d.Store.CountEventRegistrations(ctx, e.OrgID, e.ID)
+	if err != nil {
+		return RegistrationPage{}, err
+	}
 	meta, reason := map[string]any{"count": len(rows)}, ""
 	if bg {
 		meta[audit.MetaBreakGlass], reason = true, access.Reason
@@ -276,7 +283,7 @@ func (s *service) ListEventRegistrations(ctx context.Context, a authz.Actor, eve
 	if err != nil {
 		return RegistrationPage{}, err
 	}
-	out := RegistrationPage{Items: items}
+	out := RegistrationPage{Items: items, Counts: counts}
 	if more && len(rows) > 0 {
 		last := rows[len(rows)-1]
 		out.Next = &After{At: last.CreatedAt, ID: last.ID}

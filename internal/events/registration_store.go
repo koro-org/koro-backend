@@ -73,6 +73,10 @@ type RegistrationStore interface {
 	// matching f after the position after (created_at, id), by created_at
 	// then id (f.Desc: newest first).
 	ListEventRegistrations(ctx context.Context, orgID, eventID uuid.UUID, f RegFilter, after *After, limit int) ([]Registration, error)
+	// CountEventRegistrations returns the number of registrations of the
+	// event of orgID by status, in one aggregate (BE-284); a status without
+	// a registration has no key.
+	CountEventRegistrations(ctx context.Context, orgID, eventID uuid.UUID) (map[RegStatus]int, error)
 	// ListUserRegistrations returns up to limit registrations of userID
 	// matching f after the position after (the event's starts_at, the
 	// registration id), in that order.

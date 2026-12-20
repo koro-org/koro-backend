@@ -15826,8 +15826,12 @@ components:
           type: array
         next_cursor:
           type: string
+        status_counts:
+          $ref: "#/components/schemas/RegistrationStatusCountsDTO"
+          description: Every registration of the event by status, whatever the status filter and the page (the filter chips' numbers; BE-284)
       required:
         - items
+        - status_counts
       type: object
     RegistrationOrganizerDTO:
       additionalProperties: false
@@ -15931,6 +15935,62 @@ components:
           type: string
       required:
         - items
+      type: object
+    RegistrationStatusCountsDTO:
+      additionalProperties: false
+      properties:
+        cancelled:
+          format: int64
+          minimum: 0
+          type: integer
+        checked_in:
+          format: int64
+          minimum: 0
+          type: integer
+        confirmed:
+          format: int64
+          minimum: 0
+          type: integer
+        expired:
+          format: int64
+          minimum: 0
+          type: integer
+        no_show:
+          format: int64
+          minimum: 0
+          type: integer
+        pending:
+          format: int64
+          minimum: 0
+          type: integer
+        rejected:
+          format: int64
+          minimum: 0
+          type: integer
+        total:
+          description: Every registration of the event (the sum of the statuses)
+          format: int64
+          minimum: 0
+          type: integer
+        waitlisted:
+          format: int64
+          minimum: 0
+          type: integer
+        withdrawn:
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+        - total
+        - pending
+        - confirmed
+        - waitlisted
+        - rejected
+        - cancelled
+        - checked_in
+        - no_show
+        - expired
+        - withdrawn
       type: object
     ReissuedOutputBody:
       additionalProperties: false
@@ -32290,7 +32350,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/events/{event_id}/registrations:
     get:
-      description: "The organiser's managers; support and platform_admin by break-glass (X-Koro-Access-Reason, 10–500 characters; never a sensitive event). The special-category answers are never in the list. Every list is audited. While the organiser is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends. When the read concerns one user, the X-Koro-Access-Reason justification is shown to that user (support access notification; reason of the break_glass item of listMySecurityEvents): write no other person's data in it."
+      description: "The organiser's managers; support and platform_admin by break-glass (X-Koro-Access-Reason, 10–500 characters; never a sensitive event). The special-category answers are never in the list. Every list is audited. status_counts counts every registration of the event by status, whatever the status filter and the page (numbers only, under the same audit record). While the organiser is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends. When the read concerns one user, the X-Koro-Access-Reason justification is shown to that user (support access notification; reason of the break_glass item of listMySecurityEvents): write no other person's data in it."
       operationId: listEventRegistrations
       parameters:
         - description: Event ID

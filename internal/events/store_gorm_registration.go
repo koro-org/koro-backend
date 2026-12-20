@@ -249,6 +249,24 @@ func (s gormStore) ListEventRegistrations(ctx context.Context, orgID, eventID uu
 	return out, nil
 }
 
+// CountEventRegistrations implements Store (event_registrations_event_idx).
+func (s gormStore) CountEventRegistrations(ctx context.Context, orgID, eventID uuid.UUID) (map[RegStatus]int, error) {
+	var rows []struct {
+		Status RegStatus
+		N      int
+	}
+	err := db.Conn(ctx, s.orm).Model(&Registration{}).Select("status, count(*) AS n").Scopes(db.ScopeOrg(orgID)).
+		Where("event_id = ?", eventID).Group("status").Scan(&rows).Error
+	if err != nil {
+		return nil, wrap("count registrations", err)
+	}
+	out := make(map[RegStatus]int, len(rows))
+	for _, r := range rows {
+		out[r.Status] = r.N
+	}
+	return out, nil
+}
+
 // ListUserRegistrations implements Store.
 //
 // cross-org: the data subject's own registrations (/me/registrations).

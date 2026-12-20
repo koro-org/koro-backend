@@ -64,7 +64,8 @@ func registerRegistrations(api huma.API, h handler) {
 		Summary: "List an event's registrations",
 		Description: "The organiser's managers; support and platform_admin by break-glass (X-Koro-Access-Reason, " +
 			"10–500 characters; never a sensitive event). The special-category answers are never in the list. Every " +
-			"list is audited." + suspendedOrganiser,
+			"list is audited. status_counts counts every registration of the event by status, whatever the status " +
+			"filter and the page (numbers only, under the same audit record)." + suspendedOrganiser,
 	}, op.Meta{Action: string(authz.EventsRegistrationList), Surface: op.SurfaceResource, BreakGlass: true},
 		h.listEventRegistrations)
 
@@ -187,8 +188,34 @@ type RegistrationOrgDTO struct {
 
 // RegistrationOrgList is a page of an event's registrations.
 type RegistrationOrgList struct {
-	Items      []RegistrationOrgDTO `json:"items"`
-	NextCursor string               `json:"next_cursor,omitempty"`
+	Items        []RegistrationOrgDTO        `json:"items"`
+	NextCursor   string                      `json:"next_cursor,omitempty"`
+	StatusCounts RegistrationStatusCountsDTO `json:"status_counts" doc:"Every registration of the event by status, whatever the status filter and the page (the filter chips' numbers; BE-284)"`
+}
+
+// RegistrationStatusCountsDTO is the number of an event's registrations in
+// each status (BE-284): numbers only, no registrant.
+type RegistrationStatusCountsDTO struct {
+	Total      int `json:"total" minimum:"0" doc:"Every registration of the event (the sum of the statuses)"`
+	Pending    int `json:"pending" minimum:"0"`
+	Confirmed  int `json:"confirmed" minimum:"0"`
+	Waitlisted int `json:"waitlisted" minimum:"0"`
+	Rejected   int `json:"rejected" minimum:"0"`
+	Cancelled  int `json:"cancelled" minimum:"0"`
+	CheckedIn  int `json:"checked_in" minimum:"0"`
+	NoShow     int `json:"no_show" minimum:"0"`
+	Expired    int `json:"expired" minimum:"0"`
+	Withdrawn  int `json:"withdrawn" minimum:"0"`
+}
+
+func toStatusCountsDTO(c map[RegStatus]int) RegistrationStatusCountsDTO {
+	d := RegistrationStatusCountsDTO{
+		Pending: c[RegPending], Confirmed: c[RegConfirmed], Waitlisted: c[RegWaitlisted], Rejected: c[RegRejected],
+		Cancelled: c[RegCancelled], CheckedIn: c[RegCheckedIn], NoShow: c[RegNoShow], Expired: c[RegExpired],
+		Withdrawn: c[RegWithdrawn],
+	}
+	d.Total = d.Pending + d.Confirmed + d.Waitlisted + d.Rejected + d.Cancelled + d.CheckedIn + d.NoShow + d.Expired + d.Withdrawn
+	return d
 }
 
 func toSelfDTO(v RegistrationView) RegistrationSelfDTO {
@@ -454,7 +481,7 @@ func (h handler) listEventRegistrations(ctx context.Context, in *listEventRegist
 	if err != nil {
 		return nil, err
 	}
-	out := &orgListOutput{Body: RegistrationOrgList{Items: make([]RegistrationOrgDTO, len(p.Items))}}
+	out := &orgListOutput{Body: RegistrationOrgList{Items: make([]RegistrationOrgDTO, len(p.Items)), StatusCounts: toStatusCountsDTO(p.Counts)}}
 	for i, v := range p.Items {
 		out.Body.Items[i] = toOrgDTO(v)
 	}

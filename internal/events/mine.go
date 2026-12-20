@@ -19,15 +19,43 @@ type MyEventsQuery struct {
 	After *After
 }
 
-// StaffEventView is an event of the caller's door list (BE-095): the card,
-// the caller's staff role on it ("" when it works the door as one of the
-// organiser's managers or as platform_admin of the platform org) and
-// whether it may also void scans and close the attendance
-// (events.checkin.void, events.attendance.finalize: Em, S, k-po).
+// StaffEventView is an event of the caller's door list (BE-095): the card
+// with the caller's DoorAccess (DoorManager when it may also void scans
+// and close the attendance: events.checkin.void, events.attendance.finalize,
+// Em, S, k-po) and its staff role on it ("" when it works the door as one
+// of the organiser's managers or as platform_admin of the platform org).
 type StaffEventView struct {
 	EventView
 	StaffRole StaffRole
-	Manage    bool
+}
+
+// DoorAccess is what a caller may do at an event's door (BE-095, BE-281):
+// DoorScanner scans tickets, lists check-ins and reads the counters
+// (events.checkin.create, .list, .stats); DoorManager also voids scans and
+// closes the attendance (events.checkin.void, events.attendance.finalize).
+// "" is no door.
+type DoorAccess string
+
+// Door access levels.
+const (
+	DoorScanner DoorAccess = "scanner"
+	DoorManager DoorAccess = "manager"
+)
+
+// doorAccess derives a's door access to the event of res from the authz
+// decisions the door's operations make (03 §5.6: checkin.create and
+// checkin.void; the list and the counters share create's cells, finalize
+// shares void's). It says nothing of the event's state: check-in may be
+// off, the event not published or its attendance closed (409 at the door).
+// The anonymous caller has none, unasked.
+func doorAccess(ctx context.Context, a authz.Actor, res authz.Resource) DoorAccess {
+	switch {
+	case a.Kind == authz.KindAnonymous, authz.Can(ctx, a, authz.EventsCheckinCreate, res) != nil:
+		return ""
+	case authz.Can(ctx, a, authz.EventsCheckinVoid, res) == nil:
+		return DoorManager
+	}
+	return DoorScanner
 }
 
 // StaffEventPage is a page of the caller's door list. Next is the keyset
@@ -110,14 +138,13 @@ func (s *service) ListMyStaffEvents(ctx context.Context, a authz.Actor, q MyEven
 		if !ok {
 			continue // an org row never disappears; a missing one is not shown
 		}
-		res := eventResource(e, e.IsSensitiveCategory || sens[e.OrgID], roles[e.ID])
-		if authz.Can(ctx, a, authz.EventsCheckinCreate, res) != nil {
+		door := doorAccess(ctx, a, eventResource(e, e.IsSensitiveCategory || sens[e.OrgID], roles[e.ID]))
+		if door == "" {
 			continue
 		}
-		out.Items = append(out.Items, StaffEventView{
-			EventView: s.buildView(ctx, e, o, false, known), StaffRole: roles[e.ID],
-			Manage: authz.Can(ctx, a, authz.EventsCheckinVoid, res) == nil,
-		})
+		v := s.buildView(ctx, e, o, false, known)
+		v.DoorAccess = door
+		out.Items = append(out.Items, StaffEventView{EventView: v, StaffRole: roles[e.ID]})
 	}
 	return out, nil
 }

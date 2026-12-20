@@ -53,7 +53,9 @@ type EventCardList struct {
 
 // EventDTO is the event page (getEvent and the writes). online_url is
 // present for the event's managers and its confirmed attendees (03 §5.6),
-// cover_file_id and is_sensitive_category for the managers only.
+// cover_file_id and is_sensitive_category for the managers only;
+// door_access (getEvent only) for its door workers and
+// attendance_finalized_at for both (BE-281).
 type EventDTO struct {
 	EventCardDTO
 	Description            map[string]any     `json:"description_json,omitempty" doc:"Tiptap JSON document"`
@@ -70,6 +72,8 @@ type EventDTO struct {
 	RegistrationClosesAt   *time.Time         `json:"registration_closes_at,omitempty"`
 	CancelDeadlineAt       *time.Time         `json:"cancel_deadline_at,omitempty"`
 	CheckinEnabled         bool               `json:"checkin_enabled"`
+	DoorAccess             string             `json:"door_access,omitempty" enum:"scanner,manager" doc:"getEvent only, for a signed-in caller who works the event's door (BE-281; same values as listMyStaffEvents): scanner scans tickets, lists check-ins and reads the counters; manager also voids check-ins and closes the attendance. Absent for everyone else (anonymous callers included) and on the write responses. It is the caller's permission only: the door also needs checkin_enabled, a published or completed event and no attendance_finalized_at (409 events.invalid_state otherwise)."`
+	AttendanceFinalizedAt  *time.Time         `json:"attendance_finalized_at,omitempty" doc:"When the attendance was closed (finalizeEventAttendance or the automatic close after the event; BE-281): no more check-ins or voids, confirmed registrations not checked in become no_show. Shown to the event's managers and its door workers (door_access); absent while the attendance is open."`
 	IsSensitiveCategory    *bool              `json:"is_sensitive_category,omitempty" doc:"Managers only"`
 	MyRegistration         *MyRegistrationDTO `json:"my_registration,omitempty" doc:"The caller's live registration (signed-in callers)"`
 	CreatedAt              time.Time          `json:"created_at"`
@@ -143,6 +147,10 @@ func toEventDTO(v EventView) EventDTO {
 	}
 	if v.Manager || v.Attendee() {
 		out.OnlineURL = str(e.OnlineURL)
+	}
+	out.DoorAccess = string(v.DoorAccess)
+	if v.Manager || v.DoorAccess != "" {
+		out.AttendanceFinalizedAt = e.AttendanceFinalizedAt
 	}
 	if r := v.MyRegistration; r != nil {
 		out.MyRegistration = &MyRegistrationDTO{RegistrationID: r.ID.String(), Status: string(r.Status),

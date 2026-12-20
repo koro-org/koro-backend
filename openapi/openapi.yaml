@@ -6971,6 +6971,10 @@ components:
       properties:
         address:
           type: string
+        attendance_finalized_at:
+          description: "When the attendance was closed (finalizeEventAttendance or the automatic close after the event; BE-281): no more check-ins or voids, confirmed registrations not checked in become no_show. Shown to the event's managers and its door workers (door_access); absent while the attendance is open."
+          format: date-time
+          type: string
         cancel_deadline_at:
           format: date-time
           type: string
@@ -7010,6 +7014,12 @@ components:
         display_timezone:
           enum:
             - Europe/Istanbul
+          type: string
+        door_access:
+          description: "getEvent only, for a signed-in caller who works the event's door (BE-281; same values as listMyStaffEvents): scanner scans tickets, lists check-ins and reads the counters; manager also voids check-ins and closes the attendance. Absent for everyone else (anonymous callers included) and on the write responses. It is the caller's permission only: the door also needs checkin_enabled, a published or completed event and no attendance_finalized_at (409 events.invalid_state otherwise)."
+          enum:
+            - scanner
+            - manager
           type: string
         ends_at:
           format: date-time
@@ -31493,7 +31503,7 @@ paths:
       x-koro-surface: resource
       x-koro-terms-gate: enforced
     get:
-      description: An event the caller may not see is 404. online_url is shown to the event's managers only. The ETag is the If-Match value of updateEvent.
+      description: An event the caller may not see is 404. online_url is shown to the event's managers only. The ETag is the If-Match value of updateEvent. A signed-in caller who works the event's door also gets door_access (scanner or manager, as in listMyStaffEvents, also after the event ended) and, once the attendance is closed, attendance_finalized_at (BE-281).
       operationId: getEvent
       parameters:
         - description: Event ID

@@ -138,13 +138,13 @@ func TestListMyStaffEvents_OnlyDoorsICanWork(t *testing.T) {
 		t.Fatalf("event_staff = %v (next %v)", got, p.Next)
 	}
 	for _, v := range p.Items {
-		if v.StaffRole != events.StaffScanner || v.Manage || v.Org.ID != v.Event.OrgID {
+		if v.StaffRole != events.StaffScanner || v.DoorAccess != events.DoorScanner || v.Org.ID != v.Event.OrgID {
 			t.Fatalf("event_staff item = %+v", v)
 		}
 	}
 	// The manager of event_a: one door, with void and finalize.
 	p = list(helper(t, "event_manager_a"), events.MyEventsQuery{})
-	if got := ids(p); !slices.Equal(got, []uuid.UUID{w.aPublic.ID}) || p.Items[0].StaffRole != events.StaffManager || !p.Items[0].Manage {
+	if got := ids(p); !slices.Equal(got, []uuid.UUID{w.aPublic.ID}) || p.Items[0].StaffRole != events.StaffManager || p.Items[0].DoorAccess != events.DoorManager {
 		t.Fatalf("event_manager_a = %+v", p.Items)
 	}
 	// club_admin: every upcoming published event of club_a (no staff role).
@@ -153,7 +153,7 @@ func TestListMyStaffEvents_OnlyDoorsICanWork(t *testing.T) {
 		t.Fatalf("club_admin = %v", got)
 	}
 	for _, v := range p.Items {
-		if v.StaffRole != "" || !v.Manage {
+		if v.StaffRole != "" || v.DoorAccess != events.DoorManager {
 			t.Fatalf("club_admin item = %+v", v)
 		}
 	}

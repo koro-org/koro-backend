@@ -71,8 +71,12 @@ type EventView struct {
 	// Targetable reports whether a company may name the event in an
 	// audience definition (BE-161, Q-39: targetable); false when the
 	// organiser's sensitivity could not be read (fail closed).
-	Targetable     bool
-	Manager        bool
+	Targetable bool
+	Manager    bool
+	// DoorAccess is what the caller may do at the event's door (getEvent
+	// only, BE-281): DoorScanner or DoorManager when authz grants
+	// events.checkin.create or events.checkin.void, "" otherwise.
+	DoorAccess     DoorAccess
 	MyRegistration *Registration
 	// MyWaitlistPosition is the place of MyRegistration on the waiting
 	// list (BE-242); nil when it does not wait.
@@ -130,6 +134,7 @@ func (s *service) GetEvent(ctx context.Context, a authz.Actor, id uuid.UUID) (Ev
 	}
 	manager := authz.Can(ctx, a, authz.EventsEventUpdate, res) == nil
 	v := s.view(ctx, e, o, manager)
+	v.DoorAccess = doorAccess(ctx, a, res)
 	if v.MyRegistration, err = s.myRegistration(ctx, a, e); err != nil {
 		return EventView{}, err
 	}

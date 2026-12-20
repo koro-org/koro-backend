@@ -74,12 +74,8 @@ func (h handler) listMyStaffEvents(ctx context.Context, in *myEventsInput) (*sta
 	}
 	out := &staffEventsOutput{Body: StaffEventList{Items: make([]StaffEventDTO, len(p.Items))}}
 	for i, v := range p.Items {
-		access := "scanner"
-		if v.Manage {
-			access = "manager"
-		}
 		out.Body.Items[i] = StaffEventDTO{EventCardDTO: toCardDTO(v.EventView), CheckinEnabled: v.Event.CheckinEnabled,
-			StaffRole: string(v.StaffRole), DoorAccess: access}
+			StaffRole: string(v.StaffRole), DoorAccess: string(v.DoorAccess)}
 	}
 	if p.Next != nil {
 		out.Body.NextCursor = page.Next(SortStartsAt, fp, page.TimeVal(p.Next.At), page.UUIDVal(p.Next.ID))

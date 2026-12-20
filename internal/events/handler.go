@@ -45,7 +45,9 @@ func Register(api huma.API, svc Service) {
 		OperationID: "getEvent", Method: http.MethodGet, Path: "/events/{event_id}",
 		Summary: "Get an event",
 		Description: "An event the caller may not see is 404. online_url is shown to the event's managers only. The " +
-			"ETag is the If-Match value of updateEvent.",
+			"ETag is the If-Match value of updateEvent. A signed-in caller who works the event's door also gets door_access " +
+			"(scanner or manager, as in listMyStaffEvents, also after the event ended) and, once the attendance is closed, " +
+			"attendance_finalized_at (BE-281).",
 	}, op.Meta{Action: string(authz.EventsEventRead), Surface: op.SurfacePublic}, h.getEvent)
 
 	op.Register(api, "events", huma.Operation{

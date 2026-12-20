@@ -23,9 +23,16 @@ func TestSeedDemo_RefusesInProd(t *testing.T) {
 	}
 	// dev gets past the refusal (and stops at the missing configuration).
 	var stderr bytes.Buffer
-	if code := run([]string{"seed", "demo", "-password", "kisa"}, map[string]string{"APP_ENV": "dev"}, &bytes.Buffer{}, &stderr); code != 2 ||
-		!strings.Contains(stderr.String(), "at least 15 characters") {
+	if code := run([]string{"seed", "demo", "-password", "ab"}, map[string]string{"APP_ENV": "dev"}, &bytes.Buffer{}, &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), "at least 3 characters") {
 		t.Fatalf("short password: exit %d, %s", code, stderr.String())
+	}
+	// BE-282: 3 characters is enough for the demo password; it gets past
+	// the length check (and stops at the missing configuration).
+	stderr.Reset()
+	if code := run([]string{"seed", "demo", "-password", "abc"}, map[string]string{"APP_ENV": "dev"}, &bytes.Buffer{}, &stderr); code != 1 ||
+		strings.Contains(stderr.String(), "at least") {
+		t.Fatalf("3-character password: exit %d, %s", code, stderr.String())
 	}
 	stderr.Reset()
 	if code := run([]string{"seed", "demo"}, map[string]string{"APP_ENV": "staging"}, &bytes.Buffer{}, &stderr); code != 1 ||

@@ -22,7 +22,7 @@ Bu repo Koro'nun Go backend'idir (tek modül `koro`, tek binary `cmd/koro`). Tic
 ## Demo verisi (BE-033; yalnız dev/staging)
 - `make seed-demo` hedefi yok (Makefile dondurulmuş, R9). `make dev` (bağımlılıklar + migration + api + worker) açıkken başka
   bir terminalde, `.env` yüklüyken (`set -a; . ./.env; set +a`):
-  `go run ./cmd/koro seed reference` → `go run ./cmd/koro seed demo -password '<en az 15 karakter>'`.
+  `go run ./cmd/koro seed reference` → `go run ./cmd/koro seed demo -password '<en az 3 karakter>'`.
 - `-password` yalnız öğrenci, kulüp, şirket ve temsilci hesaplarına yazılır; platform rolleri (admin, finans, DPO, moderatör,
   destek) parola sıfırlama ve TOTP ile açılır (06 H-66).
 - `seed demo` `APP_ENV=prod`'da (ve dev/staging dışındaki her değerde) veritabanına dokunmadan reddeder; idempotenttir

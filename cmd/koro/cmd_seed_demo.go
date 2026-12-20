@@ -22,9 +22,12 @@ import (
 	"koro/internal/platform/passwd"
 )
 
-// demoMinPassword is the password length of the demo accounts: the
-// shortest password an account without MFA may have (identity, 05 §14.1).
-const demoMinPassword = 15
+// demoMinPassword is the shortest -password of `seed demo` (BE-282, user
+// decision 2026-12-20: 3 is enough for a demo/presentation environment).
+// It is deliberately looser than the platform rule (PASSWORD_MIN_LENGTH,
+// identity, 05 §14.1), which registration and password change still
+// enforce; seed demo itself runs in dev and staging only.
+const demoMinPassword = 3
 
 // errDemoEnv refuses `koro seed demo` outside dev and staging (05 §13.7).
 var errDemoEnv = errors.New("seed demo: synthetic demo data is for APP_ENV=dev or staging only")
@@ -34,8 +37,8 @@ var errDemoEnv = errors.New("seed demo: synthetic demo data is for APP_ENV=dev o
 // seed reference` (run that first). dev and staging only: APP_ENV is
 // checked before anything else, so prod refuses without touching the
 // database. Idempotent: a second run inserts nothing. -password gives
-// the student, club and company demo accounts that password (≥ 15
-// characters); without it the accounts have none (a password reset sets
+// the student, club and company demo accounts that password (≥ 3
+// characters, BE-282); without it the accounts have none (a password reset sets
 // it). Platform role accounts never get it (06 H-66: password reset +
 // TOTP). The accounts and what
 // was inserted are printed; the password never is.
@@ -45,7 +48,7 @@ func runSeedDemo(ctx context.Context, args []string, environ map[string]string, 
 	}
 	fset := flag.NewFlagSet("seed demo", flag.ContinueOnError)
 	fset.SetOutput(io.Discard)
-	password := fset.String("password", "", "password of the student, club and company demo accounts (at least 15 characters; default: none; never the platform role accounts)")
+	password := fset.String("password", "", "password of the student, club and company demo accounts (at least 3 characters; default: none; never the platform role accounts)")
 	rnd := fset.Uint64("seed", seed.DefaultSeed, "random seed of the demo data")
 	if err := fset.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)

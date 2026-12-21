@@ -145,14 +145,14 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		if got.RequesterEmail != "basvuru@example.test" || got.UserID != nil {
 			t.Fatalf("applicant without account = %+v", got)
 		}
-		if n, err := w.s.CountIn(ctx, []kvkk.Status{kvkk.StatusReceived}); err != nil || n != 4 {
-			t.Fatalf("CountIn(received) = %d, %v", n, err)
+		if n, oldest, err := w.s.CountIn(ctx, []kvkk.Status{kvkk.StatusReceived}); err != nil || n != 4 || oldest == nil || !oldest.Equal(a.ReceivedAt) {
+			t.Fatalf("CountIn(received) = %d, %v, %v; want 4 since %v", n, oldest, err, a.ReceivedAt)
 		}
-		if n, _ := w.s.CountIn(ctx, []kvkk.Status{kvkk.StatusAwaitingSecond}); n != 0 {
-			t.Fatalf("CountIn(awaiting) = %d", n)
+		if n, oldest, err := w.s.CountIn(ctx, []kvkk.Status{kvkk.StatusAwaitingSecond}); err != nil || n != 0 || oldest != nil {
+			t.Fatalf("CountIn(awaiting) = %d, %v, %v", n, oldest, err)
 		}
-		if n, _ := w.s.CountIn(ctx, nil); n != 0 {
-			t.Fatalf("CountIn(none) = %d", n)
+		if n, oldest, err := w.s.CountIn(ctx, nil); err != nil || n != 0 || oldest != nil {
+			t.Fatalf("CountIn(none) = %d, %v, %v", n, oldest, err)
 		}
 		if open, _ := w.s.HasOpen(ctx, u, kvkk.TypeErasure); !open {
 			t.Fatal("HasOpen(erasure) = false")

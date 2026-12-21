@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
@@ -45,19 +46,20 @@ func (s *service) EduQueue(ctx context.Context, a authz.Actor, q EduQuery) (EduP
 // EduQueueStatistics is the student document queue read of the platform
 // panel's queue counters (stats, BE-192).
 type EduQueueStatistics interface {
-	PendingEduDocuments(ctx context.Context, a authz.Actor) (int, error)
+	PendingEduDocuments(ctx context.Context, a authz.Actor) (n int, oldest *time.Time, err error)
 }
 
 var _ EduQueueStatistics = (*service)(nil)
 
 // PendingEduDocuments is the size of the student document queue (pending
-// documents) for the platform panel's queue counters (SR §8): only a
-// count, no applicant leaves. It is gated like adminListEduVerifications
+// documents) for the platform panel's queue counters (SR §8) and when the
+// oldest of them was sent (nil: none; BE-293): a count and a time, no
+// applicant leaves. It is gated like adminListEduVerifications
 // (identity.edu_verification.list: support, platform_admin; anyone else
 // gets its 403).
-func (s *service) PendingEduDocuments(ctx context.Context, a authz.Actor) (int, error) {
+func (s *service) PendingEduDocuments(ctx context.Context, a authz.Actor) (int, *time.Time, error) {
 	if err := authz.Can(ctx, a, authz.IdentityEduVerificationList, adminSurface); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	return s.edu().PendingEduDocuments(ctx)
 }

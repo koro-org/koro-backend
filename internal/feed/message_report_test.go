@@ -4,11 +4,13 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/feed"
+	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/problem/problemtest"
 )
@@ -183,6 +185,64 @@ func TestMessageReport_SideOfTheConversation(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].Report.ID != second {
 		t.Fatalf("second page = %+v, %v", page, err)
 	}
+}
+
+// TestOldestReport_PassesOverTheCallersStake (BE-293): the queue's oldest
+// report is the caller's own first one: a report about their company, older
+// and still counted, does not give its time away; a closed report does not
+// wait; feed.report.list is asked first.
+func TestOldestReport_PassesOverTheCallersStake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := newEnv(t)
+	queue := e.svc.(feed.ReportQueue)
+	mod, side := persona(t, "moderator"), persona(t, "moderator")
+	side.Memberships = append(slices.Clone(side.Memberships),
+		authz.Membership{OrgID: orgID("company_a"), OrgKind: authz.OrgCompany, Role: authz.MemberRecruiter})
+	oldest := func(a authz.Actor) *time.Time {
+		t.Helper()
+		at, err := queue.OldestReport(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	filedAt := func(id uuid.UUID) time.Time {
+		t.Helper()
+		v, err := e.svc.GetReport(ctx, mod, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Report.CreatedAt
+	}
+	if at := oldest(mod); at != nil {
+		t.Fatalf("an empty queue waits since %v", at)
+	}
+	var about []uuid.UUID
+	for range page.DefaultLimit + 1 { // more than a page of reports about company_a
+		e.clk.Advance(time.Hour)
+		about = append(about, messageReportOfCompanyA(ctx, t, e))
+	}
+	if at := oldest(side); at != nil {
+		t.Fatalf("a member of the reported company learns %v", at)
+	}
+	e.clk.Advance(time.Hour)
+	other := messageReportOfCompanyA(ctx, t, e)
+	e.parties.set(other, feed.MessageReportParty{OrgID: orgID("company_b"), StudentUserID: uuid.NewV7()})
+	if at := oldest(mod); at == nil || !at.Equal(filedAt(about[0])) {
+		t.Fatalf("moderator: oldest = %v, want %v", at, filedAt(about[0]))
+	}
+	if at := oldest(side); at == nil || !at.Equal(filedAt(other)) {
+		t.Fatalf("a member of the reported company: oldest = %v, want %v", at, filedAt(other))
+	}
+	if _, err := e.svc.ResolveReport(ctx, mod, about[0], feed.ResolveInput{Status: feed.ReportDismissed}); err != nil {
+		t.Fatal(err)
+	}
+	if at := oldest(mod); at == nil || !at.Equal(filedAt(about[1])) {
+		t.Fatalf("after closing the first: oldest = %v, want %v", at, filedAt(about[1]))
+	}
+	_, err := queue.OldestReport(ctx, persona(t, "support"))
+	problemtest.WantErr(t, err, authz.ErrForbidden)
 }
 
 // TestMessageReport_SidesUnknown (BE-183): without messaging nobody decides on

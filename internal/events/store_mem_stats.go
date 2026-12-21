@@ -114,3 +114,18 @@ func (s *MemStore) OrgEventTotals(_ context.Context, orgIDs []uuid.UUID, from, t
 	}
 	return out, nil
 }
+
+// ActiveOrgs implements StatsStore.
+func (s *MemStore) ActiveOrgs(_ context.Context, from, to, now time.Time) ([]uuid.UUID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []uuid.UUID{}
+	for _, e := range s.events {
+		if heldBy(e.Status, e.StartsAt, now) && !e.IsSensitiveCategory && !e.StartsAt.Before(from) && e.StartsAt.Before(to) &&
+			!slices.Contains(out, e.OrgID) {
+			out = append(out, e.OrgID)
+		}
+	}
+	slices.SortFunc(out, uuid.UUID.Compare)
+	return out, nil
+}

@@ -93,3 +93,23 @@ func (s gormStore) OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from,
 	}
 	return out, nil
 }
+
+// ActiveOrgs implements StatsStore. No index serves the range over every
+// org (events_listing_idx holds published events only): it reads the events
+// table once, like EventStats.
+//
+// cross-org: the platform panel's active clubs; only org IDs leave.
+func (s gormStore) ActiveOrgs(ctx context.Context, from, to, now time.Time) ([]uuid.UUID, error) {
+	var rows []struct{ OrgID uuid.UUID }
+	err := db.Conn(ctx, s.orm).Raw(`SELECT DISTINCT org_id FROM events
+	  WHERE status IN ('published','completed') AND NOT is_sensitive_category
+	    AND starts_at >= ? AND starts_at < ? AND starts_at <= ? ORDER BY org_id`, from, to, now).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("events: active orgs: %w", err)
+	}
+	out := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		out[i] = r.OrgID
+	}
+	return out, nil
+}

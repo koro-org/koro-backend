@@ -168,12 +168,15 @@ func TestPendingRequests_CountsWhatTheCallerMayWork(t *testing.T) {
 	if !ok {
 		t.Fatal("kvkk.Service does not offer QueueStatistics")
 	}
-	if n, err := q.PendingRequests(ctx, actor(t, "dpo")); err != nil || n != 0 {
-		t.Fatalf("empty queue = %d, %v", n, err)
+	if n, oldest, err := q.PendingRequests(ctx, actor(t, "dpo")); err != nil || n != 0 || oldest != nil {
+		t.Fatalf("empty queue = %d, %v, %v", n, oldest, err)
 	}
+	first := e.clk.Now()
 	if _, err := e.svc.CreateMine(ctx, actor(t, "student"), kvkk.MyRequest{Type: kvkk.TypeAccess}); err != nil {
 		t.Fatal(err)
 	}
+	e.clk.Advance(time.Hour)
+	second := e.clk.Now()
 	prof, err := e.svc.CreateMine(ctx, actor(t, "student"), kvkk.MyRequest{Type: kvkk.TypeProfilingAccess})
 	if err != nil {
 		t.Fatal(err)
@@ -188,14 +191,15 @@ func TestPendingRequests_CountsWhatTheCallerMayWork(t *testing.T) {
 	if _, err := e.svc.CancelMine(ctx, actor(t, "student_b"), cancelled.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := q.PendingRequests(ctx, actor(t, "dpo")); err != nil || n != 2 {
-		t.Fatalf("dpo queue = %d, %v; want 2 (the cancelled request is closed)", n, err)
+	if n, oldest, err := q.PendingRequests(ctx, actor(t, "dpo")); err != nil || n != 2 || oldest == nil || !oldest.Equal(first) {
+		t.Fatalf("dpo queue = %d since %v, %v; want 2 since %v (the cancelled request is closed)", n, oldest, err, first)
 	}
-	if n, err := q.PendingRequests(ctx, actor(t, "platform_admin")); err != nil || n != 1 {
-		t.Fatalf("platform_admin queue = %d, %v; want 1 (awaiting the second approval only)", n, err)
+	// The oldest is of the caller's own queue (BE-293): the older request is not platform_admin's to work.
+	if n, oldest, err := q.PendingRequests(ctx, actor(t, "platform_admin")); err != nil || n != 1 || oldest == nil || !oldest.Equal(second) {
+		t.Fatalf("platform_admin queue = %d since %v, %v; want 1 since %v (awaiting the second approval only)", n, oldest, err, second)
 	}
 	for _, p := range []string{"support", "moderator", "student"} {
-		_, err := q.PendingRequests(ctx, actor(t, p))
+		_, _, err := q.PendingRequests(ctx, actor(t, p))
 		problemtest.WantErr(t, err, authz.ErrForbidden)
 	}
 }

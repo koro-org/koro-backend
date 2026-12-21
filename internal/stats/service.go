@@ -58,14 +58,23 @@ func (s *service) Platform(ctx context.Context, a authz.Actor, q RangeQuery) (Pl
 	if err != nil {
 		return PlatformStats{}, err
 	}
-	claims, err := s.d.Universities.PendingClaims(ctx)
+	active, err := s.d.Events.ActiveOrgs(ctx, from, to)
+	if err != nil {
+		return PlatformStats{}, err
+	}
+	activeClubs, err := s.d.Universities.CountOpenClubs(ctx, active)
+	if err != nil {
+		return PlatformStats{}, err
+	}
+	claims, _, err := s.d.Universities.PendingClaims(ctx)
 	if err != nil {
 		return PlatformStats{}, err
 	}
 	out := PlatformStats{Range: p.dto(),
 		Users: PlatformUsersDTO{ByStatus: keyCounts(users.ByStatus), ByPersona: keyCounts(users.ByPersona),
 			EmailVerified: users.EmailVerified, VerifiedStudents: users.VerifiedStudents, NewInRange: users.NewInRange},
-		Orgs: platformOrgs(org),
+		Orgs:  platformOrgs(org),
+		Clubs: PlatformClubsDTO{ActiveInRange: activeClubs},
 		Content: PlatformContentDTO{PostsByStatus: keyCounts(content.PostsByStatus), PublishedInRange: content.PublishedInRange,
 			ReportsByStatus: keyCounts(content.ReportsByStatus), ReportsInRange: content.ReportsInRange},
 		Events: PlatformEventsDTO{Upcoming: ev.Upcoming, HeldInRange: ev.Held, CancelledInRange: ev.Cancelled,
@@ -73,9 +82,11 @@ func (s *service) Platform(ctx context.Context, a authz.Actor, q RangeQuery) (Pl
 		Queues: PlatformQueuesDTO{OrgReviews: pendingOrgReviews(org), TaxIDReviews: org.TaxIDReviews, ClubClaims: claims,
 			ContentReports: openContentReports(content)},
 	}
-	if out.Queues.KvkkRequests, out.Queues.StudentDocuments, err = s.moduleQueues(ctx, a); err != nil {
+	kvkk, docs, err := s.moduleQueues(ctx, a)
+	if err != nil {
 		return PlatformStats{}, err
 	}
+	out.Queues.KvkkRequests, out.Queues.StudentDocuments = kvkk.size, docs.size
 	for _, n := range users.ByStatus {
 		out.Users.Total += n
 	}
@@ -102,21 +113,9 @@ func platformOrgs(st orgs.OrgStats) PlatformOrgsDTO {
 
 // Club implements Service.
 func (s *service) Club(ctx context.Context, a authz.Actor, orgID uuid.UUID, q RangeQuery) (ClubStats, error) {
-	o, err := s.d.Orgs.Get(ctx, orgID)
+	o, err := s.clubOf(ctx, a, orgID)
 	if err != nil {
 		return ClubStats{}, err
-	}
-	sensitive, err := s.sensitive(ctx, o)
-	if err != nil {
-		return ClubStats{}, err
-	}
-	res := authz.OrgResource(o.ID, string(o.Kind), string(o.Status))
-	res.Attrs[authz.AttrSensitive] = strconv.FormatBool(sensitive)
-	if err := authz.Can(ctx, a, authz.StatsClubRead, res); err != nil {
-		return ClubStats{}, err
-	}
-	if o.Kind != orgs.KindClub {
-		return ClubStats{}, ErrNotFound
 	}
 	p, err := q.resolve(s.d.Clock.Now(), lastMonths)
 	if err != nil {
@@ -137,6 +136,29 @@ func (s *service) Club(ctx context.Context, a authz.Actor, orgID uuid.UUID, q Ra
 	}
 	return ClubStats{Range: p.dto(), Members: clubMembers(members, p), Events: s.clubEvents(figures),
 		Sponsorship: ClubSponsorshipDTO{Orders: sales.Orders, ByStatus: keyCounts(sales.ByStatus)}}, nil
+}
+
+// clubOf reads the path's org, authorises stats.club.read on it with its
+// sensitivity and keeps the panel to clubs (404 otherwise, after the
+// authorisation).
+func (s *service) clubOf(ctx context.Context, a authz.Actor, orgID uuid.UUID) (orgs.OrgSummary, error) {
+	o, err := s.d.Orgs.Get(ctx, orgID)
+	if err != nil {
+		return orgs.OrgSummary{}, err
+	}
+	sensitive, err := s.sensitive(ctx, o)
+	if err != nil {
+		return orgs.OrgSummary{}, err
+	}
+	res := authz.OrgResource(o.ID, string(o.Kind), string(o.Status))
+	res.Attrs[authz.AttrSensitive] = strconv.FormatBool(sensitive)
+	if err := authz.Can(ctx, a, authz.StatsClubRead, res); err != nil {
+		return orgs.OrgSummary{}, err
+	}
+	if o.Kind != orgs.KindClub {
+		return orgs.OrgSummary{}, ErrNotFound
+	}
+	return o, nil
 }
 
 // sensitive reports whether o is a sensitive club. A club without its

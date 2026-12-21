@@ -101,6 +101,17 @@ func (s gormStore) CountClaims(ctx context.Context, f ClaimFilter) (int, error) 
 	return int(n), nil
 }
 
+// OldestClaim implements Store (club_claims_queue_idx for the pending ones).
+//
+// cross-org: like ListClaims; only a time leaves.
+func (s gormStore) OldestClaim(ctx context.Context, f ClaimFilter) (*time.Time, error) {
+	var row struct{ Oldest *time.Time }
+	if err := s.claimScope(ctx, f).Select("min(created_at) AS oldest").Scan(&row).Error; err != nil {
+		return nil, wrap("oldest claim", err)
+	}
+	return row.Oldest, nil
+}
+
 // claimScope is the claims of f: ListClaims' and CountClaims' filter.
 //
 // cross-org: like ListClaims (the queues span the clubs of universities).

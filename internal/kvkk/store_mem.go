@@ -175,8 +175,15 @@ func (m *MemStore) List(_ context.Context, f AdminFilter, after *After, limit in
 }
 
 // CountIn implements Store.
-func (m *MemStore) CountIn(_ context.Context, statuses []Status) (int, error) {
-	return len(m.all(func(d DSR) bool { return slices.Contains(statuses, d.Status) })), nil
+func (m *MemStore) CountIn(_ context.Context, statuses []Status) (int, *time.Time, error) {
+	rows := m.all(func(d DSR) bool { return slices.Contains(statuses, d.Status) })
+	var oldest *time.Time
+	for _, d := range rows {
+		if oldest == nil || d.ReceivedAt.Before(*oldest) {
+			oldest = new(d.ReceivedAt)
+		}
+	}
+	return len(rows), oldest, nil
 }
 
 // HasOpen implements Store.

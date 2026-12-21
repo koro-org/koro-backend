@@ -4196,6 +4196,19 @@ components:
         - events
         - sponsorship
       type: object
+    ClubTrend:
+      additionalProperties: false
+      properties:
+        next:
+          $ref: "#/components/schemas/EventTrendDTO"
+          description: The club's published event that takes registrations and starts first after now (up to a year ahead); null when there is none
+        previous:
+          $ref: "#/components/schemas/EventTrendDTO"
+          description: "The event to compare with: the club's latest event that is over, was not cancelled, took registrations, started in the last 12 months and kept at least 10 places; null when there is none, or no next event"
+      required:
+        - next
+        - previous
+      type: object
     ClubUniversityDTO:
       additionalProperties: false
       properties:
@@ -7659,6 +7672,30 @@ components:
         - ends_at
         - status
       type: object
+    EventTrendDTO:
+      additionalProperties: false
+      properties:
+        days:
+          description: Every day from the first registration (at most 366 days before the event; before the first day nobody was registered) to today for next, to the event's start for previous; oldest first
+          items:
+            $ref: "#/components/schemas/TrendDayDTO"
+          type: array
+        event_id:
+          format: uuid
+          type: string
+        starts_at:
+          format: date-time
+          type: string
+        title:
+          type: string
+      required:
+        - event_id
+        - title
+        - starts_at
+        - days
+      type:
+        - object
+        - "null"
     EventWriteBody:
       additionalProperties: false
       properties:
@@ -12199,6 +12236,53 @@ components:
         - category
         - fulfillment_type
       type: object
+    OldestWaitingDTO:
+      additionalProperties: false
+      properties:
+        club_claims:
+          description: When the claim was made
+          format: date-time
+          type:
+            - string
+            - "null"
+        content_reports:
+          description: "When the report was filed. Reports the caller has a stake in are passed over, as in adminListReports: it may be null with content_reports above 0"
+          format: date-time
+          type:
+            - string
+            - "null"
+        kvkk_requests:
+          description: When the request was received (the legal period runs from it), among those kvkk_requests counts for the caller
+          format: date-time
+          type:
+            - string
+            - "null"
+        org_reviews:
+          description: Its application
+          format: date-time
+          type:
+            - string
+            - "null"
+        student_documents:
+          description: When the document was sent
+          format: date-time
+          type:
+            - string
+            - "null"
+        tax_id_reviews:
+          description: The change of its tax identifier
+          format: date-time
+          type:
+            - string
+            - "null"
+      required:
+        - org_reviews
+        - tax_id_reviews
+        - club_claims
+        - content_reports
+        - kvkk_requests
+        - student_documents
+      type: object
     OpportunityBody:
       additionalProperties: false
       properties:
@@ -14216,6 +14300,16 @@ components:
         - university_id
         - name
       type: object
+    PlatformClubsDTO:
+      additionalProperties: false
+      properties:
+        active_in_range:
+          description: Active clubs that held at least one event starting in the range (published or completed, started by now). Sensitive clubs and events of a sensitive category are left out
+          format: int64
+          type: integer
+      required:
+        - active_in_range
+      type: object
     PlatformContentDTO:
       additionalProperties: false
       properties:
@@ -14422,6 +14516,8 @@ components:
     PlatformStats:
       additionalProperties: false
       properties:
+        clubs:
+          $ref: "#/components/schemas/PlatformClubsDTO"
         content:
           $ref: "#/components/schemas/PlatformContentDTO"
         events:
@@ -14438,6 +14534,7 @@ components:
         - range
         - users
         - orgs
+        - clubs
         - content
         - events
         - queues
@@ -14885,6 +14982,11 @@ components:
     ProductMetricsDTO:
       additionalProperties: false
       properties:
+        active_students_weekly:
+          description: "Verified students who opened Koro in the 30 days before each point (the numerator of verified_active_students): the last nightly snapshot of each of the last 12 weeks, the current one included, oldest first. A week without a snapshot is absent (not measured, not 0)"
+          items:
+            $ref: "#/components/schemas/WeeklyCountDTO"
+          type: array
         as_of:
           format: date-time
           type: string
@@ -14911,6 +15013,7 @@ components:
         - period
         - as_of
         - current
+        - active_students_weekly
       type: object
     PublicSummary:
       additionalProperties: false
@@ -15337,6 +15440,9 @@ components:
           type:
             - integer
             - "null"
+        oldest_waiting_at:
+          $ref: "#/components/schemas/OldestWaitingDTO"
+          description: Since when the oldest item of each queue waits (BE-293); null when the queue is empty or not the caller's
         org_reviews:
           description: Orgs awaiting verification (pending_review); null without orgs.org.list_admin (moderator, support, platform_admin)
           format: int64
@@ -15362,6 +15468,7 @@ components:
         - content_reports
         - kvkk_requests
         - student_documents
+        - oldest_waiting_at
       type: object
     QuickImportConfidenceDTO:
       additionalProperties: false
@@ -20142,6 +20249,28 @@ components:
           description: Where the return EFT goes, masked (adminRevealIncomingTransferIban field return_target)
           type: string
       type: object
+    TrendDayDTO:
+      additionalProperties: false
+      properties:
+        date:
+          description: Europe/Istanbul
+          format: date
+          type: string
+        days_left:
+          description: "Days from date to the day the event starts: match the two events on it"
+          format: int64
+          minimum: 0
+          type: integer
+        registered:
+          description: Places held at the end of the day (confirmed by then and not cancelled by then); by now for today
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+        - date
+        - days_left
+        - registered
+      type: object
     UniversityCardDTO:
       additionalProperties: false
       properties:
@@ -21142,6 +21271,32 @@ components:
           type: string
       required:
         - web_push_subscription_id
+      type: object
+    WeeklyCountDTO:
+      additionalProperties: false
+      properties:
+        count:
+          description: null when suppressed (1..9 people)
+          format: int64
+          type:
+            - integer
+            - "null"
+        day:
+          description: Day of the snapshot
+          format: date
+          type: string
+        suppressed:
+          description: The count was below 10 and is not shown (k ≥ 10)
+          type: boolean
+        week_start:
+          description: Monday of the week (Europe/Istanbul)
+          format: date
+          type: string
+      required:
+        - week_start
+        - day
+        - count
+        - suppressed
       type: object
   securitySchemes:
     bearerAuth:
@@ -25938,7 +26093,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/metrics:
     get:
-      description: "Flow metrics of the period [from, to] (Europe/Istanbul days, both inclusive; default the last 30 days up to today; at most 366 days, not after today) and stock metrics as of the read. Aggregates only: a count of people between 1 and 9 is null with suppressed = true (k ≥ 10), and a value built from it is null. The same SQL definitions feed the Metabase views analytics.product_metrics_monthly, _current and _daily. Operational counts (users, organisations, content) are not here."
+      description: "Flow metrics of the period [from, to] (Europe/Istanbul days, both inclusive; default the last 30 days up to today; at most 366 days, not after today) and stock metrics as of the read. Aggregates only: a count of people between 1 and 9 is null with suppressed = true (k ≥ 10), and a value built from it is null. The same SQL definitions feed the Metabase views analytics.product_metrics_monthly, _current and _daily. Operational counts (users, organisations, content) are not here. active_students_weekly is the history of verified_active_students from its nightly snapshots, one point per week, whatever the period (BE-293)."
       operationId: adminGetProductMetrics
       parameters:
         - description: "First day (Europe/Istanbul); default: to minus 29 days"
@@ -28243,7 +28398,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/queues:
     get:
-      description: "The number of items waiting now in each review queue of the admin surface, for every platform role (BE-196). A queue is counted only for a caller who may work it, by its own list action, and is null otherwise: org reviews (orgs.org.list_admin), club claims (directory.club_claim.list), content reports (feed.report.list), KVKK requests (kvkk.dsr.list: every open request for the dpo, those awaiting the second approval for platform_admin) and student documents (identity.edu_verification.list). Counts only; the same figures as the queues of getAdminStats."
+      description: "The number of items waiting now in each review queue of the admin surface, for every platform role (BE-196). A queue is counted only for a caller who may work it, by its own list action, and is null otherwise: org reviews (orgs.org.list_admin), club claims (directory.club_claim.list), content reports (feed.report.list), KVKK requests (kvkk.dsr.list: every open request for the dpo, those awaiting the second approval for platform_admin) and student documents (identity.edu_verification.list). The counts are the queues of getAdminStats; oldest_waiting_at says since when the oldest item of each waits (BE-293). No item is named."
       operationId: getAdminQueues
       responses:
         "200":
@@ -29912,7 +30067,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/stats:
     get:
-      description: "Operational counts of the platform (SR §8 Admin): accounts by status, sign-up role and verification, orgs by kind and status, posts and content reports, events and their participation, and the review queues. The KVKK request and student document queues are counted only for a caller who may work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. The *_in_range figures cover the range (default: the last 30 days). The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
+      description: "Operational counts of the platform (SR §8 Admin): accounts by status, sign-up role and verification, orgs by kind and status, posts and content reports, events and their participation, and the review queues. The KVKK request and student document queues are counted only for a caller who may work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. The *_in_range figures cover the range (default: the last 30 days). clubs.active_in_range leaves sensitive clubs out (BE-293). The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
       operationId: getAdminStats
       parameters:
         - description: "First day (YYYY-MM-DD, Europe/Istanbul), inclusive; default: the panel's"
@@ -45617,6 +45772,43 @@ paths:
         - sessionCookie: []
         - bearerAuth: []
       summary: Get a club's panel figures
+      tags:
+        - stats
+      x-koro-action: stats.club.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/stats/club/registrations:
+    get:
+      description: "How the places of the club's next event filled up day by day, next to its previous event (BE-293): total places held at the end of each Europe/Istanbul day, no person. Compare the two events at the same days_left, never the previous event's last figure with today's. Draft and cancelled events and events without registration are never picked; events of a sensitive category only for the club's own members (platform staff get the next one that is not). Another kind of org is not found."
+      operationId: getClubRegistrationTrend
+      parameters:
+        - description: Org ID
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: Org ID
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubTrend"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Get the registrations of a club's next event by day
       tags:
         - stats
       x-koro-action: stats.club.read

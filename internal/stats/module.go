@@ -25,7 +25,8 @@
 //     queue sizes (getAdminQueues, BE-196; queues.go) are every platform
 //     role's (03 k37, admin surface: 403 for everyone else) under the same
 //     rule for each of the five queues: org reviews, club claims, content
-//     reports, KVKK requests and student documents.
+//     reports, KVKK requests and student documents; the time the oldest
+//     item of a queue started waiting comes with its size (BE-293).
 //   - The org panels' home page (getOrgHomeSummary, BE-234; home.go) is
 //     any panel role's on its org (k40) and holds only what the caller may
 //     work: each to-do counter, the next event and the figures are gated
@@ -48,7 +49,9 @@
 //     participation of such an event is never in a company's figures. The
 //     figures an org sees one by one already — a club's own members and
 //     registrations, a company's own contact requests, posts, likes,
-//     package and orders — are exact; the participation of the events a
+//     package and orders — are exact (the day-by-day places of its next
+//     and previous event too, BE-293: platform staff read those without
+//     the events of a sensitive category); the participation of the events a
 //     company sponsors is an estimate (BE-189).
 //   - Range: whole days in Europe/Istanbul, from and to inclusive, at most
 //     366 days; the default is the last 30 days (platform, company) or
@@ -92,6 +95,8 @@ type Service interface {
 	Queues(ctx context.Context, a authz.Actor) (QueueStats, error)
 	// Club is getClubStats (stats.club.read).
 	Club(ctx context.Context, a authz.Actor, orgID uuid.UUID, q RangeQuery) (ClubStats, error)
+	// ClubTrend is getClubRegistrationTrend (stats.club.read; BE-293).
+	ClubTrend(ctx context.Context, a authz.Actor, orgID uuid.UUID) (ClubTrend, error)
 	// Company is getCompanyStats (stats.company.read).
 	Company(ctx context.Context, a authz.Actor, orgID uuid.UUID, q RangeQuery) (CompanyStats, error)
 	// University is getUniversityStats (stats.university.read).
@@ -109,6 +114,7 @@ type Deps struct {
 	Users        Users
 	OrgCounts    OrgCounts
 	Content      Content
+	Reports      ReportQueue
 	Events       Events
 	Sales        Sales
 	Purchases    Purchases
@@ -140,7 +146,7 @@ func (d Deps) validate() error {
 		ok   bool
 	}{
 		{"Orgs", d.Orgs != nil}, {"Clubs", d.Clubs != nil}, {"Users", d.Users != nil}, {"OrgCounts", d.OrgCounts != nil},
-		{"Content", d.Content != nil}, {"Events", d.Events != nil}, {"Sales", d.Sales != nil},
+		{"Content", d.Content != nil}, {"Reports", d.Reports != nil}, {"Events", d.Events != nil}, {"Sales", d.Sales != nil},
 		{"Purchases", d.Purchases != nil}, {"EventInfo", d.EventInfo != nil},
 		{"Outreach", d.Outreach != nil}, {"Contacts", d.Contacts != nil}, {"Packages", d.Packages != nil},
 		{"Students", d.Students != nil}, {"Universities", d.Universities != nil}, {"Offerings", d.Offerings != nil},

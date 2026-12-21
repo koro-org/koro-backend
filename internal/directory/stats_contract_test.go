@@ -93,6 +93,60 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (directory.Store, w
 			t.Fatalf("rep scope = %d, want 2 (the sensitive club's claim is platform staff's)", n)
 		}
 	})
+	t.Run("open clubs and the oldest claim", func(t *testing.T) {
+		// BE-293: CountOpenClubs counts the clubs among the orgs that are not
+		// sensitive (another kind of org is passed over); OldestClaim is the
+		// first claim of ListClaims' filter.
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		u, err := s.InsertUniversity(ctx, directory.University{ID: uuid.NewV7(), OrgID: w.org(t, orgs.KindUniversity, "Açık Üniversite"),
+			YokCode: "Y-" + next(), Name: "Açık Üniversite", City: "Bursa", Type: directory.UniversityState, IsActive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		club := func(sensitive bool) uuid.UUID {
+			t.Helper()
+			c := directory.Club{OrgID: w.org(t, orgs.KindClub, "Açık Kulüp "+next()), UniversityID: u.ID, Category: directory.CategoryCulture,
+				JoinPolicy: directory.JoinApproval, ClaimStatus: directory.ClaimUnclaimed}
+			if sensitive {
+				reason, by, now := directory.SensitiveReason("religion"), w.user(t), t0
+				c.IsSensitive, c.SensitiveReason, c.SensitivitySetBy, c.SensitivitySetAt = true, &reason, &by, &now
+			}
+			if _, err := s.InsertClub(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			return c.OrgID
+		}
+		a, b, sens := club(false), club(false), club(true)
+		for name, tc := range map[string]struct {
+			orgs []uuid.UUID
+			want int
+		}{"clubs, a sensitive one, a university": {[]uuid.UUID{a, b, sens, u.OrgID}, 2}, "one": {[]uuid.UUID{a}, 1},
+			"sensitive only": {[]uuid.UUID{sens}, 0}, "none": {[]uuid.UUID{}, 0}} {
+			if n, err := s.CountOpenClubs(ctx, tc.orgs); err != nil || n != tc.want {
+				t.Errorf("CountOpenClubs(%s) = %d, %v; want %d", name, n, err, tc.want)
+			}
+		}
+
+		of := directory.ClaimFilter{Status: directory.ClaimPending, UniversityOrg: &u.OrgID}
+		if at, err := s.OldestClaim(ctx, of); err != nil || at != nil {
+			t.Fatalf("OldestClaim without a claim = %v, %v", at, err)
+		}
+		for _, c := range []uuid.UUID{a, b} {
+			if _, err := s.InsertClaim(ctx, directory.ClubClaim{ID: uuid.NewV7(), ClubOrgID: c, ClaimantUserID: w.user(t),
+				Status: directory.ClaimPending, RoleInClub: "Başkan"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := s.ListClaims(ctx, of, nil, 10)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("ListClaims = %d, %v", len(rows), err)
+		}
+		if at, err := s.OldestClaim(ctx, of); err != nil || at == nil || !at.Equal(rows[0].CreatedAt) {
+			t.Fatalf("OldestClaim = %v, %v; want %v", at, err, rows[0].CreatedAt)
+		}
+	})
 	t.Run("departments of a university", func(t *testing.T) {
 		// BE-190: every department of the university, active or not, with
 		// its faculty, by ID; another university's are left out.

@@ -52,6 +52,17 @@ func (g gormMetrics) Current(ctx context.Context, at time.Time) ([]Metric, error
 	return g.read(ctx, "current", `SELECT `+metricCols+` FROM public.koro_metrics_current( ?)`, at)
 }
 
+// Daily implements MetricsStore (product_metrics_daily_pkey: one row per
+// day and metric).
+func (g gormMetrics) Daily(ctx context.Context, metric string, from, to civil.Date) ([]DailyMetric, error) {
+	var rows []DailyMetric
+	if err := db.Conn(ctx, g.orm).Raw(`SELECT day, numerator, suppressed FROM product_metrics_daily
+		WHERE metric = ? AND day >= ? AND day <= ? ORDER BY day`, metric, from, to).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("kvkk: read daily metrics: %w", err)
+	}
+	return rows, nil
+}
+
 // Snapshot implements MetricsStore.
 func (g gormMetrics) Snapshot(ctx context.Context, day civil.Date, at time.Time) (int, error) {
 	res := db.Conn(ctx, g.orm).Exec(`INSERT INTO product_metrics_daily

@@ -44,6 +44,9 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (orgs.Store, world)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if before.TaxIDReviews == 0 && before.OldestTaxIDReview != nil {
+			t.Errorf("no tax identifier waits, the oldest since %v", before.OldestTaxIDReview)
+		}
 		pending := newOrg(orgs.KindCompany, "Bekleyen")
 		pending.Status = orgs.StatusPendingReview
 		// BE-206: a flagged company counts as a tax identifier review unless closed.
@@ -76,6 +79,14 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (orgs.Store, world)
 		}
 		if d := after.TaxIDReviews - before.TaxIDReviews; d != 1 {
 			t.Errorf("tax identifier reviews +%d, want +1 (the closed company does not count)", d)
+		}
+		// BE-293: the oldest application and the oldest flagged tax identifier.
+		if stored, err := s.GetOrg(ctx, pending.ID); err != nil || after.OldestReview == nil || after.OldestReview.After(stored.CreatedAt) ||
+			before.OldestReview == nil && !after.OldestReview.Equal(stored.CreatedAt) {
+			t.Errorf("oldest review = %v, want %v or an earlier seed row (%v)", after.OldestReview, stored.CreatedAt, err)
+		}
+		if after.OldestTaxIDReview == nil || after.OldestTaxIDReview.After(at) || before.OldestTaxIDReview == nil && !after.OldestTaxIDReview.Equal(at) {
+			t.Errorf("oldest tax identifier review = %v, want %v", after.OldestTaxIDReview, at)
 		}
 		if !slices.IsSortedFunc(after.Counts, func(a, b orgs.OrgCount) int {
 			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Status, b.Status))

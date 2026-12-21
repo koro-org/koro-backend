@@ -3,6 +3,7 @@ package kvkk_test
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -125,5 +126,49 @@ func TestMetricsSnapshot_StoresTodaysStockMetrics(t *testing.T) {
 	got := e.metrics.SnapshotOf(date(t, "2026-10-03"))
 	if len(got) != 1 || got[0].Code != kvkk.MetricVerifiedClubs || *got[0].Numerator != 42 {
 		t.Fatalf("snapshot = %+v", got)
+	}
+}
+
+// TestProductMetrics_ActiveStudentsWeekly (BE-293): the history is the last
+// snapshot of each of the last 12 Monday-to-Sunday weeks, whatever the
+// period; a week without one is absent, a suppressed count stays null, and a
+// zero is a zero.
+func TestProductMetrics_ActiveStudentsWeekly(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t) // Saturday 2026-10-03
+	admin := actor(t, "platform_admin")
+	r, err := e.svc.ProductMetrics(t.Context(), admin, kvkk.MetricsQuery{})
+	if err != nil || r.ActiveStudents == nil || len(r.ActiveStudents) != 0 {
+		t.Fatalf("without a snapshot = %+v, %v", r.ActiveStudents, err)
+	}
+	set := func(day string, n *int64) {
+		e.metrics.SetSnapshot(date(t, day), []kvkk.Metric{
+			{Code: kvkk.MetricVerifiedActiveStudents, Unit: kvkk.UnitCount, Numerator: n, Denominator: new(int64(500)), Suppressed: n == nil},
+			{Code: kvkk.MetricVerifiedClubs, Unit: kvkk.UnitCount, Numerator: new(int64(7))}})
+	}
+	set("2026-07-12", new(int64(99))) // Sunday, the 13th week back
+	set("2026-07-13", new(int64(0)))  // Monday, the first of the 12 weeks
+	set("2026-09-20", nil)            // Sunday
+	set("2026-09-21", new(int64(20))) // Monday
+	set("2026-09-27", new(int64(25))) // Sunday of the same week
+	set("2026-09-28", new(int64(30))) // Monday
+	set("2026-10-03", new(int64(31)))
+	r, err = e.svc.ProductMetrics(t.Context(), admin, kvkk.MetricsQuery{From: date(t, "2026-01-01"), To: date(t, "2026-01-31")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range r.ActiveStudents {
+		n := "suppressed"
+		if !w.Suppressed {
+			n = strconv.FormatInt(*w.Numerator, 10)
+		} else if w.Numerator != nil {
+			t.Fatalf("a suppressed count left the store: %+v", w)
+		}
+		got = append(got, w.Week.String()+" "+w.Day.String()+" "+n)
+	}
+	want := []string{"2026-07-13 2026-07-13 0", "2026-09-14 2026-09-20 suppressed", "2026-09-21 2026-09-27 25", "2026-09-28 2026-10-03 31"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("history = %q, want %q", got, want)
 	}
 }

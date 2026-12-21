@@ -29,6 +29,7 @@ type Store interface {
 	ExportStore
 	ParticipationStore
 	StatsStore     // the counts of the panels (stats.go, BE-163)
+	TrendStore     // the registration trend of the club panel (trend.go, BE-293)
 	RecommendStore // the reads of the recommendations (recommend.go, BE-174)
 
 	// InsertEvent writes a new event and returns it as stored (created_at

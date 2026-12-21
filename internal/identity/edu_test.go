@@ -468,12 +468,12 @@ func TestSubmitEduDocument_QueuesForAdmin(t *testing.T) {
 	}
 	pad := e.staff(t, "yonetici@example.com", authz.PlatformAdmin)
 	for _, staff := range []authz.Actor{sup, pad} {
-		if n, err := counter.PendingEduDocuments(ctx, staff); err != nil || n != 1 {
-			t.Fatalf("pending documents = %d, %v", n, err)
+		if n, oldest, err := counter.PendingEduDocuments(ctx, staff); err != nil || n != 1 || oldest == nil || !oldest.Equal(v.Record.CreatedAt) {
+			t.Fatalf("pending documents = %d since %v, %v", n, oldest, err)
 		}
 	}
 	for _, x := range []authz.Actor{a, dpo} {
-		_, err := counter.PendingEduDocuments(ctx, x)
+		_, _, err := counter.PendingEduDocuments(ctx, x)
 		problemtest.WantErr(t, err, authz.ErrForbidden)
 	}
 	if n := len(e.audit.of(string(authz.IdentityEduVerificationSubmitDocument))); n != 1 {

@@ -59,3 +59,21 @@ func (s *MemStore) CountClubs(ctx context.Context, f ClubFilter) (int, error) {
 	rows, err := s.ListClubs(ctx, f, nil, math.MaxInt)
 	return len(rows), err
 }
+
+// CountOpenClubs implements StatsStore.
+func (s *MemStore) CountOpenClubs(ctx context.Context, orgIDs []uuid.UUID) (int, error) {
+	clubs, err := s.GetClubs(ctx, orgIDs)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, c := range clubs {
+		if s.orgs == nil || c.IsSensitive {
+			continue
+		}
+		if o, ok := s.orgs(ctx, c.OrgID); ok && o.Status == "active" {
+			n++
+		}
+	}
+	return n, nil
+}

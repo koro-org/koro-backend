@@ -27,7 +27,8 @@ import (
 // orders (sales and purchases), outreach, messaging, entitlements,
 // students and catalog, and the queue counters of kvkk and identity
 // (BE-192: gated by the queue's own list action; getAdminQueues, BE-196,
-// reads the same ports). The org panels' home page (getOrgHomeSummary,
+// reads the same ports; feed's oldest report is gated the same way,
+// BE-293). The org panels' home page (getOrgHomeSummary,
 // BE-234) also reads the modules' own gated reads: parties' payees,
 // catalog's org offerings, pipeline's due follow-up steps (BE-287) and
 // ingest's club suggestions; ingest is built
@@ -54,6 +55,7 @@ func (w *statsWiring) build(c *container) error {
 	port("directory statistics", c.directory.svc, func(v any) (ok bool) { d.Universities, ok = v.(stats.Universities); return })
 	port("identity statistics", c.identity.svc, func(v any) (ok bool) { d.Users, ok = v.(stats.Users); return })
 	port("feed statistics", c.feed.svc, func(v any) (ok bool) { d.Content, ok = v.(stats.Content); return })
+	port("feed report queue", c.feed.svc, func(v any) (ok bool) { d.Reports, ok = v.(stats.ReportQueue); return })
 	port("events statistics", c.events.svc, func(v any) (ok bool) { d.Events, ok = v.(stats.Events); return })
 	port("orders statistics", c.orders.svc, func(v any) (ok bool) { d.Sales, ok = v.(stats.Sales); return })
 	port("orders purchases", c.orders.svc, func(v any) (ok bool) { d.Purchases, ok = v.(stats.Purchases); return })
@@ -104,8 +106,8 @@ func (s statsImportedEvents) CountUpcomingEvents(ctx context.Context, university
 func (w *statsWiring) tasks(c *container) {}
 
 // routes: getAdminStats, getAdminQueues (BE-196), getClubStats,
-// getCompanyStats, getUniversityStats (04 §2.23), getOrgHomeSummary
-// (BE-234), getPublicSummary (BE-232); w.svc is nil under
+// getClubRegistrationTrend (BE-293), getCompanyStats, getUniversityStats
+// (04 §2.23), getOrgHomeSummary (BE-234), getPublicSummary (BE-232); w.svc is nil under
 // `koro openapi`, which Register tolerates.
 func (w *statsWiring) routes(c *container, api huma.API) { stats.Register(api, w.svc) }
 

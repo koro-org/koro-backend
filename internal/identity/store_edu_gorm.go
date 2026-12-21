@@ -261,15 +261,19 @@ func (s gormStore) EduQueue(ctx context.Context, q EduQuery) ([]EduRecord, error
 
 // PendingEduDocuments implements Store.
 //
-// cross-org: the platform staff queue spans every user; only the count leaves.
-func (s gormStore) PendingEduDocuments(ctx context.Context) (int, error) {
-	var n int64
-	err := db.Conn(ctx, s.orm).Model(&eduRow{}).
-		Where("method = ? AND status = ?", string(EduMethodDocument), string(EduPending)).Count(&n).Error
-	if err != nil {
-		return 0, fmt.Errorf("identity: pending edu documents: %w", err)
+// cross-org: the platform staff queue spans every user; only the count
+// and a time leave.
+func (s gormStore) PendingEduDocuments(ctx context.Context) (int, *time.Time, error) {
+	var row struct {
+		N      int
+		Oldest *time.Time
 	}
-	return int(n), nil
+	err := db.Conn(ctx, s.orm).Model(&eduRow{}).Select("count(*) AS n, min(created_at) AS oldest").
+		Where("method = ? AND status = ?", string(EduMethodDocument), string(EduPending)).Scan(&row).Error
+	if err != nil {
+		return 0, nil, fmt.Errorf("identity: pending edu documents: %w", err)
+	}
+	return row.N, row.Oldest, nil
 }
 
 // ExpireEduVerifications implements Store (index edu_verifications_expiry_idx).

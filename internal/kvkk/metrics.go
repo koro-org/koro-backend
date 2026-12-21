@@ -95,7 +95,29 @@ type MetricsReport struct {
 	Period   []Metric // flow metrics of [From, To]
 	AsOf     time.Time
 	Current  []Metric // stock metrics at AsOf
+	// ActiveStudents is the weekly history of verified_active_students,
+	// whatever the period (BE-293).
+	ActiveStudents []WeeklyMetric
 }
+
+// DailyMetric is one stored snapshot of a stock metric: its numerator as
+// the metric function gave it (nil and Suppressed below 10 people).
+type DailyMetric struct {
+	Day        civil.Date
+	Numerator  *int64
+	Suppressed bool
+}
+
+// WeeklyMetric is the last snapshot of a week (Monday to Sunday,
+// Europe/Istanbul).
+type WeeklyMetric struct {
+	Week civil.Date // its Monday
+	DailyMetric
+}
+
+// HistoryWeeks is how many weeks, the current one included, a metric's
+// weekly history goes back.
+const HistoryWeeks = 12
 
 // Period rules of adminGetProductMetrics.
 const (
@@ -122,7 +144,33 @@ func (s *service) ProductMetrics(ctx context.Context, a authz.Actor, q MetricsQu
 	if err != nil {
 		return MetricsReport{}, err
 	}
-	return MetricsReport{From: from, To: to, Period: period, AsOf: now, Current: current}, nil
+	today := civil.Today(now)
+	days, err := s.d.Metrics.Daily(ctx, MetricVerifiedActiveStudents, monday(today).AddDays(-7*(HistoryWeeks-1)), today)
+	if err != nil {
+		return MetricsReport{}, err
+	}
+	return MetricsReport{From: from, To: to, Period: period, AsOf: now, Current: current, ActiveStudents: weekly(days)}, nil
+}
+
+// weekly keeps the last snapshot of each week of days (oldest first). The
+// metric already looks 30 days back, so any day stands for its week; a week
+// without a snapshot is left out, never read as 0.
+func weekly(days []DailyMetric) []WeeklyMetric {
+	out := []WeeklyMetric{}
+	for _, d := range days {
+		w := WeeklyMetric{Week: monday(d.Day), DailyMetric: d}
+		if n := len(out); n > 0 && out[n-1].Week == w.Week {
+			out[n-1] = w
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// monday is the first day of d's week.
+func monday(d civil.Date) civil.Date {
+	return d.AddDays(-((int(d.In(time.UTC).Weekday()) + 6) % 7))
 }
 
 // metricsPeriod applies the defaults and the period rules.

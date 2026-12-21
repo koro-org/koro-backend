@@ -226,12 +226,17 @@ func (m *MemStore) EduQueue(_ context.Context, q EduQuery) ([]EduRecord, error) 
 }
 
 // PendingEduDocuments implements Store.
-func (m *MemStore) PendingEduDocuments(context.Context) (int, error) {
+func (m *MemStore) PendingEduDocuments(context.Context) (int, *time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.eduWhere(func(v EduRecord) bool {
-		return v.Method == EduMethodDocument && v.Status == EduPending
-	}, false)), nil
+	rows := m.eduWhere(func(v EduRecord) bool { return v.Method == EduMethodDocument && v.Status == EduPending }, false)
+	var oldest *time.Time
+	for _, v := range rows {
+		if oldest == nil || v.CreatedAt.Before(*oldest) {
+			oldest = new(v.CreatedAt)
+		}
+	}
+	return len(rows), oldest, nil
 }
 
 // ExpireEduVerifications implements Store.

@@ -24,7 +24,7 @@ func (w *statsWiring) useMemStore() {}
 // TestWire_StatsReadsEveryModuleAndRoutes (BE-163): stats builds over the
 // Statistics reads of the modules that own the rows (each asserted on its
 // service), answers the platform panel over the in-memory stores and
-// registers its six read operations on the admin and org surfaces.
+// registers its read operations on the admin and org surfaces.
 func TestWire_StatsReadsEveryModuleAndRoutes(t *testing.T) {
 	t.Parallel()
 	c := newTestContainer(t)
@@ -53,6 +53,7 @@ func TestWire_StatsReadsEveryModuleAndRoutes(t *testing.T) {
 		{"/api/v1/admin/stats", "getAdminStats", "admin"},
 		{"/api/v1/admin/queues", "getAdminQueues", "admin"},
 		{"/api/v1/orgs/{org_id}/stats/club", "getClubStats", "org"},
+		{"/api/v1/orgs/{org_id}/stats/club/registrations", "getClubRegistrationTrend", "org"},
 		{"/api/v1/orgs/{org_id}/stats/company", "getCompanyStats", "org"},
 		{"/api/v1/orgs/{org_id}/stats/university", "getUniversityStats", "org"},
 		{"/api/v1/orgs/{org_id}/stats/home", "getOrgHomeSummary", "org"},

@@ -35,6 +35,11 @@ type OrgStats struct {
 	// TaxIDReviews counts the companies whose new tax identifier waits for
 	// the platform admins now (Company.TaxIDReviewPending; BE-206).
 	TaxIDReviews int
+	// OldestReview is when the oldest org in pending_review applied, and
+	// OldestTaxIDReview when the oldest tax identifier of TaxIDReviews was
+	// given (nil: none waits; BE-293).
+	OldestReview      *time.Time
+	OldestTaxIDReview *time.Time
 }
 
 // MemberMonth is the membership change of one calendar month
@@ -112,4 +117,12 @@ func sortedMonths(months map[string]*MemberMonth) []MemberMonth {
 	}
 	slices.SortFunc(out, func(a, b MemberMonth) int { return strings.Compare(a.Month, b.Month) })
 	return out
+}
+
+// earlier returns the earlier of two times; nil is no time.
+func earlier(a, b *time.Time) *time.Time {
+	if a == nil || b != nil && b.Before(*a) {
+		return b
+	}
+	return a
 }

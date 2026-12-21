@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 	"uuid"
 )
 
@@ -18,8 +19,13 @@ type Statistics interface {
 	// ErrNotFound when no university has that org.
 	UniversityClubStats(ctx context.Context, universityOrgID uuid.UUID) (UniversityClubs, error)
 	// PendingClaims counts every pending claim (the platform's queue,
-	// sensitive clubs and escalated claims included).
-	PendingClaims(ctx context.Context) (int, error)
+	// sensitive clubs and escalated claims included) and returns when the
+	// oldest of them was made (nil without one; BE-293).
+	PendingClaims(ctx context.Context) (n int, oldest *time.Time, err error)
+	// CountOpenClubs counts the clubs among orgIDs (other orgs are passed
+	// over) that are not sensitive and whose org is active (BE-293: the
+	// platform panel's active clubs).
+	CountOpenClubs(ctx context.Context, orgIDs []uuid.UUID) (int, error)
 	// UniversityStructure returns the departments of universityID with
 	// their faculty and its faculties (public reference data; BE-190: the
 	// faculty breakdown and the faculty and department filters of the
@@ -80,6 +86,10 @@ type StatsStore interface {
 	ClubsOf(ctx context.Context, universityID uuid.UUID) ([]Club, error)
 	// CountClaims counts the claims of f (ListClaims' filter, unpaged).
 	CountClaims(ctx context.Context, f ClaimFilter) (int, error)
+	// OldestClaim returns when the oldest claim of f was made (nil: none).
+	OldestClaim(ctx context.Context, f ClaimFilter) (*time.Time, error)
+	// CountOpenClubs counts the non-sensitive clubs of active orgs among orgIDs.
+	CountOpenClubs(ctx context.Context, orgIDs []uuid.UUID) (int, error)
 	// DepartmentsOf returns every department of a university, active or
 	// not, by ID.
 	DepartmentsOf(ctx context.Context, universityID uuid.UUID) ([]Department, error)
@@ -117,10 +127,27 @@ func (s *service) UniversityClubStats(ctx context.Context, universityOrgID uuid.
 }
 
 // PendingClaims implements Statistics.
-func (s *service) PendingClaims(ctx context.Context) (int, error) {
-	n, err := s.d.Store.CountClaims(ctx, ClaimFilter{Status: ClaimPending})
+func (s *service) PendingClaims(ctx context.Context) (int, *time.Time, error) {
+	pending := ClaimFilter{Status: ClaimPending}
+	n, err := s.d.Store.CountClaims(ctx, pending)
 	if err != nil {
-		return 0, fmt.Errorf("directory: pending claims: %w", err)
+		return 0, nil, fmt.Errorf("directory: pending claims: %w", err)
+	}
+	oldest, err := s.d.Store.OldestClaim(ctx, pending)
+	if err != nil {
+		return 0, nil, fmt.Errorf("directory: oldest pending claim: %w", err)
+	}
+	return n, oldest, nil
+}
+
+// CountOpenClubs implements Statistics.
+func (s *service) CountOpenClubs(ctx context.Context, orgIDs []uuid.UUID) (int, error) {
+	if len(orgIDs) == 0 {
+		return 0, nil
+	}
+	n, err := s.d.Store.CountOpenClubs(ctx, orgIDs)
+	if err != nil {
+		return 0, fmt.Errorf("directory: count open clubs: %w", err)
 	}
 	return n, nil
 }

@@ -80,6 +80,44 @@ type fake struct {
 	// BE-287: pipeline's gated due steps.
 	dueSteps int
 	dueAsk   uuid.UUID // DueSteps' caller
+	// BE-293.
+	activeOrgs   []uuid.UUID // ActiveOrgs; CountOpenClubs counts the fake's non-sensitive clubs among those asked
+	trend        events.RegistrationTrend
+	trendAsk     uuid.UUID // RegistrationTrend's org
+	trendSens    bool      // and whether it may read events of a sensitive category
+	oldestClaim  *time.Time
+	oldestReport *time.Time // OldestReport of a caller with feed.report.list
+	oldestDSR    *time.Time
+	oldestDoc    *time.Time
+}
+
+func (f *fake) ActiveOrgs(_ context.Context, from, to time.Time) ([]uuid.UUID, error) {
+	f.from, f.to = from, to
+	return f.activeOrgs, nil
+}
+
+func (f *fake) CountOpenClubs(_ context.Context, ids []uuid.UUID) (int, error) {
+	n := 0
+	for _, id := range ids {
+		if c, ok := f.clubs[id]; ok && !c.IsSensitive {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fake) RegistrationTrend(_ context.Context, orgID uuid.UUID, sensitive bool) (events.RegistrationTrend, error) {
+	f.trendAsk, f.trendSens = orgID, sensitive
+	return f.trend, nil
+}
+
+// OldestReport gates like feed does (feed.report.list on the admin surface).
+func (f *fake) OldestReport(ctx context.Context, a authz.Actor) (*time.Time, error) {
+	f.reads["OldestReport"]++
+	if err := authz.Can(ctx, a, authz.FeedReportList, adminSurface); err != nil {
+		return nil, err
+	}
+	return f.oldestReport, nil
 }
 
 func (f *fake) Get(_ context.Context, id uuid.UUID) (orgs.OrgSummary, error) {
@@ -199,9 +237,9 @@ func (f *fake) UniversityClubStats(context.Context, uuid.UUID) (directory.Univer
 	return f.uniClubs, f.uniErr
 }
 
-func (f *fake) PendingClaims(context.Context) (int, error) {
+func (f *fake) PendingClaims(context.Context) (int, *time.Time, error) {
 	f.reads["PendingClaims"]++
-	return f.claims, f.claimsErr
+	return f.claims, f.oldestClaim, f.claimsErr
 }
 
 func (f *fake) PendingUniversityDecisions(_ context.Context, ids []uuid.UUID) (int, error) {
@@ -214,20 +252,20 @@ var adminSurface = authz.Resource{Type: authz.TypeAdminSurface}
 
 // PendingRequests gates like kvkk does (kvkk.dsr.list on the admin
 // surface), then answers the fake's count or failure.
-func (f *fake) PendingRequests(ctx context.Context, a authz.Actor) (int, error) {
+func (f *fake) PendingRequests(ctx context.Context, a authz.Actor) (int, *time.Time, error) {
 	if err := authz.Can(ctx, a, authz.KvkkDsrList, adminSurface); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return f.dsrs, f.dsrErr
+	return f.dsrs, f.oldestDSR, f.dsrErr
 }
 
 // PendingEduDocuments gates like identity does
 // (identity.edu_verification.list on the admin surface).
-func (f *fake) PendingEduDocuments(ctx context.Context, a authz.Actor) (int, error) {
+func (f *fake) PendingEduDocuments(ctx context.Context, a authz.Actor) (int, *time.Time, error) {
 	if err := authz.Can(ctx, a, authz.IdentityEduVerificationList, adminSurface); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return f.docs, f.docsErr
+	return f.docs, f.oldestDoc, f.docsErr
 }
 
 // world is the fake with the matrix orgs (authztest) and the service.
@@ -242,7 +280,7 @@ func world(t *testing.T) (*fake, stats.Service) {
 			f.clubs[id] = directory.Club{OrgID: id, IsSensitive: o.Sensitive}
 		}
 	}
-	mod, err := stats.New(stats.Deps{Orgs: f, Clubs: f, Users: f, OrgCounts: f, Content: f, Events: f, Sales: f, Purchases: f,
+	mod, err := stats.New(stats.Deps{Orgs: f, Clubs: f, Users: f, OrgCounts: f, Content: f, Reports: f, Events: f, Sales: f, Purchases: f,
 		EventInfo: eventDir{f}, Outreach: f, Contacts: f, Packages: f, Students: f, Universities: f, Offerings: f,
 		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f, Pipeline: f,
 		PublicCatalog: f, KoroEvents: f, ImportedEvents: f, Clock: clock.NewFake(now), Log: obs.Discard()})

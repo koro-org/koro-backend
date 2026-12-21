@@ -29,6 +29,18 @@ type Statistics interface {
 	// date range: published public events that have not ended, of orgIDs
 	// when it is non-nil (an empty, non-nil slice counts nothing; BE-232).
 	PublicUpcoming(ctx context.Context, orgIDs []uuid.UUID) (int, error)
+	// ActiveOrgs returns the orgs that held at least one event starting in
+	// [from, to) (published or completed, started by now), events of a
+	// sensitive category left out as in OrgEventTotals (BE-293).
+	ActiveOrgs(ctx context.Context, from, to time.Time) ([]uuid.UUID, error)
+	// RegistrationTrend returns how the places of orgID's next event that
+	// takes registrations filled up, next to its previous one (trend.go;
+	// BE-293): the latest event over by now, not cancelled, that took
+	// registrations, started in the last 12 months and kept at least
+	// TrendMinRegistered places. Events of a sensitive category count only
+	// with sensitive (their participation is special category data, KVKK
+	// md. 6: the org's own members only, 03 Y2).
+	RegistrationTrend(ctx context.Context, orgID uuid.UUID, sensitive bool) (RegistrationTrend, error)
 }
 
 // EventTotals are one org's events of a range (OrgEventTotals).
@@ -110,7 +122,7 @@ func heldBy(st Status, startsAt, now time.Time) bool {
 
 // StatsStore is the persistence of Statistics, part of Store.
 //
-// cross-org (EventStats): platform-wide counts; OrgEventFigures is keyed
+// cross-org (EventStats, ActiveOrgs): platform-wide counts and org IDs; OrgEventFigures is keyed
 // by the org IDs the caller resolved for its own panel. No registrant
 // leaves.
 type StatsStore interface {
@@ -120,6 +132,8 @@ type StatsStore interface {
 	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, limit int) ([]EventFigures, error)
 	// OrgEventTotals returns the totals of orgIDs at now.
 	OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, to, now time.Time) (map[uuid.UUID]EventTotals, error)
+	// ActiveOrgs returns the orgs with a held event at now, by ID.
+	ActiveOrgs(ctx context.Context, from, to, now time.Time) ([]uuid.UUID, error)
 }
 
 var _ Statistics = (*service)(nil)
@@ -153,6 +167,15 @@ func (s *service) OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, 
 	out, err := s.d.Store.OrgEventTotals(ctx, orgIDs, from, to, s.now())
 	if err != nil {
 		return nil, fmt.Errorf("events: org event totals: %w", err)
+	}
+	return out, nil
+}
+
+// ActiveOrgs implements Statistics.
+func (s *service) ActiveOrgs(ctx context.Context, from, to time.Time) ([]uuid.UUID, error) {
+	out, err := s.d.Store.ActiveOrgs(ctx, from, to, s.now())
+	if err != nil {
+		return nil, fmt.Errorf("events: active orgs: %w", err)
 	}
 	return out, nil
 }

@@ -121,6 +121,9 @@ type MetricsStore interface {
 	Period(ctx context.Context, from, to time.Time) ([]Metric, error)
 	// Current returns the stock metrics at at.
 	Current(ctx context.Context, at time.Time) ([]Metric, error)
+	// Daily returns the stored snapshots of one stock metric on the days
+	// [from, to], oldest first; days without a snapshot are absent.
+	Daily(ctx context.Context, metric string, from, to civil.Date) ([]DailyMetric, error)
 	// Snapshot stores the stock metrics at at as the row of day in
 	// product_metrics_daily (overwriting a previous run of the day) and
 	// returns the number of metrics written.

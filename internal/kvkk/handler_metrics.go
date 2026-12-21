@@ -22,7 +22,8 @@ func registerMetrics(api huma.API, h handler) {
 			"up to today; at most 366 days, not after today) and stock metrics as of the read. Aggregates only: a count of " +
 			"people between 1 and 9 is null with suppressed = true (k ≥ 10), and a value built from it is null. The same SQL " +
 			"definitions feed the Metabase views analytics.product_metrics_monthly, _current and _daily. Operational counts " +
-			"(users, organisations, content) are not here.",
+			"(users, organisations, content) are not here. active_students_weekly is the history of verified_active_students " +
+			"from its nightly snapshots, one point per week, whatever the period (BE-293).",
 	}, op.Meta{Action: string(authz.KvkkMetricsRead), Surface: op.SurfaceAdmin}, h.productMetrics)
 }
 
@@ -43,11 +44,28 @@ type MetricDTO struct {
 
 // ProductMetricsDTO is the body of adminGetProductMetrics.
 type ProductMetricsDTO struct {
-	From    string      `json:"from" format:"date"`
-	To      string      `json:"to" format:"date" doc:"Inclusive"`
-	Period  []MetricDTO `json:"period" doc:"Flow metrics of [from, to]: engaged_verified_students (north star), event_attendance_rate, contact_request_acceptance_rate, targeted_post_engagement_rate, paying_companies, revenue_per_paying_company, package_renewal_rate"`
-	AsOf    time.Time   `json:"as_of"`
-	Current []MetricDTO `json:"current" doc:"Stock metrics as of as_of: verified_active_students (30 days), data_freshness_rate (12 months), verified_clubs, active_members_per_verified_club, discoverability_rate"`
+	From                 string           `json:"from" format:"date"`
+	To                   string           `json:"to" format:"date" doc:"Inclusive"`
+	Period               []MetricDTO      `json:"period" doc:"Flow metrics of [from, to]: engaged_verified_students (north star), event_attendance_rate, contact_request_acceptance_rate, targeted_post_engagement_rate, paying_companies, revenue_per_paying_company, package_renewal_rate"`
+	AsOf                 time.Time        `json:"as_of"`
+	Current              []MetricDTO      `json:"current" doc:"Stock metrics as of as_of: verified_active_students (30 days), data_freshness_rate (12 months), verified_clubs, active_members_per_verified_club, discoverability_rate"`
+	ActiveStudentsWeekly []WeeklyCountDTO `json:"active_students_weekly" doc:"Verified students who opened Koro in the 30 days before each point (the numerator of verified_active_students): the last nightly snapshot of each of the last 12 weeks, the current one included, oldest first. A week without a snapshot is absent (not measured, not 0)"`
+}
+
+// WeeklyCountDTO is one week of a stock metric's history.
+type WeeklyCountDTO struct {
+	WeekStart  string `json:"week_start" format:"date" doc:"Monday of the week (Europe/Istanbul)"`
+	Day        string `json:"day" format:"date" doc:"Day of the snapshot"`
+	Count      *int64 `json:"count" doc:"null when suppressed (1..9 people)"`
+	Suppressed bool   `json:"suppressed" doc:"The count was below 10 and is not shown (k ≥ 10)"`
+}
+
+func toWeeklyDTOs(ws []WeeklyMetric) []WeeklyCountDTO {
+	out := make([]WeeklyCountDTO, len(ws))
+	for i, w := range ws {
+		out[i] = WeeklyCountDTO{WeekStart: w.Week.String(), Day: w.Day.String(), Count: w.Numerator, Suppressed: w.Suppressed}
+	}
+	return out
 }
 
 type metricsOutput struct {
@@ -93,5 +111,6 @@ func (h handler) productMetrics(ctx context.Context, in *metricsInput) (*metrics
 		return nil, err
 	}
 	return &metricsOutput{CacheControl: "no-store", Body: ProductMetricsDTO{From: r.From.String(), To: r.To.String(),
-		Period: toMetricDTOs(r.Period), AsOf: r.AsOf, Current: toMetricDTOs(r.Current)}}, nil
+		Period: toMetricDTOs(r.Period), AsOf: r.AsOf, Current: toMetricDTOs(r.Current),
+		ActiveStudentsWeekly: toWeeklyDTOs(r.ActiveStudents)}}, nil
 }

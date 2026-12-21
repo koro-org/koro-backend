@@ -93,3 +93,29 @@ func (m *MemMetrics) Snapshot(_ context.Context, day civil.Date, _ time.Time) (i
 	m.snapshots[day] = slices.Clone(m.current)
 	return len(m.current), nil
 }
+
+// SetSnapshot stores ms as the snapshot of day.
+func (m *MemMetrics) SetSnapshot(day civil.Date, ms []Metric) {
+	m.mu.Lock()
+	m.snapshots[day] = slices.Clone(ms)
+	m.mu.Unlock()
+}
+
+// Daily implements MetricsStore.
+func (m *MemMetrics) Daily(_ context.Context, metric string, from, to civil.Date) ([]DailyMetric, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []DailyMetric
+	for day, ms := range m.snapshots {
+		if day.Before(from) || day.After(to) {
+			continue
+		}
+		for _, x := range ms {
+			if x.Code == metric {
+				out = append(out, DailyMetric{Day: day, Numerator: x.Numerator, Suppressed: x.Suppressed})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b DailyMetric) int { return a.Day.Compare(b.Day) })
+	return out, nil
+}

@@ -37,6 +37,7 @@ type PlatformStats struct {
 	Range   RangeDTO           `json:"range"`
 	Users   PlatformUsersDTO   `json:"users"`
 	Orgs    PlatformOrgsDTO    `json:"orgs"`
+	Clubs   PlatformClubsDTO   `json:"clubs"`
 	Content PlatformContentDTO `json:"content"`
 	Events  PlatformEventsDTO  `json:"events"`
 	Queues  PlatformQueuesDTO  `json:"queues"`
@@ -64,6 +65,11 @@ type OrgKindDTO struct {
 	Total      int        `json:"total"`
 	ByStatus   []KeyCount `json:"by_status" doc:"pending_review, active, suspended, closed"`
 	NewInRange int        `json:"new_in_range"`
+}
+
+// PlatformClubsDTO is the activity of the clubs (BE-293).
+type PlatformClubsDTO struct {
+	ActiveInRange int `json:"active_in_range" doc:"Active clubs that held at least one event starting in the range (published or completed, started by now). Sensitive clubs and events of a sensitive category are left out"`
 }
 
 // PlatformContentDTO counts the posts and content reports.
@@ -109,6 +115,18 @@ type QueueStats struct {
 	ContentReports   *int `json:"content_reports" doc:"Content reports open or in review; null without feed.report.list (moderator, platform_admin)"`
 	KvkkRequests     *int `json:"kvkk_requests" doc:"Data subject (KVKK) requests awaiting action that the caller may work: every open request for the dpo, those awaiting the second approval for platform_admin; null without kvkk.dsr.list"`
 	StudentDocuments *int `json:"student_documents" doc:"Student documents awaiting review; null without identity.edu_verification.list (support, platform_admin)"`
+	// The keys are the queues' own.
+	OldestWaitingAt OldestWaitingDTO `json:"oldest_waiting_at" doc:"Since when the oldest item of each queue waits (BE-293); null when the queue is empty or not the caller's"`
+}
+
+// OldestWaitingDTO is the time the oldest item of each queue started waiting.
+type OldestWaitingDTO struct {
+	OrgReviews       *time.Time `json:"org_reviews" doc:"Its application"`
+	TaxIDReviews     *time.Time `json:"tax_id_reviews" doc:"The change of its tax identifier"`
+	ClubClaims       *time.Time `json:"club_claims" doc:"When the claim was made"`
+	ContentReports   *time.Time `json:"content_reports" doc:"When the report was filed. Reports the caller has a stake in are passed over, as in adminListReports: it may be null with content_reports above 0"`
+	KvkkRequests     *time.Time `json:"kvkk_requests" doc:"When the request was received (the legal period runs from it), among those kvkk_requests counts for the caller"`
+	StudentDocuments *time.Time `json:"student_documents" doc:"When the document was sent"`
 }
 
 // ---- club (getClubStats)
@@ -173,6 +191,31 @@ type ClubEventDTO struct {
 type ClubSponsorshipDTO struct {
 	Orders   int        `json:"orders"`
 	ByStatus []KeyCount `json:"by_status" doc:"Order status now: awaiting_payment, paid, in_fulfilment, completed, cancelled, expired, partially_refunded, refunded, disputed"`
+}
+
+// ---- club (getClubRegistrationTrend)
+
+// ClubTrend is how the places of a club's next event filled up, next to
+// its previous event (BE-293). Counts by day only; no person.
+type ClubTrend struct {
+	Next     *EventTrendDTO `json:"next" doc:"The club's published event that takes registrations and starts first after now (up to a year ahead); null when there is none"`
+	Previous *EventTrendDTO `json:"previous" doc:"The event to compare with: the club's latest event that is over, was not cancelled, took registrations, started in the last 12 months and kept at least 10 places; null when there is none, or no next event"`
+}
+
+// EventTrendDTO is one event's places held by day.
+type EventTrendDTO struct {
+	_        struct{}      `nullable:"true"`
+	EventID  string        `json:"event_id" format:"uuid"`
+	Title    string        `json:"title"`
+	StartsAt time.Time     `json:"starts_at"`
+	Days     []TrendDayDTO `json:"days" doc:"Every day from the first registration (at most 366 days before the event; before the first day nobody was registered) to today for next, to the event's start for previous; oldest first"`
+}
+
+// TrendDayDTO is one day of the trend.
+type TrendDayDTO struct {
+	Date       string `json:"date" format:"date" doc:"Europe/Istanbul"`
+	DaysLeft   int    `json:"days_left" minimum:"0" doc:"Days from date to the day the event starts: match the two events on it"`
+	Registered int    `json:"registered" minimum:"0" doc:"Places held at the end of the day (confirmed by then and not cancelled by then); by now for today"`
 }
 
 // ---- company (getCompanyStats)

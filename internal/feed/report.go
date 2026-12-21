@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 	"unicode/utf8"
 	"uuid"
 
@@ -446,6 +447,37 @@ func (s *service) ListReports(ctx context.Context, a authz.Actor, q ReportQuery)
 		out.Items = append(out.Items, ReportView{Report: r})
 	}
 	return out, nil
+}
+
+// ReportQueue is the content report queue read of the queue sizes (stats,
+// BE-293), gated by the queue's own list action.
+type ReportQueue interface {
+	// OldestReport returns when the oldest unresolved report the caller may
+	// work was filed; nil: none.
+	OldestReport(ctx context.Context, a authz.Actor) (*time.Time, error)
+}
+
+var _ ReportQueue = (*service)(nil)
+
+// OldestReport implements ReportQueue (feed.report.list): the first item of
+// the caller's own queue. A report the caller has a stake in is passed over
+// like in ListReports, so that its time does not tell when somebody
+// reported the caller or their org.
+func (s *service) OldestReport(ctx context.Context, a authz.Actor) (*time.Time, error) {
+	q := ReportQuery{Filter: ReportFilter{Statuses: []ReportStatus{ReportOpen, ReportInReview}}}
+	for {
+		p, err := s.ListReports(ctx, a, q)
+		if err != nil {
+			return nil, err
+		}
+		if len(p.Items) > 0 {
+			return new(p.Items[0].Report.CreatedAt), nil
+		}
+		if p.Next == nil {
+			return nil, nil
+		}
+		q.After = p.Next
+	}
 }
 
 // GetReport implements Service (feed.report.read): a report the caller has

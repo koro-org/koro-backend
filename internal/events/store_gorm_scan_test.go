@@ -68,4 +68,17 @@ func TestStatsStore_GormScansItsRows(t *testing.T) {
 	if rows, err := s.OrgEventTotals(ctx, orgs, from, to, to); err != nil || len(rows) != 1 {
 		t.Errorf("OrgEventTotals = %d rows, %v", len(rows), err)
 	}
+	// BE-293.
+	if rows, err := s.ActiveOrgs(ctx, from, to, to); err != nil || len(rows) != 1 {
+		t.Errorf("ActiveOrgs = %d rows, %v", len(rows), err)
+	}
+	if _, ok, err := s.NextTrendEvent(ctx, orgs[0], events.TrendFilter{From: from, To: to}); err != nil || !ok {
+		t.Errorf("NextTrendEvent = %v, %v", ok, err)
+	}
+	if _, ok, err := s.LastTrendEvent(ctx, orgs[0], events.TrendFilter{From: from, To: to}, to, 1); err != nil || !ok {
+		t.Errorf("LastTrendEvent = %v, %v", ok, err)
+	}
+	if rows, err := s.RegistrationChanges(ctx, orgs[0], orgs[0], to); err != nil || len(rows) != 1 {
+		t.Errorf("RegistrationChanges = %d rows, %v", len(rows), err)
+	}
 }

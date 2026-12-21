@@ -53,8 +53,17 @@ type Content interface {
 	OrgPostStats(ctx context.Context, orgID uuid.UUID, from, to time.Time) (feed.OrgPostStats, error)
 }
 
+// ReportQueue is the oldest content report the caller may work
+// (feed.ReportQueue: feed.report.list, the reports the caller has a stake
+// in passed over; BE-293).
+type ReportQueue interface {
+	OldestReport(ctx context.Context, a authz.Actor) (*time.Time, error)
+}
+
 // Events is the event figures (events.Statistics).
 type Events interface {
+	ActiveOrgs(ctx context.Context, from, to time.Time) ([]uuid.UUID, error)
+	RegistrationTrend(ctx context.Context, orgID uuid.UUID, sensitive bool) (events.RegistrationTrend, error)
 	EventStats(ctx context.Context, from, to time.Time) (events.EventStats, error)
 	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) ([]events.EventFigures, error)
 	OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) (map[uuid.UUID]events.EventTotals, error)
@@ -104,7 +113,8 @@ type Students interface {
 // (directory.Statistics; BE-190: the faculty breakdown and the filters).
 type Universities interface {
 	UniversityClubStats(ctx context.Context, universityOrgID uuid.UUID) (directory.UniversityClubs, error)
-	PendingClaims(ctx context.Context) (int, error)
+	PendingClaims(ctx context.Context) (n int, oldest *time.Time, err error)
+	CountOpenClubs(ctx context.Context, orgIDs []uuid.UUID) (int, error)
 	UniversityStructure(ctx context.Context, universityID uuid.UUID) (directory.UniversityStructure, error)
 }
 
@@ -119,16 +129,16 @@ type Offerings interface {
 // only if it may work that queue, and gets the module's 403 otherwise
 // (stats then publishes null).
 
-// DataRequests is the size of the caller's data subject request queue
+// DataRequests is the size and age of the caller's data subject request queue
 // (kvkk.QueueStatistics: kvkk.dsr.list; 03 k32 for platform_admin).
 type DataRequests interface {
-	PendingRequests(ctx context.Context, a authz.Actor) (int, error)
+	PendingRequests(ctx context.Context, a authz.Actor) (n int, oldest *time.Time, err error)
 }
 
-// StudentDocuments is the size of the student document queue
+// StudentDocuments is the size and age of the student document queue
 // (identity.EduQueueStatistics: identity.edu_verification.list).
 type StudentDocuments interface {
-	PendingEduDocuments(ctx context.Context, a authz.Actor) (int, error)
+	PendingEduDocuments(ctx context.Context, a authz.Actor) (n int, oldest *time.Time, err error)
 }
 
 // The ports of the org panels' home page (BE-234; home.go) that are the

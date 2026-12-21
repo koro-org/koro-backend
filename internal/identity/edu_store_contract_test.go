@@ -212,8 +212,16 @@ func eduStoreContract(t *testing.T, newWorld func(t *testing.T) eduWorld) {
 			}
 			pending = append(pending, d.ID)
 		}
-		if n, err := s.PendingEduDocuments(ctx); err != nil || n != 3 {
-			t.Fatalf("PendingEduDocuments = %d, %v", n, err)
+		sentAt := func(id uuid.UUID) time.Time {
+			t.Helper()
+			v, err := s.EduVerification(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v.CreatedAt
+		}
+		if n, oldest, err := s.PendingEduDocuments(ctx); err != nil || n != 3 || oldest == nil || !oldest.Equal(sentAt(pending[0])) {
+			t.Fatalf("PendingEduDocuments = %d since %v, %v", n, oldest, err)
 		}
 		// Oldest first, keyset after the previous page.
 		p1, err := s.EduQueue(ctx, identity.EduQuery{Status: identity.EduPending, Limit: 2})
@@ -231,8 +239,8 @@ func eduStoreContract(t *testing.T, newWorld func(t *testing.T) eduWorld) {
 			t.Fatal("DeleteEduVerification missed")
 		}
 		rest, _ := s.EduQueue(ctx, identity.EduQuery{Status: identity.EduPending, Limit: 5})
-		if n, _ := s.PendingEduDocuments(ctx); n != len(rest) {
-			t.Fatalf("PendingEduDocuments = %d after the delete, want %d", n, len(rest))
+		if n, oldest, _ := s.PendingEduDocuments(ctx); n != len(rest) || oldest == nil || !oldest.Equal(sentAt(pending[1])) {
+			t.Fatalf("PendingEduDocuments = %d since %v after the delete, want %d", n, oldest, len(rest))
 		}
 		if slices.ContainsFunc(rest, func(r identity.EduRecord) bool { return r.ID == pending[0] }) {
 			t.Fatal("deleted row still queued")

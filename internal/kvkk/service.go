@@ -383,21 +383,22 @@ var queueStatuses = []Status{StatusReceived, StatusIdentityCheck, StatusInProgre
 // QueueStatistics is the request queue read of the platform panel's queue
 // counters (stats, BE-192).
 type QueueStatistics interface {
-	PendingRequests(ctx context.Context, a authz.Actor) (int, error)
+	PendingRequests(ctx context.Context, a authz.Actor) (n int, oldest *time.Time, err error)
 }
 
 var _ QueueStatistics = (*service)(nil)
 
 // PendingRequests is the size of the caller's data subject request queue
-// for the platform panel's queue counters (stats, BE-192; SR §8): only a
-// count, no request leaves. It is gated like adminListDataRequests
+// for the platform panel's queue counters (stats, BE-192; SR §8) and when
+// the oldest of them was received (nil: none; BE-293): a count and a time,
+// no request leaves. It is gated like adminListDataRequests
 // (kvkk.dsr.list: dpo, platform_admin; anyone else gets its 403) and
 // counts what that list would show the caller: every open request for the
 // dpo, only those awaiting the second approval for a platform_admin who is
 // not dpo (03 k32).
-func (s *service) PendingRequests(ctx context.Context, a authz.Actor) (int, error) {
+func (s *service) PendingRequests(ctx context.Context, a authz.Actor) (int, *time.Time, error) {
 	if err := authz.Can(ctx, a, authz.KvkkDsrList, adminSurface); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	statuses := queueStatuses
 	if staffOnly(a) {

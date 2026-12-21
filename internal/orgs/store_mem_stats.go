@@ -25,6 +25,9 @@ func (m *MemStore) OrgStats(_ context.Context, from, to time.Time) (OrgStats, er
 		if inRange(o.CreatedAt, from, to) {
 			st.NewInRange[o.Kind]++
 		}
+		if o.Status == StatusPendingReview {
+			st.OldestReview = earlier(st.OldestReview, &o.CreatedAt)
+		}
 	}
 	for k, n := range counts {
 		st.Counts = append(st.Counts, OrgCount{Kind: k.kind, Status: k.status, Count: n})
@@ -32,6 +35,7 @@ func (m *MemStore) OrgStats(_ context.Context, from, to time.Time) (OrgStats, er
 	for id, c := range m.companies {
 		if o, ok := m.orgs[id]; ok && c.TaxIDReviewPending(o.Status) {
 			st.TaxIDReviews++
+			st.OldestTaxIDReview = earlier(st.OldestTaxIDReview, c.TaxIDReviewRequestedAt)
 		}
 	}
 	slices.SortFunc(st.Counts, func(a, b OrgCount) int {

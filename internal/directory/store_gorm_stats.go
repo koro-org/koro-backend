@@ -59,3 +59,17 @@ func (s gormStore) CountClubs(ctx context.Context, f ClubFilter) (int, error) {
 	}
 	return int(n), nil
 }
+
+// CountOpenClubs implements StatsStore. The org's status is read from
+// organizations (read-only join, 01 §1.4).
+//
+// cross-org: the platform panel's active clubs; only a count leaves.
+func (s gormStore) CountOpenClubs(ctx context.Context, orgIDs []uuid.UUID) (int, error) {
+	var n int64
+	err := db.Conn(ctx, s.orm).Table("clubs c").Joins("JOIN organizations o ON o.id = c.org_id").
+		Where("o.status = 'active' AND NOT c.is_sensitive AND c.org_id = ANY( ?)", db.UUIDArray(orgIDs)).Count(&n).Error
+	if err != nil {
+		return 0, wrap("count open clubs", err)
+	}
+	return int(n), nil
+}

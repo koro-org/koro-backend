@@ -23,7 +23,8 @@ func Register(api huma.API, svc Service) {
 			"verification, orgs by kind and status, posts and content reports, events and their participation, and " +
 			"the review queues. The KVKK request and student document queues are counted only for a caller who may " +
 			"work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. " +
-			"The *_in_range figures cover the range (default: the last 30 days)." + rangeNote,
+			"The *_in_range figures cover the range (default: the last 30 days). clubs.active_in_range leaves " +
+			"sensitive clubs out (BE-293)." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsPlatformRead), Surface: op.SurfaceAdmin, QuerySyntax: rangeSyntax}, h.platform)
 
 	op.Register(api, "stats", huma.Operation{
@@ -34,7 +35,8 @@ func Register(api huma.API, svc Service) {
 			"null otherwise: org reviews (orgs.org.list_admin), club claims (directory.club_claim.list), content " +
 			"reports (feed.report.list), KVKK requests (kvkk.dsr.list: every open request for the dpo, those " +
 			"awaiting the second approval for platform_admin) and student documents " +
-			"(identity.edu_verification.list). Counts only; the same figures as the queues of getAdminStats.",
+			"(identity.edu_verification.list). The counts are the queues of getAdminStats; oldest_waiting_at says since " +
+			"when the oldest item of each waits (BE-293). No item is named.",
 	}, op.Meta{Action: string(authz.StatsQueuesRead), Surface: op.SurfaceAdmin}, h.queues)
 
 	op.Register(api, "stats", huma.Operation{
@@ -46,6 +48,16 @@ func Register(api huma.API, svc Service) {
 			"org is 422 query.event_id); members and sponsorship keep the range (BE-190). Another kind of org is " +
 			"not found." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsClubRead), Surface: op.SurfaceOrg, QuerySyntax: rangeSyntax}, h.club)
+
+	op.Register(api, "stats", huma.Operation{
+		OperationID: "getClubRegistrationTrend", Method: http.MethodGet, Path: "/orgs/{org_id}/stats/club/registrations",
+		Summary: "Get the registrations of a club's next event by day",
+		Description: "How the places of the club's next event filled up day by day, next to its previous event " +
+			"(BE-293): total places held at the end of each Europe/Istanbul day, no person. Compare the two events at " +
+			"the same days_left, never the previous event's last figure with today's. Draft and cancelled events and " +
+			"events without registration are never picked; events of a sensitive category only for the club's own " +
+			"members (platform staff get the next one that is not). Another kind of org is not found.",
+	}, op.Meta{Action: string(authz.StatsClubRead), Surface: op.SurfaceOrg}, h.clubTrend)
 
 	op.Register(api, "stats", huma.Operation{
 		OperationID: "getCompanyStats", Method: http.MethodGet, Path: "/orgs/{org_id}/stats/company",
@@ -216,6 +228,27 @@ func (h handler) club(ctx context.Context, in *clubInput) (*clubOutput, error) {
 		return nil, err
 	}
 	return &clubOutput{Body: st}, nil
+}
+
+// clubTrendInput: the trend has no filter.
+type clubTrendInput struct {
+	OrgID string `path:"org_id" doc:"Org ID"`
+}
+
+type clubTrendOutput struct {
+	Body ClubTrend
+}
+
+func (h handler) clubTrend(ctx context.Context, in *clubTrendInput) (*clubTrendOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st, err := h.svc.ClubTrend(ctx, a, httpx.ParseID(in.OrgID))
+	if err != nil {
+		return nil, err
+	}
+	return &clubTrendOutput{Body: st}, nil
 }
 
 type companyOutput struct {

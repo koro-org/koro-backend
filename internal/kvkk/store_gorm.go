@@ -208,17 +208,21 @@ func statusStrings(statuses []Status) []string {
 
 // CountIn implements Store.
 //
-// cross-org: the DPO queue spans every request; only the count leaves.
-func (s gormStore) CountIn(ctx context.Context, statuses []Status) (int, error) {
+// cross-org: the DPO queue spans every request; only the count and a time leave.
+func (s gormStore) CountIn(ctx context.Context, statuses []Status) (int, *time.Time, error) {
 	if len(statuses) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
-	var n int64
-	err := db.Conn(ctx, s.orm).Table("data_subject_requests").Where("status IN ?", statusStrings(statuses)).Count(&n).Error
+	var row struct {
+		N      int
+		Oldest *time.Time
+	}
+	err := db.Conn(ctx, s.orm).Raw(`SELECT count(*) AS n, min(received_at) AS oldest FROM data_subject_requests WHERE status IN ?`,
+		statusStrings(statuses)).Scan(&row).Error
 	if err != nil {
-		return 0, fmt.Errorf("kvkk: count requests: %w", err)
+		return 0, nil, fmt.Errorf("kvkk: count requests: %w", err)
 	}
-	return int(n), nil
+	return row.N, row.Oldest, nil
 }
 
 // HasOpen implements Store.

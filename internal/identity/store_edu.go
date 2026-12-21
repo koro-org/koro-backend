@@ -52,8 +52,9 @@ type EduStore interface {
 	EduQueue(ctx context.Context, q EduQuery) ([]EduRecord, error)
 	// PendingEduDocuments counts the document verifications awaiting a
 	// decision (method document, status pending): the platform panel's
-	// queue counter (BE-192), no row leaves.
-	PendingEduDocuments(ctx context.Context) (int, error)
+	// queue counter (BE-192), and returns when the oldest of them was sent
+	// (nil: none; BE-293); no row leaves.
+	PendingEduDocuments(ctx context.Context) (n int, oldest *time.Time, err error)
 	// ExpireEduVerifications turns up to limit verified rows whose
 	// expires_at ≤ now into expired and returns them (identity.edu_expire;
 	// concurrent runs skip each other's rows).

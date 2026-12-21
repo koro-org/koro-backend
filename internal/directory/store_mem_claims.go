@@ -173,6 +173,21 @@ func (s *MemStore) CountClaims(ctx context.Context, f ClaimFilter) (int, error) 
 	return len(rows), err
 }
 
+// OldestClaim implements Store.
+func (s *MemStore) OldestClaim(ctx context.Context, f ClaimFilter) (*time.Time, error) {
+	rows, err := s.ListClaims(ctx, f, nil, math.MaxInt)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	oldest := rows[0].CreatedAt
+	for _, c := range rows[1:] {
+		if c.CreatedAt.Before(oldest) {
+			oldest = c.CreatedAt
+		}
+	}
+	return &oldest, nil
+}
+
 // ClaimOfFile implements Store.
 func (s *MemStore) ClaimOfFile(_ context.Context, fileID uuid.UUID) (ClubClaim, error) {
 	s.mu.Lock()

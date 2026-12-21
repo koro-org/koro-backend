@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/authz"
 	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/outreach"
@@ -43,10 +44,11 @@ const (
 // clubFigures returns the club's event figures: those of the range, or
 // with q.EventID the one event of the club whatever its date (the web
 // picks it from the range's items). An event of another org, unknown or
-// malformed is 422 query.event_id, the same answer for each.
-func (s *service) clubFigures(ctx context.Context, clubID uuid.UUID, q RangeQuery, from, to time.Time) ([]events.EventFigures, error) {
+// malformed is 422 query.event_id, the same answer for each, and so is one
+// the caller's figures leave out (seesSensitive).
+func (s *service) clubFigures(ctx context.Context, a authz.Actor, clubID uuid.UUID, q RangeQuery, from, to time.Time) ([]events.EventFigures, error) {
 	if q.EventID == "" {
-		return s.d.Events.OrgEventFigures(ctx, []uuid.UUID{clubID}, from, to)
+		return s.clubEventFigures(ctx, a, clubID, from, to)
 	}
 	notOurs := problem.Field("query.event_id", "must be an event of the club")
 	id, err := uuid.Parse(q.EventID)
@@ -59,12 +61,12 @@ func (s *service) clubFigures(ctx context.Context, clubID uuid.UUID, q RangeQuer
 		return nil, notOurs
 	case err != nil:
 		return nil, err
-	case e.OrgID != clubID:
+	case e.OrgID != clubID, e.Sensitive && !seesSensitive(a, clubID):
 		return nil, notOurs
 	}
 	// The figures of the events that start in the event's own second: a
 	// draft has none (OrgEventFigures leaves drafts out).
-	figures, err := s.d.Events.OrgEventFigures(ctx, []uuid.UUID{clubID}, e.StartsAt, e.StartsAt.Add(time.Second))
+	figures, err := s.clubEventFigures(ctx, a, clubID, e.StartsAt, e.StartsAt.Add(time.Second))
 	if err != nil {
 		return nil, err
 	}

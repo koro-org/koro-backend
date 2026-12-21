@@ -120,7 +120,7 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		org, other := w.org(t), w.org(t)
 		held := setup(t, s, w, org)
 		setup(t, s, w, other)
-		got, err := s.OrgEventFigures(ctx, []uuid.UUID{org}, from, to, 10)
+		got, err := s.OrgEventFigures(ctx, []uuid.UUID{org}, from, to, true, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,11 +143,77 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 				t.Fatalf("attendance of %s = %+v, want %+v (%+v)", got[i].Title, a, want, got[i])
 			}
 		}
-		if two, err := s.OrgEventFigures(ctx, []uuid.UUID{org, other}, from, to, 4); err != nil || len(two) != 4 {
+		if two, err := s.OrgEventFigures(ctx, []uuid.UUID{org, other}, from, to, true, 4); err != nil || len(two) != 4 {
 			t.Fatalf("bounded = %d, %v", len(two), err)
 		}
-		if none, err := s.OrgEventFigures(ctx, []uuid.UUID{uuid.NewV7()}, from, to, 10); err != nil || len(none) != 0 {
+		if none, err := s.OrgEventFigures(ctx, []uuid.UUID{uuid.NewV7()}, from, to, true, 10); err != nil || len(none) != 0 {
 			t.Fatalf("unknown org = %v, %v", none, err)
+		}
+	})
+
+	t.Run("events of a sensitive category", func(t *testing.T) {
+		// BE-295: they are in an org's figures only when asked for, never
+		// take a place of the bound otherwise, and count in no figure of the
+		// platform's range (upcoming is the event list's).
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		org, by := w.org(t), w.user(t)
+		setup(t, s, w, org)
+		before, err := s.EventStats(ctx, from, to, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert := func(title string, st events.Status, start time.Time) events.Event {
+			t.Helper()
+			e := row(org, by, title, start)
+			e.IsSensitiveCategory, e.CheckinEnabled, e.Status = true, true, st
+			if st == events.StatusCancelled {
+				e.CancelledAt = &t0
+			}
+			got, ok, err := s.InsertEvent(ctx, e)
+			if err != nil || !ok {
+				t.Fatalf("InsertEvent: %v %v", ok, err)
+			}
+			return got
+		}
+		past := insert("Hassas", events.StatusPublished, time.Date(2026, 10, 6, 15, 0, 0, 0, time.UTC))
+		insert("Hassas iptal", events.StatusCancelled, time.Date(2026, 10, 3, 15, 0, 0, 0, time.UTC))
+		insert("Hassas gelecek", events.StatusPublished, time.Date(2026, 10, 26, 15, 0, 0, 0, time.UTC))
+		if _, err := s.InsertRegistration(ctx, newReg(past, w.user(t), events.RegConfirmed)); err != nil {
+			t.Fatal(err)
+		}
+		after, err := s.EventStats(ctx, from, to, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before.Upcoming++
+		if after != before {
+			t.Errorf("event stats = %+v, want %+v", after, before)
+		}
+		for _, tc := range []struct {
+			sensitive bool
+			limit     int
+			want      []string
+		}{
+			{true, 10, []string{"Hassas gelecek", "Gelecek", "İptal", "Hassas", "Geçmiş", "Okutmasız", "Hassas iptal"}},
+			{false, 10, []string{"Gelecek", "İptal", "Geçmiş", "Okutmasız"}},
+			{false, 3, []string{"Gelecek", "İptal", "Geçmiş"}},
+		} {
+			figs, err := s.OrgEventFigures(ctx, []uuid.UUID{org}, from, to, tc.sensitive, tc.limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			titles := make([]string, len(figs))
+			for i, f := range figs {
+				titles[i] = f.Title
+				if f.Sensitive && f.EventID == past.ID && f.Registered != 1 {
+					t.Errorf("figures = %+v", f)
+				}
+			}
+			if !slices.Equal(titles, tc.want) {
+				t.Errorf("sensitive %v, limit %d: titles = %v, want %v", tc.sensitive, tc.limit, titles, tc.want)
+			}
 		}
 	})
 

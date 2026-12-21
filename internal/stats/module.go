@@ -50,9 +50,16 @@
 //     figures an org sees one by one already — a club's own members and
 //     registrations, a company's own contact requests, posts, likes,
 //     package and orders — are exact (the day-by-day places of its next
-//     and previous event too, BE-293: platform staff read those without
-//     the events of a sensitive category); the participation of the events a
+//     and previous event too, BE-293); the participation of the events a
 //     company sponsors is an estimate (BE-189).
+//   - Events of a sensitive category and platform staff (BE-295): the
+//     club's own members read them, platform staff read every club panel
+//     figure without them (seesSensitive, the one rule; clubEventFigures
+//     and events.RegistrationTrend apply it in the query). The answer is
+//     the one the club would give if it had no such event: totals, list,
+//     next event and rates are over the same events in any range, and no
+//     field says that one was left out. The platform panel's figures of a
+//     range leave them out too.
 //   - Range: whole days in Europe/Istanbul, from and to inclusive, at most
 //     366 days; the default is the last 30 days (platform, company) or
 //     the last 12 calendar months (club, university: monthly growth). A

@@ -43,6 +43,7 @@ type fake struct {
 	posts      feed.OrgPostStats
 	events     events.EventStats
 	figures    []events.EventFigures
+	evStore    *events.MemStore // when set, answers EventStats and OrgEventFigures instead of events and figures (BE-295)
 	totals     map[uuid.UUID]events.EventTotals
 	sales      orders.SalesStats
 	purchases  orders.PurchaseStats
@@ -170,13 +171,19 @@ func (f *fake) OrgPostStats(context.Context, uuid.UUID, time.Time, time.Time) (f
 	return f.posts, nil
 }
 
-func (f *fake) EventStats(context.Context, time.Time, time.Time) (events.EventStats, error) {
+func (f *fake) EventStats(ctx context.Context, from, to time.Time) (events.EventStats, error) {
+	if f.evStore != nil {
+		return f.evStore.EventStats(ctx, from, to, now)
+	}
 	return f.events, nil
 }
 
-func (f *fake) OrgEventFigures(_ context.Context, _ []uuid.UUID, from, to time.Time) ([]events.EventFigures, error) {
+func (f *fake) OrgEventFigures(ctx context.Context, ids []uuid.UUID, from, to time.Time, sensitive bool) ([]events.EventFigures, error) {
 	f.figuresAsk = [2]time.Time{from, to}
-	return slices.Clone(f.figures), nil
+	if f.evStore != nil {
+		return f.evStore.OrgEventFigures(ctx, ids, from, to, sensitive, events.MaxOrgEventFigures)
+	}
+	return slices.DeleteFunc(slices.Clone(f.figures), func(e events.EventFigures) bool { return e.Sensitive && !sensitive }), nil
 }
 
 func (f *fake) OrgEventTotals(_ context.Context, ids []uuid.UUID, _, _ time.Time) (map[uuid.UUID]events.EventTotals, error) {

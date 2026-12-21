@@ -96,7 +96,7 @@ func (s *service) sponsoredFigures(ctx context.Context, organizers []uuid.UUID, 
 	if from.IsZero() {
 		return out, nil
 	}
-	figs, err := s.d.Events.OrgEventFigures(ctx, organizers, from, to.Add(time.Second))
+	figs, err := s.d.Events.OrgEventFigures(ctx, organizers, from, to.Add(time.Second), false)
 	if err != nil {
 		return nil, err
 	}

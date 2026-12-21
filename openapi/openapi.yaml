@@ -14355,7 +14355,7 @@ components:
           format: int64
           type: integer
         held_in_range:
-          description: Published or completed events that started in the range by now
+          description: Published or completed events that started in the range by now. Like every figure of the range, without events of a sensitive category
           format: int64
           type: integer
         registered:
@@ -14363,7 +14363,7 @@ components:
           format: int64
           type: integer
         upcoming:
-          description: Published events that start after now
+          description: Published events that start after now, of any category
           format: int64
           type: integer
       required:
@@ -30067,7 +30067,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/stats:
     get:
-      description: "Operational counts of the platform (SR §8 Admin): accounts by status, sign-up role and verification, orgs by kind and status, posts and content reports, events and their participation, and the review queues. The KVKK request and student document queues are counted only for a caller who may work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. The *_in_range figures cover the range (default: the last 30 days). clubs.active_in_range leaves sensitive clubs out (BE-293). The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
+      description: "Operational counts of the platform (SR §8 Admin): accounts by status, sign-up role and verification, orgs by kind and status, posts and content reports, events and their participation, and the review queues. The KVKK request and student document queues are counted only for a caller who may work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. The *_in_range figures cover the range (default: the last 30 days). clubs.active_in_range leaves sensitive clubs out (BE-293). Events of a sensitive category are only in events.upcoming, never in the figures of the range (BE-295). The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
       operationId: getAdminStats
       parameters:
         - description: "First day (YYYY-MM-DD, Europe/Istanbul), inclusive; default: the panel's"
@@ -45718,7 +45718,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/stats/club:
     get:
-      description: "The club's members and their monthly growth, the registration and attendance of its events and the orders companies placed on its offerings (SR §8 Kulüp). Default range: the last 12 calendar months. event_id narrows the events to that event of the club, whatever its date (an event of another org is 422 query.event_id); members and sponsorship keep the range (BE-190). Another kind of org is not found. The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
+      description: "The club's members and their monthly growth, the registration and attendance of its events and the orders companies placed on its offerings (SR §8 Kulüp). Default range: the last 12 calendar months. event_id narrows the events to that event of the club, whatever its date (an event of another org is 422 query.event_id); members and sponsorship keep the range (BE-190). Events of a sensitive category are for the club's own members: platform staff get every event figure and the list without them, and event_id does not take one (BE-295). Another kind of org is not found. The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
       operationId: getClubStats
       parameters:
         - description: Org ID
@@ -45910,7 +45910,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/stats/home:
     get:
-      description: "What waits for the caller now and four figures of the last 30 days, for a club, a company or a university panel (BE-234): the to-do counts of the org's kind, a club's next event and the metrics. Only what the caller may work is in the answer: each to-do item, the next event and the metrics are gated by the list action of the module that owns them and are missing (not null) without it; a count of 0 means nothing to do. Counts and the next event's title and time only, no person. Any panel role of the org reads it (club_admin; recruiter, company_admin; university_rep, career_staff) and platform_admin; another kind of org is not found."
+      description: "What waits for the caller now and four figures of the last 30 days, for a club, a company or a university panel (BE-234): the to-do counts of the org's kind, a club's next event and the metrics. Only what the caller may work is in the answer: each to-do item, the next event and the metrics are gated by the list action of the module that owns them and are missing (not null) without it; a count of 0 means nothing to do. Counts and the next event's title and time only, no person. For platform staff a club's next event and metrics leave out the events of a sensitive category (BE-295). Any panel role of the org reads it (club_admin; recruiter, company_admin; university_rep, career_staff) and platform_admin; another kind of org is not found."
       operationId: getOrgHomeSummary
       parameters:
         - description: Org ID

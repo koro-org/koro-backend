@@ -14,12 +14,15 @@ import (
 type Statistics interface {
 	// EventStats returns the platform's event figures: what is upcoming
 	// now and what took place or was cancelled among the events that
-	// start in [from, to).
+	// start in [from, to). Events of a sensitive category are left out of
+	// the figures of the range, as in OrgEventTotals and ActiveOrgs.
 	EventStats(ctx context.Context, from, to time.Time) (EventStats, error)
 	// OrgEventFigures returns the events of orgIDs that start in
 	// [from, to) and left the draft state, with their participation
 	// figures, latest start first, at most MaxOrgEventFigures of them.
-	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) ([]EventFigures, error)
+	// Events of a sensitive category are among them (and count towards the
+	// bound) only with sensitive, as in RegistrationTrend.
+	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool) ([]EventFigures, error)
 	// OrgEventTotals returns, per org of orgIDs with at least one, the
 	// published or completed events that start in [from, to) and are not
 	// of a sensitive category (their participation is special category
@@ -57,9 +60,10 @@ const MaxOrgEventFigures = 500
 // published or completed events that start in the range and have started
 // by the time of the read; Registered (registrations that kept their
 // place: confirmed, checked_in, no_show) and CheckedIn are theirs;
-// Attendance covers those of them that use check-in.
+// Attendance covers those of them that use check-in. Events of a sensitive
+// category count in Upcoming only (what the event list shows).
 type EventStats struct {
-	Upcoming   int // published events that start after now
+	Upcoming   int // published events that start after now, of any category
 	Held       int
 	Cancelled  int // cancelled events that were to start in the range
 	Registered int
@@ -72,8 +76,8 @@ type EventStats struct {
 // that use check-in (checkin_enabled). Nobody can be checked in at another
 // event, so its registrations say nothing about who came and are left out
 // (BE-291). kvkk's event_attendance_rate is the same rule in SQL
-// (koro_metrics_period, migration 000172), except that it does not leave
-// out the events of its period that are still to start;
+// (koro_metrics_period, migration 000172) over every event of its period,
+// also one still to start and of any category (EventStats is narrower);
 // TestStats_AttendanceIsTheProductMetric compares the two.
 type Attendance struct {
 	Registered int
@@ -128,8 +132,9 @@ func heldBy(st Status, startsAt, now time.Time) bool {
 type StatsStore interface {
 	// EventStats returns the event figures at now.
 	EventStats(ctx context.Context, from, to, now time.Time) (EventStats, error)
-	// OrgEventFigures returns up to limit events of orgIDs, latest start first.
-	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, limit int) ([]EventFigures, error)
+	// OrgEventFigures returns up to limit events of orgIDs, latest start
+	// first; those of a sensitive category only with sensitive.
+	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool, limit int) ([]EventFigures, error)
 	// OrgEventTotals returns the totals of orgIDs at now.
 	OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, to, now time.Time) (map[uuid.UUID]EventTotals, error)
 	// ActiveOrgs returns the orgs with a held event at now, by ID.
@@ -148,11 +153,11 @@ func (s *service) EventStats(ctx context.Context, from, to time.Time) (EventStat
 }
 
 // OrgEventFigures implements Statistics.
-func (s *service) OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) ([]EventFigures, error) {
+func (s *service) OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool) ([]EventFigures, error) {
 	if len(orgIDs) == 0 {
 		return []EventFigures{}, nil
 	}
-	out, err := s.d.Store.OrgEventFigures(ctx, orgIDs, from, to, MaxOrgEventFigures)
+	out, err := s.d.Store.OrgEventFigures(ctx, orgIDs, from, to, sensitive, MaxOrgEventFigures)
 	if err != nil {
 		return nil, fmt.Errorf("events: org event figures: %w", err)
 	}

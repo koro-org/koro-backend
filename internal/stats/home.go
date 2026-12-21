@@ -39,7 +39,8 @@ import (
 //	            orders_to_deliver       orders.line.list_sales     SalesStats: paid + in_fulfilment orders
 //	            payout_account_missing  catalog.offering.list_org  1 when the club has an offering and no
 //	                                    + parties.payee.list       payee that can be paid now, else 0
-//	            next_event              events.event.list_org
+//	            next_event              events.event.list_org      (and metrics: clubEventFigures, without the events
+//	                                                               of a sensitive category for platform staff)
 //	            metrics                 stats.club.read
 //	company     orders_awaiting_payment orders.order.list          PurchaseStats.ByStatus[awaiting_payment]
 //	            deliveries_to_confirm   orders.order.list          PurchaseStats.OpenDeliveries[marked]
@@ -222,7 +223,7 @@ func (h *home) club(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	figures, err := h.s.d.Events.OrgEventFigures(ctx, []uuid.UUID{h.o.ID}, from, to)
+	figures, err := h.s.clubEventFigures(ctx, h.a, h.o.ID, from, to)
 	if err != nil {
 		return err
 	}
@@ -268,12 +269,12 @@ func (h *home) payoutAccount(ctx context.Context) error {
 }
 
 // nextEvent is the club's published event that has not ended and starts
-// first (one under way included).
+// first (one under way included), among those clubEventFigures gives the caller.
 func (h *home) nextEvent(ctx context.Context) error {
 	if !h.may(ctx, authz.EventsEventListOrg, h.org()) {
 		return nil
 	}
-	figures, err := h.s.d.Events.OrgEventFigures(ctx, []uuid.UUID{h.o.ID}, h.now.Add(-nextEventBack), h.now.Add(nextEventAhead))
+	figures, err := h.s.clubEventFigures(ctx, h.a, h.o.ID, h.now.Add(-nextEventBack), h.now.Add(nextEventAhead))
 	if err != nil {
 		return err
 	}

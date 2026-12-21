@@ -82,8 +82,8 @@ type PlatformContentDTO struct {
 
 // PlatformEventsDTO counts the events.
 type PlatformEventsDTO struct {
-	Upcoming         int      `json:"upcoming" doc:"Published events that start after now"`
-	HeldInRange      int      `json:"held_in_range" doc:"Published or completed events that started in the range by now"`
+	Upcoming         int      `json:"upcoming" doc:"Published events that start after now, of any category"`
+	HeldInRange      int      `json:"held_in_range" doc:"Published or completed events that started in the range by now. Like every figure of the range, without events of a sensitive category"`
 	CancelledInRange int      `json:"cancelled_in_range" doc:"Cancelled events that were to start in the range"`
 	Registered       int      `json:"registered" doc:"Places kept (confirmed, checked in, no-show) in the events held in the range"`
 	CheckedIn        int      `json:"checked_in" doc:"Check-ins of those places"`

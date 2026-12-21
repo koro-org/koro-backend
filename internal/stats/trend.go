@@ -11,16 +11,15 @@ import (
 // ClubTrend implements Service (getClubRegistrationTrend; BE-293): the
 // places of the club's next event day by day, next to its previous event
 // (events.RegistrationTrend). The club sees each of these registrations
-// one by one, so the counts are exact, as in getClubStats. Platform staff
-// never reach the registrations of an event of a sensitive category (03
-// Y2): for a caller who is no member of the club such events are passed
-// over (a sensitive club's trend is 404 for them already).
+// one by one, so the counts are exact, as in getClubStats. Events of a
+// sensitive category are passed over for platform staff (seesSensitive; a
+// sensitive club's trend is 404 for them already).
 func (s *service) ClubTrend(ctx context.Context, a authz.Actor, orgID uuid.UUID) (ClubTrend, error) {
 	o, err := s.clubOf(ctx, a, orgID)
 	if err != nil {
 		return ClubTrend{}, err
 	}
-	t, err := s.d.Events.RegistrationTrend(ctx, o.ID, a.MemberOf(o.ID))
+	t, err := s.d.Events.RegistrationTrend(ctx, o.ID, seesSensitive(a, o.ID))
 	if err != nil {
 		return ClubTrend{}, err
 	}

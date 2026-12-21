@@ -126,7 +126,7 @@ func (s *service) Club(ctx context.Context, a authz.Actor, orgID uuid.UUID, q Ra
 	if err != nil {
 		return ClubStats{}, err
 	}
-	figures, err := s.clubFigures(ctx, o.ID, q, from, to)
+	figures, err := s.clubFigures(ctx, a, o.ID, q, from, to)
 	if err != nil {
 		return ClubStats{}, err
 	}
@@ -176,6 +176,20 @@ func (s *service) sensitive(ctx context.Context, o orgs.OrgSummary) (bool, error
 	}
 	return c.IsSensitive, nil
 }
+
+// clubEventFigures reads the figures of the club's events that start in [from,
+// to): the one read behind the club panel, its event filter and the home
+// page, so that every total a caller gets is over the same events.
+func (s *service) clubEventFigures(ctx context.Context, a authz.Actor, clubID uuid.UUID, from, to time.Time) ([]events.EventFigures, error) {
+	return s.d.Events.OrgEventFigures(ctx, []uuid.UUID{clubID}, from, to, seesSensitive(a, clubID))
+}
+
+// seesSensitive is the rule of a club's figures for the events of a
+// sensitive category (special category data, KVKK md. 6; 03 Y2, k36): they
+// are the club's own members' only. Platform staff never reach the
+// registrations of such an event, so for them it is in no list, total or
+// next event, and nothing in the answer says one was left out.
+func seesSensitive(a authz.Actor, clubID uuid.UUID) bool { return a.MemberOf(clubID) }
 
 // clubMembers fills every month of the period.
 func clubMembers(st orgs.MemberStats, p period) ClubMembersDTO {

@@ -65,7 +65,7 @@ type Events interface {
 	ActiveOrgs(ctx context.Context, from, to time.Time) ([]uuid.UUID, error)
 	RegistrationTrend(ctx context.Context, orgID uuid.UUID, sensitive bool) (events.RegistrationTrend, error)
 	EventStats(ctx context.Context, from, to time.Time) (events.EventStats, error)
-	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) ([]events.EventFigures, error)
+	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool) ([]events.EventFigures, error)
 	OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time) (map[uuid.UUID]events.EventTotals, error)
 }
 

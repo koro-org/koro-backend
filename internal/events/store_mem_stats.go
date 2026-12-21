@@ -21,6 +21,7 @@ func (s *MemStore) EventStats(_ context.Context, from, to, now time.Time) (Event
 			st.Upcoming++
 		}
 		switch {
+		case e.IsSensitiveCategory: // in none of the figures of the range
 		case inRange && heldBy(e.Status, e.StartsAt, now):
 			st.Held++
 			held[e.ID] = e.CheckinEnabled
@@ -50,13 +51,14 @@ func (s *MemStore) EventStats(_ context.Context, from, to, now time.Time) (Event
 }
 
 // OrgEventFigures implements StatsStore.
-func (s *MemStore) OrgEventFigures(_ context.Context, orgIDs []uuid.UUID, from, to time.Time, limit int) ([]EventFigures, error) {
+func (s *MemStore) OrgEventFigures(_ context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool, limit int) ([]EventFigures, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []EventFigures{}
 	byID := map[uuid.UUID]int{}
 	for _, e := range s.events {
-		if !slices.Contains(orgIDs, e.OrgID) || e.Status == StatusDraft || e.StartsAt.Before(from) || !e.StartsAt.Before(to) {
+		if !slices.Contains(orgIDs, e.OrgID) || e.Status == StatusDraft || e.StartsAt.Before(from) || !e.StartsAt.Before(to) ||
+			(e.IsSensitiveCategory && !sensitive) {
 			continue
 		}
 		byID[e.ID] = len(out)

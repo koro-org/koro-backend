@@ -24,7 +24,8 @@ func Register(api huma.API, svc Service) {
 			"the review queues. The KVKK request and student document queues are counted only for a caller who may " +
 			"work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. " +
 			"The *_in_range figures cover the range (default: the last 30 days). clubs.active_in_range leaves " +
-			"sensitive clubs out (BE-293)." + rangeNote,
+			"sensitive clubs out (BE-293). Events of a sensitive category are only in events.upcoming, never in the " +
+			"figures of the range (BE-295)." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsPlatformRead), Surface: op.SurfaceAdmin, QuerySyntax: rangeSyntax}, h.platform)
 
 	op.Register(api, "stats", huma.Operation{
@@ -45,8 +46,9 @@ func Register(api huma.API, svc Service) {
 		Description: "The club's members and their monthly growth, the registration and attendance of its events " +
 			"and the orders companies placed on its offerings (SR §8 Kulüp). Default range: the last 12 calendar " +
 			"months. event_id narrows the events to that event of the club, whatever its date (an event of another " +
-			"org is 422 query.event_id); members and sponsorship keep the range (BE-190). Another kind of org is " +
-			"not found." + rangeNote,
+			"org is 422 query.event_id); members and sponsorship keep the range (BE-190). Events of a sensitive " +
+			"category are for the club's own members: platform staff get every event figure and the list without " +
+			"them, and event_id does not take one (BE-295). Another kind of org is not found." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsClubRead), Surface: op.SurfaceOrg, QuerySyntax: rangeSyntax}, h.club)
 
 	op.Register(api, "stats", huma.Operation{
@@ -90,7 +92,8 @@ func Register(api huma.API, svc Service) {
 			"university panel (BE-234): the to-do counts of the org's kind, a club's next event and the metrics. Only " +
 			"what the caller may work is in the answer: each to-do item, the next event and the metrics are gated by " +
 			"the list action of the module that owns them and are missing (not null) without it; a count of 0 means " +
-			"nothing to do. Counts and the next event's title and time only, no person. Any panel role of the org " +
+			"nothing to do. Counts and the next event's title and time only, no person. For platform staff a club's " +
+			"next event and metrics leave out the events of a sensitive category (BE-295). Any panel role of the org " +
 			"reads it (club_admin; recruiter, company_admin; university_rep, career_staff) and platform_admin; " +
 			"another kind of org is not found.",
 	}, op.Meta{Action: string(authz.StatsHomeRead), Surface: op.SurfaceOrg}, h.home)

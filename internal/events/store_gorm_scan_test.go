@@ -62,7 +62,7 @@ func TestStatsStore_GormScansItsRows(t *testing.T) {
 	if _, err := s.EventStats(ctx, from, to, to); err != nil {
 		t.Errorf("EventStats: %v", err)
 	}
-	if rows, err := s.OrgEventFigures(ctx, orgs, from, to, 10); err != nil || len(rows) != 1 {
+	if rows, err := s.OrgEventFigures(ctx, orgs, from, to, true, 10); err != nil || len(rows) != 1 {
 		t.Errorf("OrgEventFigures = %d rows, %v", len(rows), err)
 	}
 	if rows, err := s.OrgEventTotals(ctx, orgs, from, to, to); err != nil || len(rows) != 1 {

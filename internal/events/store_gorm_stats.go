@@ -20,8 +20,9 @@ func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (Eve
 		Cancelled int
 	}
 	if err := conn.Raw(`SELECT count(*) FILTER (WHERE status = 'published' AND starts_at > ?) AS upcoming,
-	        count(*) FILTER (WHERE status IN ('published','completed') AND starts_at >= ? AND starts_at < ? AND starts_at <= ?) AS held,
-	        count(*) FILTER (WHERE status = 'cancelled' AND starts_at >= ? AND starts_at < ?) AS cancelled
+	        count(*) FILTER (WHERE status IN ('published','completed') AND NOT is_sensitive_category
+	                           AND starts_at >= ? AND starts_at < ? AND starts_at <= ?) AS held,
+	        count(*) FILTER (WHERE status = 'cancelled' AND NOT is_sensitive_category AND starts_at >= ? AND starts_at < ?) AS cancelled
 	   FROM events`, now, from, to, now, from, to).Scan(&counts).Error; err != nil {
 		return EventStats{}, fmt.Errorf("events: event stats: %w", err)
 	}
@@ -36,7 +37,8 @@ func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (Eve
 	        count(*) FILTER (WHERE e.checkin_enabled AND r.status IN ('confirmed','checked_in','no_show')) AS attendance_registered,
 	        count(*) FILTER (WHERE e.checkin_enabled AND r.status = 'checked_in') AS attendance_checked_in
 	   FROM event_registrations r JOIN events e ON e.id = r.event_id
-	  WHERE e.status IN ('published','completed') AND e.starts_at >= ? AND e.starts_at < ? AND e.starts_at <= ?`,
+	  WHERE e.status IN ('published','completed') AND NOT e.is_sensitive_category
+	    AND e.starts_at >= ? AND e.starts_at < ? AND e.starts_at <= ?`,
 		from, to, now).Scan(&part).Error; err != nil {
 		return EventStats{}, fmt.Errorf("events: participation stats: %w", err)
 	}
@@ -49,7 +51,7 @@ func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (Eve
 //
 // cross-org: keyed by the orgs the caller resolved for its own panel (one
 // club); registrants never leave, only counts.
-func (s gormStore) OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, limit int) ([]EventFigures, error) {
+func (s gormStore) OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool, limit int) ([]EventFigures, error) {
 	var rows []EventFigures
 	err := db.Conn(ctx, s.orm).Raw(`SELECT e.id AS event_id, e.org_id, e.title, e.status, e.starts_at, e.ends_at,
 	        e.is_sensitive_category AS sensitive, e.checkin_enabled,
@@ -58,7 +60,8 @@ func (s gormStore) OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from
 	        count(r.id) FILTER (WHERE r.status = 'no_show') AS no_show
 	   FROM events e LEFT JOIN event_registrations r ON r.event_id = e.id AND r.org_id = e.org_id
 	  WHERE e.org_id IN ? AND e.status <> 'draft' AND e.starts_at >= ? AND e.starts_at < ?
-	  GROUP BY e.id ORDER BY e.starts_at DESC, e.id DESC LIMIT ?`, orgIDs, from, to, limit).Scan(&rows).Error
+	    AND ( ? OR NOT e.is_sensitive_category)
+	  GROUP BY e.id ORDER BY e.starts_at DESC, e.id DESC LIMIT ?`, orgIDs, from, to, sensitive, limit).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("events: org event figures: %w", err)
 	}

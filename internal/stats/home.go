@@ -226,20 +226,14 @@ func (h *home) club(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	registered, checkedIn := 0, 0
-	for _, f := range figures {
-		if f.Status != events.StatusCancelled && !f.StartsAt.After(h.now) { // held by now
-			registered += f.Registered
-			checkedIn += f.CheckedIn
-		}
-	}
+	held := sumHeld(figures, h.now)
 	sales, err := h.s.d.Sales.SalesStats(ctx, h.o.ID, from, to)
 	if err != nil {
 		return err
 	}
 	h.count(MetricMembers, st.Active)
-	h.count(MetricRegistrations, registered)
-	h.metric(MetricAttendanceRate, FormatRate, rate(checkedIn, registered))
+	h.count(MetricRegistrations, held.registered)
+	h.metric(MetricAttendanceRate, FormatRate, attendanceRate(held.attendance))
 	h.count(MetricSponsorshipOrders, sales.Orders)
 	return nil
 }

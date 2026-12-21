@@ -44,29 +44,68 @@ const MaxOrgEventFigures = 500
 // EventStats are the event figures of the platform panel. Held counts the
 // published or completed events that start in the range and have started
 // by the time of the read; Registered (registrations that kept their
-// place: confirmed, checked_in, no_show) and CheckedIn are theirs.
+// place: confirmed, checked_in, no_show) and CheckedIn are theirs;
+// Attendance covers those of them that use check-in.
 type EventStats struct {
 	Upcoming   int // published events that start after now
 	Held       int
 	Cancelled  int // cancelled events that were to start in the range
 	Registered int
 	CheckedIn  int
+	Attendance Attendance
+}
+
+// Attendance is what an attendance rate is made of, CheckedIn over
+// Registered: the places kept and the check-ins of the events held by now
+// that use check-in (checkin_enabled). Nobody can be checked in at another
+// event, so its registrations say nothing about who came and are left out
+// (BE-291). kvkk's event_attendance_rate is the same rule in SQL
+// (koro_metrics_period, migration 000172), except that it does not leave
+// out the events of its period that are still to start;
+// TestStats_AttendanceIsTheProductMetric compares the two.
+type Attendance struct {
+	Registered int
+	CheckedIn  int
+}
+
+// Add returns the sum of a and b.
+func (a Attendance) Add(b Attendance) Attendance {
+	return Attendance{Registered: a.Registered + b.Registered, CheckedIn: a.CheckedIn + b.CheckedIn}
 }
 
 // EventFigures are one event of an org panel. Registered counts the
 // registrations that kept their place (confirmed, checked_in, no_show),
 // CheckedIn and NoShow theirs.
 type EventFigures struct {
-	EventID    uuid.UUID
-	OrgID      uuid.UUID
-	Title      string
-	Status     Status
-	StartsAt   time.Time
-	EndsAt     time.Time
-	Sensitive  bool // is_sensitive_category (special category data, KVKK md. 6)
-	Registered int
-	CheckedIn  int
-	NoShow     int
+	EventID        uuid.UUID
+	OrgID          uuid.UUID
+	Title          string
+	Status         Status
+	StartsAt       time.Time
+	EndsAt         time.Time
+	Sensitive      bool // is_sensitive_category (special category data, KVKK md. 6)
+	CheckinEnabled bool
+	Registered     int
+	CheckedIn      int
+	NoShow         int
+}
+
+// Held reports whether the event was held by now: published or completed,
+// and started.
+func (f EventFigures) Held(now time.Time) bool { return heldBy(f.Status, f.StartsAt, now) }
+
+// Attendance returns the event's part of an attendance rate: none unless
+// it was held by now and uses check-in.
+func (f EventFigures) Attendance(now time.Time) Attendance {
+	if !f.CheckinEnabled || !f.Held(now) {
+		return Attendance{}
+	}
+	return Attendance{Registered: f.Registered, CheckedIn: f.CheckedIn}
+}
+
+// heldBy is the rule behind EventFigures.Held and EventStats.Held.
+func heldBy(st Status, startsAt, now time.Time) bool {
+	return (st == StatusPublished || st == StatusCompleted) && !startsAt.After(now)
 }
 
 // StatsStore is the persistence of Statistics, part of Store.

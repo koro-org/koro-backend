@@ -81,7 +81,7 @@ type PlatformEventsDTO struct {
 	CancelledInRange int      `json:"cancelled_in_range" doc:"Cancelled events that were to start in the range"`
 	Registered       int      `json:"registered" doc:"Places kept (confirmed, checked in, no-show) in the events held in the range"`
 	CheckedIn        int      `json:"checked_in" doc:"Check-ins of those places"`
-	AttendanceRate   *float64 `json:"attendance_rate" doc:"checked_in / registered (0–1); null without a registration"`
+	AttendanceRate   *float64 `json:"attendance_rate" doc:"Check-ins / places kept over those events that use check-in (0–1; BE-291); null without a registration to one"`
 }
 
 // PlatformQueuesDTO is the size of the review queues.
@@ -140,14 +140,17 @@ type MonthDTO struct {
 
 // ClubEventsDTO is the club's events that start in the range.
 type ClubEventsDTO struct {
-	Count          int            `json:"count" doc:"Events that start in the range and were published (cancelled ones excluded)"`
-	Cancelled      int            `json:"cancelled"`
-	Registered     int            `json:"registered" doc:"Places kept (confirmed, checked in, no-show) in the events held by now"`
-	CheckedIn      int            `json:"checked_in"`
-	NoShow         int            `json:"no_show"`
-	AttendanceRate *float64       `json:"attendance_rate" doc:"checked_in / registered over the events held by now (0–1); null without a registration"`
-	Items          []ClubEventDTO `json:"items" doc:"The latest events of the range first, at most 50"`
-	Partial        bool           `json:"partial" doc:"The range holds more than 500 events: the figures cover the latest 500"`
+	Count      int `json:"count" doc:"Events that start in the range and were published (cancelled ones excluded)"`
+	Cancelled  int `json:"cancelled"`
+	Registered int `json:"registered" doc:"Places kept (confirmed, checked in, no-show) in the events held by now"`
+	CheckedIn  int `json:"checked_in"`
+	NoShow     int `json:"no_show"`
+	// The rate's own figures: an event without check-in has no check-ins to count.
+	AttendanceRegistered int            `json:"attendance_registered" doc:"Of registered, the places kept in events that use check-in (checkin_enabled)"`
+	AttendanceCheckedIn  int            `json:"attendance_checked_in" doc:"Of checked_in, those of events that use check-in"`
+	AttendanceRate       *float64       `json:"attendance_rate" doc:"attendance_checked_in / attendance_registered (0–1; BE-291): the events held by now that use check-in; null without a registration to one"`
+	Items                []ClubEventDTO `json:"items" doc:"The latest events of the range first, at most 50"`
+	Partial              bool           `json:"partial" doc:"The range holds more than 500 events: the figures cover the latest 500"`
 }
 
 // ClubEventDTO is one event of the club's panel.
@@ -156,11 +159,13 @@ type ClubEventDTO struct {
 	Title          string    `json:"title"`
 	Status         string    `json:"status" enum:"published,cancelled,completed"`
 	StartsAt       time.Time `json:"starts_at"`
+	EndsAt         time.Time `json:"ends_at"`
+	CheckinEnabled bool      `json:"checkin_enabled" doc:"The event uses check-in: false leaves it out of the attendance rates"`
 	Held           bool      `json:"held" doc:"The event started by now and was not cancelled"`
 	Registered     int       `json:"registered"`
 	CheckedIn      int       `json:"checked_in"`
 	NoShow         int       `json:"no_show"`
-	AttendanceRate *float64  `json:"attendance_rate" doc:"checked_in / registered once held; null before or without a registration"`
+	AttendanceRate *float64  `json:"attendance_rate" doc:"checked_in / registered once held; null before, without a registration or without check-in (checkin_enabled false)"`
 }
 
 // ClubSponsorshipDTO is the orders companies placed on the club's
@@ -361,7 +366,7 @@ type HomeNextEventDTO struct {
 
 // HomeMetricDTO is one figure of the home page's range.
 type HomeMetricDTO struct {
-	Key    string   `json:"key" enum:"members,registrations,attendance_rate,sponsorship_orders,posts_published,contact_requests_sent,contact_acceptance_rate,orders_placed,clubs,active_clubs,club_events,participants" doc:"members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"`
+	Key    string   `json:"key" enum:"members,registrations,attendance_rate,sponsorship_orders,posts_published,contact_requests_sent,contact_acceptance_rate,orders_placed,clubs,active_clubs,club_events,participants" doc:"members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events that use check-in, null without such a registration; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"`
 	Format string   `json:"format" enum:"count,rate,estimate" doc:"count: an exact count; rate: a ratio from 0 to 1, three decimals; estimate: a count about people rounded down to its bucket (10 below 100, 50 below 1000, 100 below 10000, then 1000)"`
 	Value  *float64 `json:"value" doc:"null: a rate without a whole, or an estimate below 10"`
 }

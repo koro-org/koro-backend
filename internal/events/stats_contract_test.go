@@ -1,6 +1,7 @@
 package events_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -17,7 +18,7 @@ func TestStatsStore_Contract_Mem(t *testing.T) {
 
 // statsContract is the event counts of the panels (BE-163): upcoming,
 // held and cancelled events with the places kept and the check-ins of the
-// held ones (deltas: a fresh database may hold seed rows); one org's
+// held ones, and those of the held events that use check-in (BE-291; deltas: a fresh database may hold seed rows); one org's
 // events of a range with their figures, drafts and other orgs left out,
 // latest first and bounded.
 func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, world)) {
@@ -39,6 +40,11 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		past := row(org, by, "Geçmiş", time.Date(2026, 10, 5, 15, 0, 0, 0, time.UTC))
 		past.CheckinEnabled = true
 		held = insert(past)
+		// Held without check-in: its place counts, but not in the attendance.
+		if _, err := s.InsertRegistration(ctx, newReg(insert(row(org, by, "Okutmasız", time.Date(2026, 10, 4, 15, 0, 0, 0, time.UTC))),
+			w.user(t), events.RegConfirmed)); err != nil {
+			t.Fatal(err)
+		}
 		insert(row(org, by, "Gelecek", time.Date(2026, 10, 25, 15, 0, 0, 0, time.UTC)))
 		cancelled := row(org, by, "İptal", time.Date(2026, 10, 7, 15, 0, 0, 0, time.UTC))
 		cancelled.Status, cancelled.CancelledAt = events.StatusCancelled, &t0
@@ -98,8 +104,11 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		}
 		d := events.EventStats{Upcoming: after.Upcoming - before.Upcoming, Held: after.Held - before.Held,
 			Cancelled: after.Cancelled - before.Cancelled, Registered: after.Registered - before.Registered,
-			CheckedIn: after.CheckedIn - before.CheckedIn}
-		if want := (events.EventStats{Upcoming: 1, Held: 1, Cancelled: 1, Registered: 4, CheckedIn: 2}); d != want {
+			CheckedIn: after.CheckedIn - before.CheckedIn,
+			Attendance: events.Attendance{Registered: after.Attendance.Registered - before.Attendance.Registered,
+				CheckedIn: after.Attendance.CheckedIn - before.Attendance.CheckedIn}}
+		if want := (events.EventStats{Upcoming: 1, Held: 2, Cancelled: 1, Registered: 5, CheckedIn: 2,
+			Attendance: events.Attendance{Registered: 4, CheckedIn: 2}}); d != want {
 			t.Fatalf("event stats delta = %+v, want %+v", d, want)
 		}
 	})
@@ -122,12 +131,17 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 				t.Fatalf("figures of another org: %+v", f)
 			}
 		}
-		if want := []string{"Gelecek", "İptal", "Geçmiş"}; len(titles) != 3 || titles[0] != want[0] || titles[1] != want[1] || titles[2] != want[2] {
+		if want := []string{"Gelecek", "İptal", "Geçmiş", "Okutmasız"}; !slices.Equal(titles, want) {
 			t.Fatalf("titles = %v, want %v", titles, want)
 		}
 		h := got[2]
 		if h.EventID != held.ID || h.Registered != 4 || h.CheckedIn != 2 || h.NoShow != 1 || h.Status != events.StatusPublished {
 			t.Fatalf("held figures = %+v", h)
+		}
+		for i, want := range []events.Attendance{{}, {}, {Registered: 4, CheckedIn: 2}, {}} {
+			if a := got[i].Attendance(now); a != want || got[i].CheckinEnabled != (i == 2) {
+				t.Fatalf("attendance of %s = %+v, want %+v (%+v)", got[i].Title, a, want, got[i])
+			}
 		}
 		if two, err := s.OrgEventFigures(ctx, []uuid.UUID{org, other}, from, to, 4); err != nil || len(two) != 4 {
 			t.Fatalf("bounded = %d, %v", len(two), err)
@@ -159,8 +173,8 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 			t.Fatal(err)
 		}
 		// Past and upcoming count as events; the cancelled, the draft, the old and the sensitive do not;
-		// the places are the past event's (the upcoming one has none).
-		if len(totals) != 1 || totals[org] != (events.EventTotals{Events: 2, Registered: 4}) {
+		// the places are the past events', check-in or not (the upcoming one has none).
+		if len(totals) != 1 || totals[org] != (events.EventTotals{Events: 3, Registered: 5}) {
 			t.Fatalf("totals = %+v", totals)
 		}
 	})

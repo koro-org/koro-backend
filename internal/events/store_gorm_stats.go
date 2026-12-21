@@ -14,26 +14,35 @@ import (
 // cross-org: the platform panel's counts of every event.
 func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (EventStats, error) {
 	conn := db.Conn(ctx, s.orm)
-	var st EventStats
+	var counts struct {
+		Upcoming  int
+		Held      int
+		Cancelled int
+	}
 	if err := conn.Raw(`SELECT count(*) FILTER (WHERE status = 'published' AND starts_at > ?) AS upcoming,
 	        count(*) FILTER (WHERE status IN ('published','completed') AND starts_at >= ? AND starts_at < ? AND starts_at <= ?) AS held,
 	        count(*) FILTER (WHERE status = 'cancelled' AND starts_at >= ? AND starts_at < ?) AS cancelled
-	   FROM events`, now, from, to, now, from, to).Scan(&st).Error; err != nil {
+	   FROM events`, now, from, to, now, from, to).Scan(&counts).Error; err != nil {
 		return EventStats{}, fmt.Errorf("events: event stats: %w", err)
 	}
 	var part struct {
-		Registered int
-		CheckedIn  int
+		Registered           int
+		CheckedIn            int
+		AttendanceRegistered int
+		AttendanceCheckedIn  int
 	}
 	if err := conn.Raw(`SELECT count(*) FILTER (WHERE r.status IN ('confirmed','checked_in','no_show')) AS registered,
-	        count(*) FILTER (WHERE r.status = 'checked_in') AS checked_in
+	        count(*) FILTER (WHERE r.status = 'checked_in') AS checked_in,
+	        count(*) FILTER (WHERE e.checkin_enabled AND r.status IN ('confirmed','checked_in','no_show')) AS attendance_registered,
+	        count(*) FILTER (WHERE e.checkin_enabled AND r.status = 'checked_in') AS attendance_checked_in
 	   FROM event_registrations r JOIN events e ON e.id = r.event_id
 	  WHERE e.status IN ('published','completed') AND e.starts_at >= ? AND e.starts_at < ? AND e.starts_at <= ?`,
 		from, to, now).Scan(&part).Error; err != nil {
 		return EventStats{}, fmt.Errorf("events: participation stats: %w", err)
 	}
-	st.Registered, st.CheckedIn = part.Registered, part.CheckedIn
-	return st, nil
+	return EventStats{Upcoming: counts.Upcoming, Held: counts.Held, Cancelled: counts.Cancelled,
+		Registered: part.Registered, CheckedIn: part.CheckedIn,
+		Attendance: Attendance{Registered: part.AttendanceRegistered, CheckedIn: part.AttendanceCheckedIn}}, nil
 }
 
 // OrgEventFigures implements StatsStore (events_org_idx).
@@ -43,7 +52,7 @@ func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (Eve
 func (s gormStore) OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, limit int) ([]EventFigures, error) {
 	var rows []EventFigures
 	err := db.Conn(ctx, s.orm).Raw(`SELECT e.id AS event_id, e.org_id, e.title, e.status, e.starts_at, e.ends_at,
-	        e.is_sensitive_category AS sensitive,
+	        e.is_sensitive_category AS sensitive, e.checkin_enabled,
 	        count(r.id) FILTER (WHERE r.status IN ('confirmed','checked_in','no_show')) AS registered,
 	        count(r.id) FILTER (WHERE r.status = 'checked_in') AS checked_in,
 	        count(r.id) FILTER (WHERE r.status = 'no_show') AS no_show

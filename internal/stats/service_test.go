@@ -293,7 +293,8 @@ func TestPlatform_SumsTheModulesFigures(t *testing.T) {
 		TaxIDReviews: 1}
 	f.content = feed.ContentStats{PostsByStatus: map[feed.Status]int{feed.StatusPublished: 9},
 		ReportsByStatus: map[feed.ReportStatus]int{feed.ReportOpen: 2, feed.ReportInReview: 1, feed.ReportDismissed: 4}}
-	f.events = events.EventStats{Upcoming: 3, Held: 4, Registered: 8, CheckedIn: 6}
+	f.events = events.EventStats{Upcoming: 3, Held: 4, Registered: 8, CheckedIn: 6,
+		Attendance: events.Attendance{Registered: 8, CheckedIn: 6}}
 	f.claims = 5
 	st, err := svc.Platform(t.Context(), persona(t, "platform_admin"), stats.RangeQuery{})
 	if err != nil {
@@ -378,8 +379,8 @@ func TestRange_ValidatedAfterTheAuthorisation(t *testing.T) {
 }
 
 // TestClub_MembersEventsAndSponsorship: every month of the default range
-// (12 calendar months) is in the series; the rates cover the events held by
-// now; cancelled events are counted apart.
+// (12 calendar months) is in the series; the counts cover the events held by
+// now, the rates those that use check-in (BE-291); cancelled events are counted apart.
 func TestClub_MembersEventsAndSponsorship(t *testing.T) {
 	t.Parallel()
 	f, svc := world(t)
@@ -390,7 +391,9 @@ func TestClub_MembersEventsAndSponsorship(t *testing.T) {
 	f.figures = []events.EventFigures{
 		{EventID: uuid.NewV7(), Title: "Gelecek", Status: events.StatusPublished, StartsAt: future, Registered: 20},
 		{EventID: uuid.NewV7(), Title: "İptal", Status: events.StatusCancelled, StartsAt: past, Registered: 0},
-		{EventID: uuid.NewV7(), Title: "Geçmiş", Status: events.StatusCompleted, StartsAt: past, Registered: 10, CheckedIn: 8, NoShow: 2},
+		{EventID: uuid.NewV7(), Title: "Geçmiş", Status: events.StatusCompleted, StartsAt: past, EndsAt: past.Add(time.Hour), CheckinEnabled: true,
+			Registered: 10, CheckedIn: 8, NoShow: 2},
+		{EventID: uuid.NewV7(), Title: "Okutmasız", Status: events.StatusPublished, StartsAt: past.Add(-time.Hour), Registered: 6},
 	}
 	f.sales = orders.SalesStats{Orders: 3, ByStatus: map[orders.Status]int{orders.StatusPaid: 2, orders.StatusAwaitingPayment: 1}}
 	st, err := svc.Club(t.Context(), persona(t, "club_admin"), club, stats.RangeQuery{})
@@ -403,9 +406,15 @@ func TestClub_MembersEventsAndSponsorship(t *testing.T) {
 		t.Fatalf("members = %+v (range %+v)", st.Members, st.Range)
 	}
 	e := st.Events
-	if e.Count != 2 || e.Cancelled != 1 || e.Registered != 10 || e.CheckedIn != 8 || e.NoShow != 2 || *e.AttendanceRate != 0.8 ||
-		len(e.Items) != 3 || e.Items[0].Held || e.Items[0].AttendanceRate != nil || !e.Items[2].Held || e.Partial {
+	if e.Count != 3 || e.Cancelled != 1 || e.Registered != 16 || e.CheckedIn != 8 || e.NoShow != 2 || *e.AttendanceRate != 0.8 ||
+		e.AttendanceRegistered != 10 || e.AttendanceCheckedIn != 8 || len(e.Items) != 4 || e.Items[0].Held || e.Items[0].AttendanceRate != nil || !e.Items[2].Held || e.Partial {
 		t.Fatalf("events = %+v", e)
+	}
+	if in := e.Items[2]; !in.CheckinEnabled || *in.AttendanceRate != 0.8 || !in.EndsAt.Equal(past.Add(time.Hour)) {
+		t.Fatalf("event with check-in = %+v", in)
+	}
+	if out := e.Items[3]; out.CheckinEnabled || !out.Held || out.Registered != 6 || out.AttendanceRate != nil {
+		t.Fatalf("event without check-in = %+v", out)
 	}
 	if st.Sponsorship.Orders != 3 || len(st.Sponsorship.ByStatus) != 2 {
 		t.Fatalf("sponsorship = %+v", st.Sponsorship)

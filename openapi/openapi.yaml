@@ -3841,7 +3841,7 @@ components:
       additionalProperties: false
       properties:
         attendance_rate:
-          description: checked_in / registered once held; null before or without a registration
+          description: checked_in / registered once held; null before, without a registration or without check-in (checkin_enabled false)
           format: double
           type:
             - number
@@ -3849,6 +3849,12 @@ components:
         checked_in:
           format: int64
           type: integer
+        checkin_enabled:
+          description: "The event uses check-in: false leaves it out of the attendance rates"
+          type: boolean
+        ends_at:
+          format: date-time
+          type: string
         event_id:
           format: uuid
           type: string
@@ -3877,6 +3883,8 @@ components:
         - title
         - status
         - starts_at
+        - ends_at
+        - checkin_enabled
         - held
         - registered
         - checked_in
@@ -3886,12 +3894,20 @@ components:
     ClubEventsDTO:
       additionalProperties: false
       properties:
+        attendance_checked_in:
+          description: Of checked_in, those of events that use check-in
+          format: int64
+          type: integer
         attendance_rate:
-          description: checked_in / registered over the events held by now (0–1); null without a registration
+          description: "attendance_checked_in / attendance_registered (0–1; BE-291): the events held by now that use check-in; null without a registration to one"
           format: double
           type:
             - number
             - "null"
+        attendance_registered:
+          description: Of registered, the places kept in events that use check-in (checkin_enabled)
+          format: int64
+          type: integer
         cancelled:
           format: int64
           type: integer
@@ -3923,6 +3939,8 @@ components:
         - registered
         - checked_in
         - no_show
+        - attendance_registered
+        - attendance_checked_in
         - attendance_rate
         - items
         - partial
@@ -8364,7 +8382,7 @@ components:
             - estimate
           type: string
         key:
-          description: "members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"
+          description: "members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events that use check-in, null without such a registration; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"
           enum:
             - members
             - registrations
@@ -14229,7 +14247,7 @@ components:
       additionalProperties: false
       properties:
         attendance_rate:
-          description: checked_in / registered (0–1); null without a registration
+          description: Check-ins / places kept over those events that use check-in (0–1; BE-291); null without a registration to one
           format: double
           type:
             - number

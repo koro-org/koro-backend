@@ -13,7 +13,7 @@ func (s *MemStore) EventStats(_ context.Context, from, to, now time.Time) (Event
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var st EventStats
-	held := map[uuid.UUID]bool{}
+	held := map[uuid.UUID]bool{} // held event → uses check-in
 	for _, e := range s.events {
 		inRange := !e.StartsAt.Before(from) && e.StartsAt.Before(to)
 		switch {
@@ -21,22 +21,29 @@ func (s *MemStore) EventStats(_ context.Context, from, to, now time.Time) (Event
 			st.Upcoming++
 		}
 		switch {
-		case (e.Status == StatusPublished || e.Status == StatusCompleted) && inRange && !e.StartsAt.After(now):
+		case inRange && heldBy(e.Status, e.StartsAt, now):
 			st.Held++
-			held[e.ID] = true
+			held[e.ID] = e.CheckinEnabled
 		case e.Status == StatusCancelled && inRange:
 			st.Cancelled++
 		}
 	}
 	for _, r := range s.regs {
-		if !held[r.EventID] {
+		checkin, ok := held[r.EventID]
+		if !ok {
 			continue
 		}
+		var part Attendance
 		if heldPlace(r.Status) {
-			st.Registered++
+			part.Registered++
 		}
 		if r.Status == RegCheckedIn {
-			st.CheckedIn++
+			part.CheckedIn++
+		}
+		st.Registered += part.Registered
+		st.CheckedIn += part.CheckedIn
+		if checkin {
+			st.Attendance = st.Attendance.Add(part)
 		}
 	}
 	return st, nil
@@ -54,7 +61,7 @@ func (s *MemStore) OrgEventFigures(_ context.Context, orgIDs []uuid.UUID, from, 
 		}
 		byID[e.ID] = len(out)
 		out = append(out, EventFigures{EventID: e.ID, OrgID: e.OrgID, Title: e.Title, Status: e.Status, StartsAt: e.StartsAt,
-			EndsAt: e.EndsAt, Sensitive: e.IsSensitiveCategory})
+			EndsAt: e.EndsAt, Sensitive: e.IsSensitiveCategory, CheckinEnabled: e.CheckinEnabled})
 	}
 	for _, r := range s.regs {
 		i, ok := byID[r.EventID]

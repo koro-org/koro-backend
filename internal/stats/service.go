@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"time"
 	"uuid"
 
 	"koro/internal/authz"
@@ -68,7 +69,7 @@ func (s *service) Platform(ctx context.Context, a authz.Actor, q RangeQuery) (Pl
 		Content: PlatformContentDTO{PostsByStatus: keyCounts(content.PostsByStatus), PublishedInRange: content.PublishedInRange,
 			ReportsByStatus: keyCounts(content.ReportsByStatus), ReportsInRange: content.ReportsInRange},
 		Events: PlatformEventsDTO{Upcoming: ev.Upcoming, HeldInRange: ev.Held, CancelledInRange: ev.Cancelled,
-			Registered: ev.Registered, CheckedIn: ev.CheckedIn, AttendanceRate: rate(ev.CheckedIn, ev.Registered)},
+			Registered: ev.Registered, CheckedIn: ev.CheckedIn, AttendanceRate: attendanceRate(ev.Attendance)},
 		Queues: PlatformQueuesDTO{OrgReviews: pendingOrgReviews(org), TaxIDReviews: org.TaxIDReviews, ClubClaims: claims,
 			ContentReports: openContentReports(content)},
 	}
@@ -168,31 +169,51 @@ func clubMembers(st orgs.MemberStats, p period) ClubMembersDTO {
 	return out
 }
 
-// clubEvents sums the club's events; the rates cover the events held by
-// now (started, not cancelled).
+// heldTotals are the sums of the events held by now.
+type heldTotals struct {
+	registered, checkedIn, noShow int
+	attendance                    events.Attendance // of those that use check-in
+}
+
+// sumHeld adds up the figures of the events held by now: one reading for
+// the club panel and the home page.
+func sumHeld(figures []events.EventFigures, now time.Time) heldTotals {
+	var t heldTotals
+	for _, f := range figures {
+		if f.Held(now) {
+			t.registered += f.Registered
+			t.checkedIn += f.CheckedIn
+			t.noShow += f.NoShow
+			t.attendance = t.attendance.Add(f.Attendance(now))
+		}
+	}
+	return t
+}
+
+// attendanceRate is the attendance rate of a: null without a registration
+// to an event that uses check-in.
+func attendanceRate(a events.Attendance) *float64 { return rate(a.CheckedIn, a.Registered) }
+
+// clubEvents sums the club's events; the counts cover the events held by
+// now, the rates those of them that use check-in.
 func (s *service) clubEvents(figures []events.EventFigures) ClubEventsDTO {
 	now := s.d.Clock.Now()
-	out := ClubEventsDTO{Items: []ClubEventDTO{}, Partial: len(figures) >= events.MaxOrgEventFigures}
+	held := sumHeld(figures, now)
+	out := ClubEventsDTO{Registered: held.registered, CheckedIn: held.checkedIn, NoShow: held.noShow,
+		AttendanceRegistered: held.attendance.Registered, AttendanceCheckedIn: held.attendance.CheckedIn,
+		AttendanceRate: attendanceRate(held.attendance), Items: []ClubEventDTO{}, Partial: len(figures) >= events.MaxOrgEventFigures}
 	for _, f := range figures {
 		if f.Status == events.StatusCancelled {
 			out.Cancelled++
 		} else {
 			out.Count++
 		}
-		held := f.Status != events.StatusCancelled && !f.StartsAt.After(now)
-		item := ClubEventDTO{EventID: f.EventID.String(), Title: f.Title, Status: string(f.Status), StartsAt: f.StartsAt,
-			Held: held, Registered: f.Registered, CheckedIn: f.CheckedIn, NoShow: f.NoShow}
-		if held {
-			out.Registered += f.Registered
-			out.CheckedIn += f.CheckedIn
-			out.NoShow += f.NoShow
-			item.AttendanceRate = rate(f.CheckedIn, f.Registered)
-		}
 		if len(out.Items) < maxClubEvents {
-			out.Items = append(out.Items, item)
+			out.Items = append(out.Items, ClubEventDTO{EventID: f.EventID.String(), Title: f.Title, Status: string(f.Status),
+				StartsAt: f.StartsAt, EndsAt: f.EndsAt, CheckinEnabled: f.CheckinEnabled, Held: f.Held(now),
+				Registered: f.Registered, CheckedIn: f.CheckedIn, NoShow: f.NoShow, AttendanceRate: attendanceRate(f.Attendance(now))})
 		}
 	}
-	out.AttendanceRate = rate(out.CheckedIn, out.Registered)
 	return out
 }
 

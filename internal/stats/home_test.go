@@ -118,7 +118,7 @@ func clubFixture(f *fake) {
 	club := authztest.ID("club_a")
 	ev := func(n int, status events.Status, start time.Duration, reg, in int) events.EventFigures {
 		return events.EventFigures{EventID: authztest.ID(fmt.Sprintf("event_%d", n)), OrgID: club, Title: fmt.Sprintf("Etkinlik %d", n),
-			Status: status, StartsAt: now.Add(start), EndsAt: now.Add(start + 2*time.Hour), Registered: reg, CheckedIn: in}
+			Status: status, StartsAt: now.Add(start), EndsAt: now.Add(start + 2*time.Hour), CheckinEnabled: true, Registered: reg, CheckedIn: in}
 	}
 	f.figures = []events.EventFigures{ // latest start first, like the store
 		ev(4, events.StatusPublished, 72*time.Hour, 30, 0),

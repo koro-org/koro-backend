@@ -29,7 +29,7 @@ func TestClub_EventFilter(t *testing.T) {
 	f.summaries[theirs] = events.EventSummary{ID: theirs, OrgID: other, StartsAt: start, Status: events.StatusCompleted}
 	f.figures = []events.EventFigures{
 		{EventID: neighbour, OrgID: club, Title: "Aynı saniye", Status: events.StatusCompleted, StartsAt: start, Registered: 99},
-		{EventID: mine, OrgID: club, Title: "Seçilen", Status: events.StatusCompleted, StartsAt: start, Registered: 20, CheckedIn: 15},
+		{EventID: mine, OrgID: club, Title: "Seçilen", Status: events.StatusCompleted, StartsAt: start, CheckinEnabled: true, Registered: 20, CheckedIn: 15},
 	}
 	ctx, admin := t.Context(), persona(t, "club_admin")
 	st, err := svc.Club(ctx, admin, club, stats.RangeQuery{EventID: mine.String()})

@@ -32,9 +32,10 @@ import (
 // notices: in-app, push, e-mail; read at call time), c.identity.svc (the
 // e-mail address; BE-089) and IDENTITY_LINK_BASE_URL (the e-mail's link);
 // BE-162b: c.feed.svc (MessageReports: a message report in the moderation
-// queue, same transaction), c.students.svc (LevelThreeNames: the company's
-// conversation list) and c.events.hub (the realtime hub BE-054 built: the
-// conversations' signal and their two WebSockets; one hub per process);
+// queue, same transaction; BE-292: on an inquiry too), c.students.svc
+// (LevelThreeNames: the company's conversation list) and c.events.hub (the
+// realtime hub BE-054 built: the conversations' signal and their two
+// WebSockets; one hub per process);
 // BE-289: c.events.svc (the caller's read of the event an inquiry is
 // about), c.directory.svc (a club's claim), c.orgs.svc (who answers for a
 // host, the parties' logos) and MESSAGING_CLUB_INQUIRIES_ENABLED (the
@@ -45,8 +46,10 @@ import (
 // conversation_messages, conversation_user_states; BE-162b:
 // message_reports, message_report_messages, retained and never exported,
 // gone with their content report; BE-289: club_inquiries,
-// club_inquiry_messages) and the retention sweeper of
-// contact_request_closed, conversation_closed and club_inquiry_closed.
+// club_inquiry_messages; BE-292: club_inquiry_reports,
+// club_inquiry_report_messages, as message_reports) and the retention
+// sweeper of contact_request_closed, conversation_closed and
+// club_inquiry_closed.
 // tasks: messaging.expire_requests (01 §7, :40 hourly),
 // messaging.expire_club_inquiries (:45 hourly, BE-289) and the notice
 // subscriptions (contact_request.created, contact_request.closed,
@@ -144,9 +147,9 @@ func (w *messagingWiring) tasks(c *container) {
 	}
 }
 
-// routes: the 39 operations of 04 §2.9 (10 contact request, 16
+// routes: the 48 operations of 04 §2.9 (10 contact request, 16
 // conversation operations, BE-162; 3 message report operations, BE-162b;
-// 10 club inquiry operations, BE-289)
+// 19 club inquiry operations, BE-289 and BE-292)
 // and the conversations' two WebSockets (gin routes, not operations;
 // BE-162b); w.svc and c.events.hub are nil under `koro openapi`, which
 // both tolerate.

@@ -30,9 +30,9 @@ const (
 	PolicyConversationClosed = "conversation_closed"
 	// PolicyClubInquiryClosed is the retention policy of the inquiries
 	// (BE-289): an inquiry (its messages with it) is hard deleted 12 months
-	// after its last activity: the closing moment of a declined, withdrawn
-	// or expired one, the last message of an accepted one. It does not
-	// depend on the feature being open.
+	// after its last activity: the closing moment of a declined, withdrawn,
+	// expired or ended one (BE-292), the last message of an accepted one
+	// nobody ended. It does not depend on the feature being open.
 	PolicyClubInquiryClosed = "club_inquiry_closed"
 	// RetentionBatch is the most rows one purge transaction deletes.
 	RetentionBatch = 1000

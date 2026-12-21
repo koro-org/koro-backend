@@ -90,8 +90,11 @@ func TestSchema_MessageReports(t *testing.T) {
 	check(t)
 
 	owner := testutil.OwnerConn(t, w.d)
-	if _, err := owner.Exec(t.Context(), mustRead(t, "000174_create_message_reports.down.sql")); err != nil {
-		t.Fatal(err)
+	// The reports on inquiries (000224) point at the same constraint: down in order.
+	for _, f := range []string{"000224_extend_club_inquiries.down.sql", "000174_create_message_reports.down.sql"} {
+		if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
 	}
 	if n := w.count(`SELECT count(*) FROM information_schema.tables WHERE table_name IN ('message_reports', 'message_report_messages')`) +
 		w.count(`SELECT count(*) FROM content_reports WHERE target_type = 'message'`) +
@@ -101,8 +104,10 @@ func TestSchema_MessageReports(t *testing.T) {
 	expectFail(t, w.d.Pool, []p1aCase{{name: "a message report after the down migration",
 		sql:  `INSERT INTO content_reports (id, reporter_user_id, target_type, target_id, reason) VALUES ($1, $2, 'message', $3, 'spam')`,
 		args: []any{uuid.NewV7(), w.user(), uuid.NewV7()}, state: db.CodeCheckViolation, constraint: "content_reports_target_type_chk"}})
-	if _, err := owner.Exec(t.Context(), mustRead(t, "000174_create_message_reports.up.sql")); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"000174_create_message_reports.up.sql", "000224_extend_club_inquiries.up.sql"} {
+		if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
 	}
 	check(t)
 }

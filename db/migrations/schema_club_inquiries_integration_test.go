@@ -108,8 +108,10 @@ func TestSchema_ClubInquiries(t *testing.T) {
 	}
 
 	owner := testutil.OwnerConn(t, w.d)
-	if _, err := owner.Exec(t.Context(), mustRead(t, "000223_create_club_inquiries.down.sql")); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"000224_extend_club_inquiries.down.sql", "000223_create_club_inquiries.down.sql"} { // 000224 extends the table
+		if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
 	}
 	if n := w.count(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'club\_inquir%'`); n != 0 {
 		t.Fatalf("%d inquiry tables after the down migration", n)
@@ -117,7 +119,117 @@ func TestSchema_ClubInquiries(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM retention_policies WHERE code = 'club_inquiry_closed'`); n != 0 {
 		t.Fatal("the policy is there after the down migration")
 	}
-	if _, err := owner.Exec(t.Context(), mustRead(t, "000223_create_club_inquiries.up.sql")); err != nil {
+	for _, f := range []string{"000223_create_club_inquiries.up.sql", "000224_extend_club_inquiries.up.sql"} {
+		if _, err := owner.Exec(t.Context(), mustRead(t, f)); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+	}
+	check(t)
+}
+
+// TestSchema_ClubInquiriesManaged (BE-292, migration 000224): an accepted
+// inquiry is ended with its time and side together and leaves its place; a
+// block names a club or university and a company, once; a report's copy
+// points at a report on its own inquiry message (composite FK), is never
+// changed by app_rw, outlives the inquiry and goes with the report. The down
+// migration drops it all, declines the ended inquiries and brings 000223's
+// rules back.
+func TestSchema_ClubInquiriesManaged(t *testing.T) {
+	t.Parallel()
+	w := newP1aWorld(t)
+	const ins = `INSERT INTO club_inquiries (id, org_id, host_org_id, host_org_kind, topic, subject, status, responded_at, closed_at, ended_by_side,
+		expires_at, last_activity_at) VALUES ($1, $2, $3, 'club', 'booth', 'Stant', $4, $5, $6, $7, now() + interval '30 days', now())`
+	check := func(t *testing.T) (ended uuid.UUID) {
+		t.Helper()
+		uni, uniOrg := w.university()
+		club, company, other, by := w.club(uni), w.org("company"), w.org("company"), w.user()
+		ended = uuid.NewV7()
+		now := "2026-12-21T10:00:00Z"
+		chk, fk, uq := db.CodeCheckViolation, db.CodeForeignKeyViolation, db.CodeUniqueViolation
+		expectOK(t, w.d.Pool, []p1aCase{
+			{name: "an ended correspondence", sql: ins, args: []any{ended, company, club, "accepted", now, now, "host"}},
+			{name: "a new one next to it", sql: ins, args: []any{uuid.NewV7(), company, club, "accepted", now, nil, nil}},
+			{name: "a declined one", sql: ins, args: []any{uuid.NewV7(), company, club, "declined", now, now, nil}},
+		})
+		expectFail(t, w.d.Pool, []p1aCase{
+			{name: "a second open one", sql: ins, args: []any{uuid.NewV7(), company, club, "sent", nil, nil, nil}, state: uq, constraint: "club_inquiries_open_host_uq"},
+			{name: "closed without a side", sql: ins, args: []any{uuid.NewV7(), other, club, "accepted", now, now, nil}, state: chk, constraint: "club_inquiries_accepted_chk"},
+			{name: "a side without a time", sql: ins, args: []any{uuid.NewV7(), other, club, "accepted", now, nil, "host"}, state: chk, constraint: "club_inquiries_accepted_chk"},
+			{name: "a declined one ended", sql: ins, args: []any{uuid.NewV7(), other, club, "declined", now, now, "host"}, state: chk, constraint: "club_inquiries_ended_by_status_chk"},
+			{name: "a waiting one ended", sql: ins, args: []any{uuid.NewV7(), other, club, "seen", nil, nil, "company"}, state: chk, constraint: "club_inquiries_ended_by_status_chk"},
+			{name: "ended by nobody known", sql: ins, args: []any{uuid.NewV7(), other, club, "accepted", now, now, "platform"}, state: chk, constraint: "club_inquiries_ended_by_side_chk"},
+		})
+
+		const block = `INSERT INTO club_inquiry_blocks (host_org_id, host_org_kind, company_org_id) VALUES ($1, $2, $3)`
+		expectOK(t, w.d.Pool, []p1aCase{
+			{name: "a club's block", sql: block, args: []any{club, "club", company}},
+			{name: "a university's block", sql: block, args: []any{uniOrg, "university", company}},
+		})
+		expectFail(t, w.d.Pool, []p1aCase{
+			{name: "the same block", sql: block, args: []any{club, "club", company}, state: uq, constraint: "club_inquiry_blocks_pkey"},
+			{name: "a company as host", sql: block, args: []any{other, "company", company}, state: chk, constraint: "club_inquiry_blocks_host_org_kind_chk"},
+			{name: "a university named a club", sql: block, args: []any{uniOrg, "club", other}, state: fk, constraint: "club_inquiry_blocks_host_fkey"},
+			{name: "a blocked club", sql: block, args: []any{uniOrg, "university", club}, state: fk, constraint: "club_inquiry_blocks_company_fkey"},
+			{name: "a block is never changed", sql: `UPDATE club_inquiry_blocks SET created_at = now() WHERE host_org_id = $1`, args: []any{club}, state: db.CodeInsufficientPriv},
+		})
+
+		msg := uuid.NewV7()
+		w.exec(`INSERT INTO club_inquiry_messages (id, inquiry_id, sender_side, sender_user_id, body) VALUES ($1, $2, 'company', $3, 'Israr')`, msg, ended, by)
+		const report = `INSERT INTO content_reports (id, reporter_user_id, target_type, target_id, reason) VALUES ($1, $2, $3, $4, 'harassment')`
+		rep, conversation := uuid.NewV7(), uuid.NewV7()
+		w.exec(report, rep, by, "club_inquiry_message", msg)
+		w.exec(report, conversation, by, "message", msg)
+		const row = `INSERT INTO club_inquiry_reports (report_id, message_id, inquiry_id, org_id, host_org_id, reported_side, subject, taken_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, now())`
+		const kept = `INSERT INTO club_inquiry_report_messages (report_id, message_id, sender_side, sender_user_id, body, sent_at)
+			VALUES ($1, $2, $3, $4, $5, now())`
+		expectOK(t, w.d.Pool, []p1aCase{
+			{name: "the copy of a report", sql: row, args: []any{rep, msg, ended, company, club, "company", "Stant"}},
+			{name: "the reported message", sql: kept, args: []any{rep, msg, "company", by, "Israr"}},
+			{name: "a message of an erased writer", sql: kept, args: []any{rep, uuid.NewV7(), "host", nil, "Merhaba"}},
+		})
+		expectFail(t, w.d.Pool, []p1aCase{
+			{name: "a conversation's report", sql: row, args: []any{conversation, msg, ended, company, club, "company", "Stant"}, state: fk,
+				constraint: "club_inquiry_reports_report_fkey"},
+			{name: "an unknown side", sql: row, args: []any{rep, msg, ended, company, club, "student", "Stant"}, state: chk, constraint: "club_inquiry_reports_reported_side_chk"},
+			{name: "an empty message", sql: kept, args: []any{rep, uuid.NewV7(), "host", by, ""}, state: chk, constraint: "club_inquiry_report_messages_body_chk"},
+			{name: "a message without its copy", sql: kept, args: []any{conversation, uuid.NewV7(), "host", by, "x"}, state: fk,
+				constraint: "club_inquiry_report_messages_report_id_fkey"},
+			{name: "a copy is never changed", sql: `UPDATE club_inquiry_reports SET subject = 'Başka' WHERE report_id = $1`, args: []any{rep}, state: db.CodeInsufficientPriv},
+			{name: "a kept message is never changed", sql: `UPDATE club_inquiry_report_messages SET body = 'x' WHERE report_id = $1`, args: []any{rep},
+				state: db.CodeInsufficientPriv},
+		})
+		w.exec(`DELETE FROM club_inquiries WHERE id = $1`, ended)
+		if n := w.count(`SELECT count(*) FROM club_inquiry_report_messages WHERE report_id = $1`, rep); n != 2 {
+			t.Fatalf("%d kept messages after the inquiry's deletion, want 2", n)
+		}
+		w.exec(`DELETE FROM content_reports WHERE id = $1`, rep)
+		if n := w.count(`SELECT count(*) FROM club_inquiry_reports WHERE report_id = $1`, rep) +
+			w.count(`SELECT count(*) FROM club_inquiry_report_messages WHERE report_id = $1`, rep); n != 0 {
+			t.Fatalf("%d rows outlived their report", n)
+		}
+		// For the down migration: a report and an ended inquiry next to a waiting one.
+		w.exec(report, uuid.NewV7(), by, "club_inquiry_message", uuid.NewV7())
+		ended = uuid.NewV7()
+		w.exec(ins, ended, other, club, "accepted", now, now, "company")
+		w.exec(ins, uuid.NewV7(), other, club, "sent", nil, nil, nil)
+		return ended
+	}
+	ended := check(t)
+
+	owner := testutil.OwnerConn(t, w.d)
+	if _, err := owner.Exec(t.Context(), mustRead(t, "000224_extend_club_inquiries.down.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM pg_tables WHERE tablename LIKE 'club\_inquiry\_%' AND tablename <> 'club_inquiry_messages'`) +
+		w.count(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'club_inquiries' AND column_name = 'ended_by_side'`) +
+		w.count(`SELECT count(*) FROM content_reports WHERE target_type = 'club_inquiry_message'`); n != 0 {
+		t.Fatalf("down left %d objects of 000224", n)
+	}
+	if n := w.count(`SELECT count(*) FROM club_inquiries WHERE id = $1 AND status = 'declined' AND closed_at IS NOT NULL`, ended); n != 1 {
+		t.Fatal("an ended inquiry did not stay closed")
+	}
+	if _, err := owner.Exec(t.Context(), mustRead(t, "000224_extend_club_inquiries.up.sql")); err != nil {
 		t.Fatal(err)
 	}
 	check(t)

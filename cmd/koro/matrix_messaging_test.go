@@ -31,7 +31,9 @@ import (
 // (the message alone). Fixtures run in name order: a message's
 // name sorts after its conversation's, a report's after its message's. An
 // "inquiry" (BE-289) is a company's inquiry to a host with its first
-// message.
+// message (and, with reply, one of the host), an "inquiry_report" (BE-292) the
+// reporter's report of that first message with its kept copy, an
+// "inquiry_block" (BE-292) a host's block of a company.
 func (w *messagingWiring) matrixFixtures(fx *matrixFixtures) error {
 	ctx := context.Background()
 	for _, f := range fx.Of("messaging") {
@@ -54,6 +56,14 @@ func (w *messagingWiring) matrixFixtures(fx *matrixFixtures) error {
 			}
 		case "inquiry":
 			if err := w.matrixInquiry(ctx, fx, f); err != nil {
+				return fmt.Errorf("fixture %s: %w", f.Name, err)
+			}
+		case "inquiry_report":
+			if err := w.matrixInquiryReport(ctx, fx, f); err != nil {
+				return fmt.Errorf("fixture %s: %w", f.Name, err)
+			}
+		case "inquiry_block":
+			if err := w.matrixInquiryBlock(ctx, fx, f); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
 		default:
@@ -120,9 +130,90 @@ func (w *messagingWiring) matrixInquiry(ctx context.Context, fx *matrixFixtures,
 	if _, err := w.store.InsertInquiry(ctx, q, now.Add(time.Hour), messaging.MaxInquiriesPerDay); err != nil {
 		return err
 	}
-	_, err = w.store.InsertInquiryMessage(ctx, messaging.InquiryMessage{ID: authztest.ID(f.Name + "_message"), InquiryID: id,
-		SenderSide: messaging.InquiryCompany, SenderUserID: &sender, Body: "Matris talebinin ilk mesajı", CreatedAt: now})
+	if _, err = w.store.InsertInquiryMessage(ctx, messaging.InquiryMessage{ID: authztest.ID(f.Name + "_message"), InquiryID: id,
+		SenderSide: messaging.InquiryCompany, SenderUserID: &sender, Body: "Matris talebinin ilk mesajı", CreatedAt: now}); err != nil {
+		return err
+	}
+	if _, ok := f.Fields["reply"]; !ok {
+		return nil
+	}
+	by, err := fx.Ref(f, "reply")
+	if err != nil {
+		return err
+	}
+	_, err = w.store.InsertInquiryMessage(ctx, messaging.InquiryMessage{ID: authztest.ID(f.Name + "_reply"), InquiryID: id,
+		SenderSide: messaging.InquiryHost, SenderUserID: &by, Body: "Kulübün matris yanıtı", CreatedAt: now})
 	return err
+}
+
+// matrixInquiryReport writes the reporter's report of the first message of
+// the fixture's inquiry in the feed's in-memory queue and its kept copy
+// (BE-292).
+func (w *messagingWiring) matrixInquiryReport(ctx context.Context, fx *matrixFixtures, f fixture) error {
+	id, err := fx.ID(f.Name)
+	if err != nil {
+		return err
+	}
+	company, err := fx.Ref(f, "company")
+	if err != nil {
+		return err
+	}
+	inquiry, err := fx.Ref(f, "inquiry")
+	if err != nil {
+		return err
+	}
+	q, err := w.store.InquiryOfOrg(ctx, messaging.InquiryCompany, company, inquiry)
+	if err != nil {
+		return err
+	}
+	m, err := w.store.LatestInquiryMessage(ctx, q.ID, messaging.InquiryCompany)
+	if err != nil {
+		return err
+	}
+	if err := w.matrixQueueReport(fx, f, id, feed.TargetInquiryMessage, m.ID); err != nil {
+		return err
+	}
+	return w.store.InsertInquiryReport(ctx, messaging.InquiryReport{ReportID: id, MessageID: m.ID, InquiryID: q.ID, OrgID: q.OrgID,
+		HostOrgID: q.HostOrgID, ReportedSide: m.SenderSide, Subject: q.Subject, TakenAt: matrixOrgTime},
+		[]messaging.ReportedInquiryMessage{{MessageID: m.ID, SenderSide: m.SenderSide, SenderUserID: m.SenderUserID, Body: m.Body, SentAt: m.CreatedAt}})
+}
+
+// matrixInquiryBlock writes a host's block of a company (BE-292).
+func (w *messagingWiring) matrixInquiryBlock(ctx context.Context, fx *matrixFixtures, f fixture) error {
+	host, err := fx.Ref(f, "host")
+	if err != nil {
+		return err
+	}
+	company, err := fx.Ref(f, "company")
+	if err != nil {
+		return err
+	}
+	o, err := w.late.orgs.svc.Get(ctx, host)
+	if err != nil {
+		return err
+	}
+	_, err = w.store.InsertInquiryBlock(ctx, messaging.InquiryBlock{HostOrgID: host, HostOrgKind: o.Kind, CompanyOrgID: company})
+	return err
+}
+
+// matrixQueueReport writes the fixture's report id (its reporter; open, or
+// the resolved status given: BE-183) on target in the feed's in-memory queue.
+func (w *messagingWiring) matrixQueueReport(fx *matrixFixtures, f fixture, id uuid.UUID, target feed.TargetType, message uuid.UUID) error {
+	reporter, err := fx.Ref(f, "reporter")
+	if err != nil {
+		return err
+	}
+	queue, ok := w.late.feed.built.(*feed.MemStore)
+	if !ok {
+		return fmt.Errorf("the matrix needs the feed's in-memory store, got %T", w.late.feed.built)
+	}
+	report := feed.Report{ID: id, ReporterUserID: reporter, TargetType: target, TargetID: message,
+		Reason: feed.ReasonHarassment, Status: feed.ReportOpen, CreatedAt: matrixOrgTime, UpdatedAt: matrixOrgTime}
+	if st, _ := f.Fields["status"].(string); st != "" {
+		at := matrixOrgTime
+		report.Status, report.ResolvedAt = feed.ReportStatus(st), &at
+	}
+	return queue.PutReport(report)
 }
 
 func (w *messagingWiring) matrixRequest(ctx context.Context, fx *matrixFixtures, f fixture) error {
@@ -220,17 +311,7 @@ func (w *messagingWiring) matrixMessageReport(ctx context.Context, fx *matrixFix
 	if err != nil {
 		return err
 	}
-	queue, ok := w.late.feed.built.(*feed.MemStore)
-	if !ok {
-		return fmt.Errorf("the matrix needs the feed's in-memory store, got %T", w.late.feed.built)
-	}
-	report := feed.Report{ID: id, ReporterUserID: reporter, TargetType: feed.TargetMessage, TargetID: mid,
-		Reason: feed.ReasonHarassment, Status: feed.ReportOpen, CreatedAt: matrixOrgTime, UpdatedAt: matrixOrgTime}
-	if st, _ := f.Fields["status"].(string); st != "" { // a resolved one (BE-183)
-		at := matrixOrgTime
-		report.Status, report.ResolvedAt = feed.ReportStatus(st), &at
-	}
-	if err := queue.PutReport(report); err != nil {
+	if err := w.matrixQueueReport(fx, f, id, feed.TargetMessage, mid); err != nil {
 		return err
 	}
 	conv, err := fx.Ref(f, "conversation")

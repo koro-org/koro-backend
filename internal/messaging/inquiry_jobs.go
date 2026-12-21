@@ -193,7 +193,7 @@ func (s *service) handleInquiryMessage(ctx context.Context, e domainevent.Envelo
 	if side == InquiryCompany {
 		org, from = company, host
 	}
-	if q.Unread(side) == 0 || org.Status != orgs.StatusActive || !q.Effective(s.now()).Open() {
+	if q.Unread(side) == 0 || org.Status != orgs.StatusActive || !q.OpenAt(s.now()) {
 		return nil
 	}
 	if side == InquiryCompany {

@@ -19,15 +19,19 @@ type inquiryWorld struct {
 	club    func(t *testing.T) uuid.UUID
 	user    func(t *testing.T) uuid.UUID
 	event   func(t *testing.T, club uuid.UUID) uuid.UUID
+	report  func(t *testing.T, reporter, message uuid.UUID) uuid.UUID // the feed's report on an inquiry's message (BE-292)
+}
+
+func memInquiryWorld(*testing.T) (messaging.Store, inquiryWorld) {
+	id := func(*testing.T) uuid.UUID { return uuid.NewV7() }
+	return messaging.NewMemStore(time.Now), inquiryWorld{company: id, club: id, user: id,
+		event:  func(*testing.T, uuid.UUID) uuid.UUID { return uuid.NewV7() },
+		report: func(*testing.T, uuid.UUID, uuid.UUID) uuid.UUID { return uuid.NewV7() }}
 }
 
 func TestInquiryStore_Contract_Mem(t *testing.T) {
 	t.Parallel()
-	inquiryContract(t, func(*testing.T) (messaging.Store, inquiryWorld) {
-		id := func(*testing.T) uuid.UUID { return uuid.NewV7() }
-		return messaging.NewMemStore(time.Now), inquiryWorld{company: id, club: id, user: id,
-			event: func(*testing.T, uuid.UUID) uuid.UUID { return uuid.NewV7() }}
-	})
+	inquiryContract(t, memInquiryWorld)
 }
 
 // newInquiry is a waiting inquiry of company to club, about event when set.

@@ -2,6 +2,7 @@ package feed_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -286,4 +287,64 @@ func TestMessageReportFacts(t *testing.T) {
 	problemtest.WantErr(t, err, feed.ErrNotFound)
 	_, err = e.svc.MessageReportFacts(ctx, uuid.NewV7())
 	problemtest.WantErr(t, err, feed.ErrNotFound)
+}
+
+// TestMessageReport_OnAnInquiry (BE-292): messaging files a report on a
+// message of an inquiry into the same queue under its own target; it is
+// listed under it, has no target summary, is actioned with a note alone, and
+// no member of its company or of its club or university, nor the message's
+// writer, sees or works it. Another target is refused.
+func TestMessageReport_OnAnInquiry(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	mod, reporter, writer := persona(t, "moderator"), persona(t, "club_admin"), uuid.NewV7()
+	msg := uuid.NewV7()
+	r, err := e.svc.FileMessageReport(ctx, reporter, feed.MessageReportInput{Target: feed.TargetInquiryMessage, MessageID: msg, Reason: feed.ReasonHarassment})
+	if err != nil || !r.Created {
+		t.Fatalf("FileMessageReport = %+v, %v", r, err)
+	}
+	e.parties.set(r.ID, feed.MessageReportParty{OrgID: orgID("company_a"), HostOrgID: orgID("club_a"), WriterUserID: writer})
+	if _, err := e.svc.FileMessageReport(ctx, reporter, feed.MessageReportInput{Target: feed.TargetPost, MessageID: msg, Reason: feed.ReasonSpam}); err == nil {
+		t.Fatal("a post was reported as a message")
+	}
+	if f, err := e.svc.MessageReportFacts(ctx, r.ID); err != nil || f.ReporterUserID != reporter.UserID || f.Status != feed.ReportOpen {
+		t.Fatalf("facts = %+v, %v", f, err)
+	}
+	for target, want := range map[feed.TargetType]int{feed.TargetInquiryMessage: 1, feed.TargetMessage: 0} {
+		page, err := e.svc.ListReports(ctx, mod, feed.ReportQuery{Filter: feed.ReportFilter{TargetType: target}})
+		if err != nil || len(page.Items) != want {
+			t.Fatalf("%s reports = %+v, %v", target, page, err)
+		}
+	}
+	v, err := e.svc.GetReport(ctx, mod, r.ID)
+	if d := feed.ToReportDTO(v); err != nil || d.TargetType != "club_inquiry_message" || d.TargetID != msg.String() || d.Target != nil {
+		t.Fatalf("report DTO = %+v, %v", d, err)
+	}
+
+	member := func(org string, kind authz.OrgKind, role authz.MemberRole) authz.Actor {
+		a := persona(t, "platform_admin")
+		a.Memberships = append(slices.Clone(a.Memberships), authz.Membership{OrgID: orgID(org), OrgKind: kind, Role: role})
+		return a
+	}
+	author := persona(t, "moderator")
+	author.UserID = writer
+	for name, a := range map[string]authz.Actor{"the company's": member("company_a", authz.OrgCompany, authz.MemberRecruiter),
+		"the club's": member("club_a", authz.OrgClub, authz.MemberMember), "the writer": author} {
+		if page, err := e.svc.ListReports(ctx, a, feed.ReportQuery{}); err != nil || len(page.Items) != 0 {
+			t.Errorf("%s: the queue lists it: %+v, %v", name, page.Items, err)
+		}
+		if _, err := e.svc.GetReport(ctx, a, r.ID); !errors.Is(err, authz.ErrForbidden) {
+			t.Errorf("%s: read %v", name, err)
+		}
+		if _, err := e.svc.ResolveReport(ctx, a, r.ID, feed.ResolveInput{Status: feed.ReportDismissed}); !errors.Is(err, authz.ErrForbidden) {
+			t.Errorf("%s: resolved %v", name, err)
+		}
+	}
+	_, err = e.svc.ResolveReport(ctx, mod, r.ID, feed.ResolveInput{Status: feed.ReportActioned})
+	problemtest.WantProblem(t, err, 422, "validation_failed")
+	if v, err := e.svc.ResolveReport(ctx, mod, r.ID, feed.ResolveInput{Status: feed.ReportActioned, Note: "Şirket uyarıldı"}); err != nil ||
+		v.Report.Status != feed.ReportActioned {
+		t.Fatalf("actioned = %+v, %v", v.Report, err)
+	}
 }

@@ -21,7 +21,8 @@ import (
 // report endpoints (BE-183, BE-194; authz reportInterested): nobody works
 // such a report, a platform admin included.
 const reportStake = "its reporter; a current member of the reported organization or of the reported post's " +
-	"author organization; the post's author; a side of the reported conversation: a member of its company, its student"
+	"author organization; the post's author; a side of the reported conversation: a member of its company, its student; " +
+	"a side of the reported inquiry: a member of its company, club or university, the message's writer"
 
 // registerModeration adds the 9 operations of BE-032 (04 §2.7, §F.1,
 // §F.4): targeted posts, reports and moderation.
@@ -63,17 +64,17 @@ func registerModeration(api huma.API, h handler) {
 		Summary: "Get a content report",
 		Description: "The report with a summary of its target (the post or organization, its trust level, its open reports). " +
 			"A post target carries its images (media) and the images edits took off it after its publication " +
-			"(dropped_media, BE-158), each with a 5-minute URL. A message report (target_type message, BE-162b) has no " +
-			"target here: its conversation's messages are read one report at a time with a justification " +
-			"(adminGetReportedMessages). A report the caller has a stake in (" + reportStake + ") is 403.",
+			"(dropped_media, BE-158), each with a 5-minute URL. A message report (target_type message, BE-162b; " +
+			"club_inquiry_message, BE-292) has no target here: its messages are read one report at a time with a " +
+			"justification (adminGetReportedMessages, adminGetReportedInquiry). A report the caller has a stake in (" + reportStake + ") is 403.",
 	}, op.Meta{Action: string(authz.FeedReportRead), Surface: op.SurfaceAdmin}, h.getReport)
 
 	op.Register(api, "feed", huma.Operation{
 		OperationID: "adminResolveReport", Method: http.MethodPost, Path: "/admin/reports/{report_id}/resolve",
 		Summary: "Take, action or dismiss a report",
 		Description: "in_review takes the report (assign_to_me assigns it to the caller); actioned needs a moderation " +
-			"action taken with the report (409 feed.moderation_action_required) or, for a message report (BE-162b: " +
-			"the measure is the company's or the user's suspension, or the conversation closed), a resolution_note " +
+			"action taken with the report (409 feed.moderation_action_required) or, for a message report (BE-162b, BE-292: " +
+			"the measure is the organization's or the user's suspension, or the conversation closed), a resolution_note " +
 			"saying what was done (422); dismissed closes it. A resolved " +
 			"report takes no other change (409 feed.invalid_state). Nobody resolves a report they have a stake in (" +
 			reportStake + "; 403). The reporter is told the report was handled.",
@@ -252,7 +253,7 @@ type listReportsInput struct {
 	page.Params
 	Status     []string `query:"status,explode" maxItems:"4" enum:"open,in_review,actioned,dismissed" doc:"Statuses (repeat the parameter)"`
 	Reason     string   `query:"reason" enum:"spam,harassment,hate,sexual,scam_or_misleading_job,copyright,privacy,other"`
-	TargetType string   `query:"target_type" enum:"post,org,message"`
+	TargetType string   `query:"target_type" enum:"post,org,message,club_inquiry_message"`
 	Sort       string   `query:"sort" enum:"created_at,-created_at" doc:"created_at (default, oldest first) or -created_at"`
 }
 

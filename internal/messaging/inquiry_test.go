@@ -16,6 +16,7 @@ import (
 	"koro/internal/authz/authztest"
 	"koro/internal/directory"
 	"koro/internal/events"
+	"koro/internal/feed"
 	"koro/internal/messaging"
 	"koro/internal/notify"
 	"koro/internal/orgs"
@@ -327,7 +328,8 @@ func TestInquiry_OneOpenPerTarget(t *testing.T) {
 	e.answer(t, byEvent.Inquiry.ID, messaging.DecisionAccepted)
 	problemtest.WantErr(t, again(aboutEvent(e.eventA)), messaging.ErrInquiryOpen)
 	e.answer(t, byHost.Inquiry.ID, messaging.DecisionDeclined)
-	third := e.write(t, toHost(e.clubA)) // the declined one is closed
+	e.clk.Advance(messaging.InquiryDeclineCooldown) // the pause after a decline (TestInquiry_PauseAfterDecline)
+	third := e.write(t, toHost(e.clubA))            // the declined one is closed
 	if _, err := e.svc.WithdrawInquiry(ctx, a, e.companyA, third.Inquiry.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +510,7 @@ func TestInquiry_AnswerRules(t *testing.T) {
 	_, err := e.svc.WithdrawInquiry(ctx, actor(t, "company_member"), e.companyA, declined)
 	problemtest.WantErr(t, err, messaging.ErrInvalidState)
 
-	withdrawn := e.write(t, toHost(e.clubA)).Inquiry.ID
+	withdrawn := e.write(t, aboutEvent(e.eventA)).Inquiry.ID
 	for range 2 {
 		if v, err := e.svc.WithdrawInquiry(ctx, actor(t, "company_admin"), e.companyA, withdrawn); err != nil || v.Status != messaging.InquiryWithdrawn {
 			t.Fatalf("withdraw = %+v, %v", v, err)
@@ -529,6 +531,7 @@ func TestInquiry_AnswerRules(t *testing.T) {
 	problemtest.WantErr(t, e.say(t, "company_member", e.from(), accepted, "Merhaba"), messaging.ErrConversationClosed)
 	e.orgs.status(e.clubA, orgs.StatusActive)
 
+	e.clk.Advance(messaging.InquiryDeclineCooldown)
 	late := e.write(t, toHost(e.clubA)).Inquiry.ID
 	e.clk.Advance(30 * 24 * time.Hour)
 	problemtest.WantErr(t, respond(late, messaging.DecisionAccepted), messaging.ErrInvalidState)
@@ -628,10 +631,18 @@ func TestInquiry_ClosedFeature(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	filed, err := open.svc.ReportInquiry(ctx, actor(t, "company_member"), open.from(), accepted, messaging.InquiryReportInput{Reason: feed.ReasonSpam})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := open.svc.BlockInquiryCompany(ctx, actor(t, "club_admin"), open.clubA, open.companyB); err != nil {
+		t.Fatal(err)
+	}
+
 	// The same rows behind a closed gate.
 	e := newInquiryEnv(t, func(d *messaging.Deps) { d.ClubInquiries, d.Events, d.Clubs = false, nil, nil })
 	e.store.Restore(open.store.Snapshot())
-	e.outbox.events = open.outbox.events
+	e.outbox.events, e.reports.reports = open.outbox.events, open.reports.reports
 	for _, p := range append(authztest.Personas(), authztest.Helpers()...) {
 		a := p.Actor
 		_, create := e.svc.CreateInquiry(ctx, a, e.companyA, toHost(e.clubA))
@@ -643,8 +654,16 @@ func TestInquiry_ClosedFeature(t *testing.T) {
 		_, respond := e.svc.RespondInquiry(ctx, a, e.clubA, waiting, messaging.InquiryAnswer{Decision: messaging.DecisionAccepted})
 		_, write := e.svc.SendInquiryMessage(ctx, a, e.from(), accepted, "Merhaba")
 		_, reply := e.svc.SendInquiryMessage(ctx, a, e.to(), accepted, "Merhaba")
+		_, end := e.svc.EndInquiry(ctx, a, e.from(), accepted)
+		_, endHost := e.svc.EndInquiry(ctx, a, e.to(), accepted)
+		_, counts := e.svc.CountInquiries(ctx, a, e.companyA)
+		_, report := e.svc.ReportInquiry(ctx, a, e.to(), accepted, messaging.InquiryReportInput{Reason: feed.ReasonSpam})
+		_, reported := e.svc.ReportedInquiry(ctx, a, filed.ID, moderatorReason)
+		_, blocks := e.svc.ListInquiryBlocks(ctx, a, e.clubA, nil, 0)
 		for name, err := range map[string]error{"create": create, "sent": sent, "received": received, "get": get, "look": look,
-			"withdraw": withdraw, "respond": respond, "write": write, "reply": reply} {
+			"withdraw": withdraw, "respond": respond, "write": write, "reply": reply, "end": end, "end host": endHost, "counts": counts,
+			"report": report, "reported": reported, "blocks": blocks, "block": e.svc.BlockInquiryCompany(ctx, a, e.clubA, e.companyA),
+			"unblock": e.svc.UnblockInquiryCompany(ctx, a, e.clubA, e.companyB)} {
 			if status, code := problemtest.StatusCode(err); status != 404 || code != "not_found" {
 				t.Errorf("%s by %s: %v, want 404", name, p.Name, err)
 			}
@@ -657,6 +676,13 @@ func TestInquiry_ClosedFeature(t *testing.T) {
 	}
 	if _, err := e.svc.InquiryFacts(ctx, accepted); !errors.Is(err, messaging.ErrNotFound) {
 		t.Errorf("the pipeline's facts: %v", err)
+	}
+	if links, err := e.svc.CurrentInquiries(ctx, e.companyA, []uuid.UUID{e.eventA}, []uuid.UUID{e.clubA}); err != nil || len(links) != 0 {
+		t.Errorf("the pipeline's links: %+v, %v", links, err)
+	}
+	// The moderation queue still knows who has a stake in a report.
+	if p, err := e.svc.PartiesOfMessageReports(ctx, []uuid.UUID{filed.ID}); err != nil || p[filed.ID].HostOrgID != e.clubA {
+		t.Errorf("the report's parties: %+v, %v", p, err)
 	}
 	for _, topic := range []string{domainevent.TopicClubInquiryCreated, domainevent.TopicClubInquiryAnswered, domainevent.TopicClubInquiryMessageSent} {
 		if len(e.outbox.of(topic)) == 0 {
@@ -674,8 +700,8 @@ func TestInquiry_ClosedFeature(t *testing.T) {
 	if err != nil || len(sec.Items) != 2 {
 		t.Fatalf("export = %+v, %v", sec, err)
 	}
-	if res, err := e.mod.Privacy.Erase(ctx, admin); err != nil || res.Deleted != 1 || res.Anonymized != 1 {
-		t.Fatalf("erase = %+v, %v", res, err)
+	if res, err := e.mod.Privacy.Erase(ctx, admin); err != nil || res.Deleted != 1 || res.Anonymized != 1 || res.Retained != 2 {
+		t.Fatalf("erase = %+v, %v", res, err) // retained: the answered inquiry and the reported message's copy
 	}
 	e.clk.Advance(31 * 24 * time.Hour)
 	if err := e.mod.ExpireInquiries(ctx); err != nil {
@@ -713,11 +739,18 @@ func TestInquiry_NobodyAndNoTextLeaves(t *testing.T) {
 	if err := e.say(t, "company_member", e.from(), id, "Gizli kalmalı: ikinci"); err != nil {
 		t.Fatal(err)
 	}
+	e.report(t, "club_admin", e.to(), id, nil)
+	e.report(t, "company_member", e.from(), id, nil)
+	if _, err := e.end(t, "company_member", e.from(), id); err != nil {
+		t.Fatal(err)
+	}
+	e.write(t, toHost(e.clubA))
+	e.block(t, e.companyA)
 	for _, topic := range []string{domainevent.TopicClubInquiryCreated, domainevent.TopicClubInquiryAnswered, domainevent.TopicClubInquiryMessageSent} {
 		e.deliverAll(t, topic)
 	}
 	company, club := authztest.ID("company_member").String(), authztest.ID("club_admin").String()
-	texts := []string{inquirySubject, inquiryText, "Gizli kalmalı", "Kariyer Günü"}
+	texts := []string{inquirySubject, inquiryText, "Gizli kalmalı", "Kariyer Günü", inquiryReport(nil).Details}
 	leak := func(where string, v any, banned ...string) {
 		t.Helper()
 		raw, err := json.Marshal(v)
@@ -733,7 +766,7 @@ func TestInquiry_NobodyAndNoTextLeaves(t *testing.T) {
 	for _, ev := range e.outbox.events {
 		leak("event "+ev.env.Topic, ev.env.Payload, append(texts, company, club)...)
 	}
-	if len(e.audit.events) < 4 {
+	if len(e.audit.events) < 10 {
 		t.Fatalf("%d audit records", len(e.audit.events))
 	}
 	for _, l := range e.audit.events {

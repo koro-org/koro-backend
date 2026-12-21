@@ -257,6 +257,36 @@ func TestMessagingPolicy_MessageReportRead(t *testing.T) {
 		authz.ErrNotFound, false)
 }
 
+// TestMessagingPolicy_InquiryReportHasTwoOrganizations (BE-292): a report on
+// an inquiry names a second organization, its club or university: no member
+// of either reads or works it, a platform admin included; a second
+// organization that does not parse is a stake of everybody.
+func TestMessagingPolicy_InquiryReportHasTwoOrganizations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	company, host, writer := authztest.ID("company_a"), authztest.ID("club_a"), authztest.ID("company_member")
+	report := func(second string) authz.Resource {
+		r := authz.ContentReportResource(uuid.NewV7(), authztest.ID("club_admin"), "open", &company, &writer)
+		r.Attrs[authz.AttrReportHostOrg] = second
+		return r
+	}
+	member := func(name string, org uuid.UUID, kind authz.OrgKind, role authz.MemberRole) authz.Actor {
+		a := persona(t, name)
+		a.Memberships = append(slices.Clone(a.Memberships), authz.Membership{OrgID: org, OrgKind: kind, Role: role})
+		return a
+	}
+	for _, act := range []authz.Action{authz.MessagingMessageReportRead, authz.FeedReportRead, authz.FeedReportResolve} {
+		for _, name := range []string{"moderator", "platform_admin"} {
+			wantErr(t, authz.Can(ctx, persona(t, name), act, report(host.String())), nil, false)
+			for _, a := range []authz.Actor{member(name, company, authz.OrgCompany, authz.MemberRecruiter),
+				member(name, host, authz.OrgClub, authz.MemberMember)} {
+				wantErr(t, authz.Can(ctx, a, act, report(host.String())), authz.ErrForbidden, false)
+			}
+			wantErr(t, authz.Can(ctx, persona(t, name), act, report("nonsense")), authz.ErrForbidden, false)
+		}
+	}
+}
+
 // TestMessagingPolicy_MessageReportReadOnTheReport (BE-183): on the report
 // itself, a side of the conversation and the reporter read nothing, whatever
 // their platform role; an open or in-review report is the moderators', any
@@ -311,8 +341,11 @@ func TestMessagingPolicy_ClubInquiries(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	company := []authz.Action{authz.MessagingClubInquiryCreate, authz.MessagingClubInquiryListSent, authz.MessagingClubInquiryWithdraw}
-	host := []authz.Action{authz.MessagingClubInquiryListReceived, authz.MessagingClubInquiryRespond}
-	both := []authz.Action{authz.MessagingClubInquiryRead, authz.MessagingClubInquiryMessageSend}
+	host := []authz.Action{authz.MessagingClubInquiryListReceived, authz.MessagingClubInquiryRespond,
+		authz.MessagingClubInquiryBlockManage, authz.MessagingClubInquiryBlockList}
+	both := []authz.Action{authz.MessagingClubInquiryRead, authz.MessagingClubInquiryMessageSend, authz.MessagingClubInquiryEnd,
+		authz.MessagingClubInquiryMessageReport}
+	panel := []authz.Action{authz.MessagingClubInquiryStatusRead, authz.MessagingClubInquiryCount}
 	staff := []string{"anonymous", "moderator", "support", "dpo", "platform_admin", "finance_admin", "talent_auditor"}
 	for _, tc := range []struct {
 		org, side string
@@ -326,9 +359,9 @@ func TestMessagingPolicy_ClubInquiries(t *testing.T) {
 		{"uni_a", "host", append(slices.Clone(host), both...), []string{"university_rep"}, nil},
 		{"club_a", "company", append(slices.Clone(company), both...), nil, []string{"club_admin", "club_member"}},
 		{"company_a", "host", append(slices.Clone(host), both...), nil, []string{"company_member", "company_admin"}},
-		{"company_a", "", []authz.Action{authz.MessagingClubInquiryStatusRead}, []string{"company_member", "company_admin"}, nil},
-		{"club_a", "", []authz.Action{authz.MessagingClubInquiryStatusRead}, []string{"club_admin"}, []string{"club_member"}},
-		{"uni_a", "", []authz.Action{authz.MessagingClubInquiryStatusRead}, []string{"university_rep"}, nil},
+		{"company_a", "", panel, []string{"company_member", "company_admin"}, nil},
+		{"club_a", "", panel, []string{"club_admin"}, []string{"club_member"}},
+		{"uni_a", "", panel, []string{"university_rep"}, nil},
 		{"company_a", "", both, nil, []string{"company_member", "company_admin"}}, // no side, no grant
 	} {
 		for _, act := range tc.acts {

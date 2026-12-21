@@ -1525,15 +1525,16 @@ components:
           type: string
         target:
           $ref: "#/components/schemas/ReportTargetDTO"
-          description: adminGetReport and adminResolveReport only; absent for a message report (adminGetReportedMessages, with a justification)
+          description: adminGetReport and adminResolveReport only; absent for a message report (adminGetReportedMessages or adminGetReportedInquiry, with a justification)
         target_id:
           type: string
         target_type:
-          description: "message: a conversation message (BE-162b), reported by a party of its conversation; its messages are read with adminGetReportedMessages"
+          description: "message: a conversation message (BE-162b), reported by a party of its conversation; its messages are read with adminGetReportedMessages. club_inquiry_message: a message of a company's inquiry to a club or university (BE-292), reported by a member of the other side; read with adminGetReportedInquiry"
           enum:
             - post
             - org
             - message
+            - club_inquiry_message
           type: string
         updated_at:
           format: date-time
@@ -3945,6 +3946,50 @@ components:
         - items
         - partial
       type: object
+    ClubInquiryBlockDTO:
+      additionalProperties: false
+      properties:
+        company:
+          $ref: "#/components/schemas/ClubInquiryOrgDTO"
+        created_at:
+          format: date-time
+          type: string
+      required:
+        - company
+        - created_at
+      type: object
+    ClubInquiryBlockList:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/ClubInquiryBlockDTO"
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
+    ClubInquiryCountsDTO:
+      additionalProperties: false
+      properties:
+        attention_count:
+          description: "The badge: inquiries the organization has something to do in. A club or university: unread or waiting (the two overlap: do not add them up); a company: unread"
+          format: int64
+          type: integer
+        unread_count:
+          description: Inquiries with messages of the other side the organization has not opened
+          format: int64
+          type: integer
+        waiting_count:
+          description: "Inquiries the host has not answered: a club or university has them to answer, a company waits for them"
+          format: int64
+          type: integer
+      required:
+        - unread_count
+        - waiting_count
+        - attention_count
+      type: object
     ClubInquiryDTO:
       additionalProperties: false
       properties:
@@ -3956,8 +4001,21 @@ components:
           type: string
         company:
           $ref: "#/components/schemas/ClubInquiryOrgDTO"
+        company_blocked:
+          description: "The host's view only: it takes no inquiry from this company (blockClubInquiryCompany). The company is never told"
+          type: boolean
         created_at:
           format: date-time
+          type: string
+        ended_at:
+          description: "An accepted inquiry whose correspondence a side ended (BE-292): nobody writes in it any more"
+          format: date-time
+          type: string
+        ended_by:
+          description: "With ended_at: the side that ended it"
+          enum:
+            - company
+            - host
           type: string
         event:
           $ref: "#/components/schemas/ClubInquiryEventDTO"
@@ -3983,7 +4041,7 @@ components:
           format: date-time
           type: string
         status:
-          description: "seen: the host opened it. An unanswered inquiry past expires_at reads as expired"
+          description: "seen: the host opened it. An unanswered inquiry past expires_at reads as expired. An accepted one stays accepted once its correspondence ended (ended_at)"
           enum:
             - sent
             - seen
@@ -14029,6 +14087,40 @@ components:
         - kind
         - name
       type: object
+    PipelineInquiryDTO:
+      additionalProperties: false
+      properties:
+        club_inquiry_id:
+          description: getSentClubInquiry
+          format: uuid
+          type: string
+        ended_at:
+          description: An accepted inquiry whose correspondence a side ended
+          format: date-time
+          type: string
+        responded_at:
+          description: When the club or university accepted or declined
+          format: date-time
+          type: string
+        status:
+          description: ClubInquiryDTO's status
+          enum:
+            - sent
+            - seen
+            - accepted
+            - declined
+            - withdrawn
+            - expired
+          type: string
+        unread_count:
+          description: The club's or university's messages the company has not opened
+          format: int64
+          type: integer
+      required:
+        - club_inquiry_id
+        - status
+        - unread_count
+      type: object
     PipelineItemDTO:
       additionalProperties: false
       properties:
@@ -14049,6 +14141,9 @@ components:
           description: Absent on a club-level record
         host:
           $ref: "#/components/schemas/PipelineHostDTO"
+        inquiry:
+          $ref: "#/components/schemas/PipelineInquiryDTO"
+          description: "The company's inquiry about the record's event or, on a club-level record, to its club or university (BE-292): the open one, otherwise the latest. Absent without one and while the inquiries are closed (getClubInquiryStatus)"
         item_id:
           format: uuid
           type: string
@@ -17076,6 +17171,30 @@ components:
         - target_id
         - reason
       type: object
+    ReportClubInquiryBody:
+      additionalProperties: false
+      properties:
+        details:
+          maxLength: 1000
+          type: string
+        message_id:
+          description: The reported message; without it the other side's newest one
+          format: uuid
+          type: string
+        reason:
+          enum:
+            - spam
+            - harassment
+            - hate
+            - sexual
+            - scam_or_misleading_job
+            - copyright
+            - privacy
+            - other
+          type: string
+      required:
+        - reason
+      type: object
     ReportCreatedDTO:
       additionalProperties: false
       properties:
@@ -17142,6 +17261,89 @@ components:
         - org_status
         - trust_level
         - open_reports
+      type: object
+    ReportedInquiryDTO:
+      additionalProperties: false
+      properties:
+        club_inquiry_id:
+          description: "The inquiry (it may be gone: it is kept 12 months after its last activity); the same on every report about it"
+          format: uuid
+          type: string
+        company:
+          $ref: "#/components/schemas/ClubInquiryOrgDTO"
+        company_status:
+          enum:
+            - pending_review
+            - active
+            - suspended
+            - closed
+          type: string
+        host:
+          $ref: "#/components/schemas/ClubInquiryOrgDTO"
+          description: The club or university
+        host_status:
+          enum:
+            - pending_review
+            - active
+            - suspended
+            - closed
+          type: string
+        messages:
+          description: The reported message and at most 5 before it, oldest first
+          items:
+            $ref: "#/components/schemas/ReportedInquiryMessageDTO"
+          type: array
+        report_id:
+          format: uuid
+          type: string
+        reported_side:
+          description: Who wrote the reported message
+          enum:
+            - company
+            - host
+          type: string
+        subject:
+          description: The inquiry's subject, written by the company
+          type: string
+        taken_at:
+          description: When the report was filed (the messages as they stood then)
+          format: date-time
+          type: string
+      required:
+        - report_id
+        - club_inquiry_id
+        - reported_side
+        - company
+        - host
+        - subject
+        - taken_at
+        - messages
+      type: object
+    ReportedInquiryMessageDTO:
+      additionalProperties: false
+      properties:
+        message_id:
+          format: uuid
+          type: string
+        reported:
+          description: The reported message
+          type: boolean
+        sender_side:
+          enum:
+            - company
+            - host
+          type: string
+        sent_at:
+          format: date-time
+          type: string
+        text:
+          type: string
+      required:
+        - message_id
+        - sender_side
+        - reported
+        - text
+        - sent_at
       type: object
     ReportedMessageDTO:
       additionalProperties: false
@@ -29459,7 +29661,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/reports:
     get:
-      description: "The moderation queue: oldest first (sort=-created_at: newest first). The reporter's identity is shown here. A report the caller has a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student) is left out: a page may hold fewer items than its limit, even none, and still have a next page."
+      description: "The moderation queue: oldest first (sort=-created_at: newest first). The reporter's identity is shown here. A report the caller has a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student; a side of the reported inquiry: a member of its company, club or university, the message's writer) is left out: a page may hold fewer items than its limit, even none, and still have a next page."
       operationId: adminListReports
       parameters:
         - description: Page size
@@ -29518,6 +29720,7 @@ paths:
               - post
               - org
               - message
+              - club_inquiry_message
             type: string
         - description: created_at (default, oldest first) or -created_at
           explode: false
@@ -29555,7 +29758,7 @@ paths:
       x-koro-surface: admin
   /api/v1/admin/reports/{report_id}:
     get:
-      description: "The report with a summary of its target (the post or organization, its trust level, its open reports). A post target carries its images (media) and the images edits took off it after its publication (dropped_media, BE-158), each with a 5-minute URL. A message report (target_type message, BE-162b) has no target here: its conversation's messages are read one report at a time with a justification (adminGetReportedMessages). A report the caller has a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student) is 403."
+      description: "The report with a summary of its target (the post or organization, its trust level, its open reports). A post target carries its images (media) and the images edits took off it after its publication (dropped_media, BE-158), each with a 5-minute URL. A message report (target_type message, BE-162b; club_inquiry_message, BE-292) has no target here: its messages are read one report at a time with a justification (adminGetReportedMessages, adminGetReportedInquiry). A report the caller has a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student; a side of the reported inquiry: a member of its company, club or university, the message's writer) is 403."
       operationId: adminGetReport
       parameters:
         - description: Report ID
@@ -29589,6 +29792,51 @@ paths:
         - feed
       x-koro-action: feed.report.read
       x-koro-rate-limit: read_default
+      x-koro-surface: admin
+  /api/v1/admin/reports/{report_id}/club-inquiry:
+    get:
+      description: "The moderators' only view of an inquiry: its subject, the reported message and at most 5 before it, as they stood when the report was filed (oldest first). It names the two organizations and the side of each message, never a person. Every read needs X-Koro-Access-Reason and is recorded with it (audit, messaging.message_report.read); nobody is notified. A report on something else (adminGetReportedMessages for a conversation), or gone, is 404. No member of either organization, nor the message's writer or the reporter, reads it (403, also for platform admins); once the report is resolved only a platform admin does (a moderator: 403). Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: adminGetReportedInquiry
+      parameters:
+        - description: Content report ID (an unknown, malformed or non-message report's ID is 404)
+          in: path
+          name: report_id
+          required: true
+          schema:
+            description: Content report ID (an unknown, malformed or non-message report's ID is 404)
+            format: uuid
+            type: string
+        - description: "Break-glass justification (03 §6.3; 10–500 characters, audited): plain ASCII text, or UTF-8'' followed by the percent-encoded UTF-8 text (RFC 8187 ext-value, e.g. \"UTF-8''\" + encodeURIComponent(reason)) for any other text"
+          in: header
+          name: X-Koro-Access-Reason
+          required: true
+          schema:
+            description: "Break-glass justification (03 §6.3; 10–500 characters, audited): plain ASCII text, or UTF-8'' followed by the percent-encoded UTF-8 text (RFC 8187 ext-value, e.g. \"UTF-8''\" + encodeURIComponent(reason)) for any other text"
+            maxLength: 6007
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportedInquiryDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Read what a report on an inquiry kept
+      tags:
+        - messaging
+      x-koro-action: messaging.message_report.read
+      x-koro-rate-limit: break_glass
       x-koro-surface: admin
   /api/v1/admin/reports/{report_id}/messages:
     get:
@@ -29637,7 +29885,7 @@ paths:
       x-koro-surface: admin
   /api/v1/admin/reports/{report_id}/resolve:
     post:
-      description: "in_review takes the report (assign_to_me assigns it to the caller); actioned needs a moderation action taken with the report (409 feed.moderation_action_required) or, for a message report (BE-162b: the measure is the company's or the user's suspension, or the conversation closed), a resolution_note saying what was done (422); dismissed closes it. A resolved report takes no other change (409 feed.invalid_state). Nobody resolves a report they have a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student; 403). The reporter is told the report was handled."
+      description: "in_review takes the report (assign_to_me assigns it to the caller); actioned needs a moderation action taken with the report (409 feed.moderation_action_required) or, for a message report (BE-162b, BE-292: the measure is the organization's or the user's suspension, or the conversation closed), a resolution_note saying what was done (422); dismissed closes it. A resolved report takes no other change (409 feed.invalid_state). Nobody resolves a report they have a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student; a side of the reported inquiry: a member of its company, club or university, the message's writer; 403). The reporter is told the report was handled."
       operationId: adminResolveReport
       parameters:
         - description: Report ID
@@ -39758,6 +40006,17 @@ paths:
               - withdrawn
               - expired
             type: string
+        - description: "open: waiting for the answer, or accepted and not ended; waiting: sent and seen; closed: declined, withdrawn, expired and ended. With status: both apply"
+          explode: false
+          in: query
+          name: status_group
+          schema:
+            description: "open: waiting for the answer, or accepted and not ended; waiting: sent and seen; closed: declined, withdrawn, expired and ended. With status: both apply"
+            enum:
+              - open
+              - waiting
+              - closed
+            type: string
         - description: Only the inquiries about this event
           explode: false
           in: query
@@ -39818,7 +40077,7 @@ paths:
       x-koro-rate-limit: read_default
       x-koro-surface: org
     post:
-      description: "Give exactly one of event_id (a public event that is published or over: its organiser is the host) and host_org_id. The company must be active (403 orgs.org_suspended, orgs.org_not_verified). A host nobody answers for on Koro (an unclaimed club, no active administrator) is 422 messaging.inquiry_host_unmanaged; another event 422 messaging.inquiry_event_not_open. One open inquiry per event, and one per host without an event (409 messaging.inquiry_open: find it with listSentClubInquiries). At most 20 inquiries per company and day (Europe/Istanbul; 429 messaging.inquiry_daily_limit with Retry-After). The host answers within 30 days or the inquiry expires. The host sees the company's name, never the person who wrote. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      description: "Give exactly one of event_id (a public event that is published or over: its organiser is the host) and host_org_id. The company must be active (403 orgs.org_suspended, orgs.org_not_verified). A host nobody answers for on Koro (an unclaimed club, no active administrator) is 422 messaging.inquiry_host_unmanaged; another event 422 messaging.inquiry_event_not_open. One open inquiry per event, and one per host without an event (409 messaging.inquiry_open: find it with listSentClubInquiries). A host that is not taking the inquiry now is 409 messaging.inquiry_not_taken: among others for 90 days after it declined an inquiry without an event, for the next one without an event; the answer never says why. At most 20 inquiries per company and day (Europe/Istanbul; 429 messaging.inquiry_daily_limit with Retry-After). The host answers within 30 days or the inquiry expires. The host sees the company's name, never the person who wrote. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
       operationId: createClubInquiry
       parameters:
         - description: "Client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
@@ -39935,6 +40194,62 @@ paths:
       x-koro-action: messaging.club_inquiry.read
       x-koro-rate-limit: read_default
       x-koro-surface: org
+  /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/end:
+    post:
+      description: "Only an accepted inquiry (409 messaging.invalid_state otherwise: a waiting one is withdrawn or answered). Ended for good: nobody writes in it, both sides still read it, and the company may send a new one. Its status stays accepted; ended_at and ended_by tell. The other side is not notified. Ending an ended one changes nothing. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: endClubInquiry
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: End the correspondence of an accepted inquiry
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.end
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/messages:
     post:
       description: Text only, 1–2000 characters (line breaks kept; control and bidi characters refused). At most 3 messages, the first one included, until the host answers or writes (409 messaging.inquiry_awaiting_reply). A closed inquiry, or one whose host cannot answer now, is 409 messaging.conversation_closed. The host is notified once per unread run, never with the text. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
@@ -39997,6 +40312,74 @@ paths:
       x-koro-rate-limit: message_send
       x-koro-surface: org
       x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/report:
+    post:
+      description: "A message of the other side (422 for your own side's); without message_id its newest one, the inquiry as it stands (422 while the other side has written nothing). The report joins the platform's moderation queue (adminListReports, target_type club_inquiry_message); the subject, the message and at most 5 before it are kept with it, and a moderator reads only those, each time with a recorded justification. The other side is never told. A user has one open report per message: reporting it again returns that report (200) and its first copy. A closed inquiry can be reported too. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: reportClubInquiry
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportClubInquiryBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportCreatedDTO"
+          description: "The caller's open report on this target (reported again: no new report)"
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportCreatedDTO"
+          description: Created
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Report a club's or university's message in an inquiry of the company
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_message.report
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/withdraw:
     post:
       description: Only an unanswered inquiry (409 messaging.invalid_state otherwise); it still counts in the company's day. Withdrawing a withdrawn inquiry changes nothing. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
@@ -40053,6 +40436,182 @@ paths:
       x-koro-rate-limit: write_default
       x-koro-surface: org
       x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiry-blocks:
+    get:
+      description: Newest first. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: listClubInquiryBlocks
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryBlockList"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List the companies the club or university takes no inquiry from
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_block.list
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/club-inquiry-blocks/{company_org_id}:
+    delete:
+      description: What the block declined or ended stays closed, and the 90 days after a decline go on. Removing a block that does not exist changes nothing. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: unblockClubInquiryCompany
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Company org ID (an unknown, malformed or non-company ID is 404)
+          in: path
+          name: company_org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown, malformed or non-company ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Take inquiries from a company again
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_block.manage
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+    put:
+      description: "The club or university takes no new inquiry from the company; its waiting inquiries are declined and its open correspondences end. The company is not told: it sees an ordinary decline or end, and a new inquiry is 409 messaging.inquiry_not_taken, the answer of a recent decline too. Blocking twice changes nothing. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: blockClubInquiryCompany
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Company org ID (an unknown, malformed or non-company ID is 404)
+          in: path
+          name: company_org_id
+          required: true
+          schema:
+            description: Company org ID (an unknown, malformed or non-company ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Take no inquiry from a company
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_block.manage
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiry-counts:
+    get:
+      description: "For a panel's menu: the company's own view of what it sent, a club's or university's of what it received (the roles of getClubInquiryStatus). Per organization, not per person. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: getClubInquiryCounts
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryCountsDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Count the inquiries that ask for a look
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.count
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
   /api/v1/orgs/{org_id}/club-inquiry-status:
     get:
       description: "Answered whether the feature is open or closed, so that a panel shows no entry point to a closed one: a company's recruiters and admins, a club's admins, a university's representatives and career staff."
@@ -44943,6 +45502,17 @@ paths:
               - withdrawn
               - expired
             type: string
+        - description: "open: waiting for the answer, or accepted and not ended; waiting: sent and seen; closed: declined, withdrawn, expired and ended. With status: both apply"
+          explode: false
+          in: query
+          name: status_group
+          schema:
+            description: "open: waiting for the answer, or accepted and not ended; waiting: sent and seen; closed: declined, withdrawn, expired and ended. With status: both apply"
+            enum:
+              - open
+              - waiting
+              - closed
+            type: string
         - description: Page size
           explode: false
           in: query
@@ -45050,6 +45620,62 @@ paths:
       x-koro-action: messaging.club_inquiry.read
       x-koro-rate-limit: read_default
       x-koro-surface: org
+  /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/end:
+    post:
+      description: "Only an accepted inquiry (409 messaging.invalid_state otherwise: a waiting one is withdrawn or answered). Ended for good: nobody writes in it, both sides still read it, and the company may send a new one. Its status stays accepted; ended_at and ended_by tell. The other side is not notified. Ending an ended one changes nothing. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: endReceivedClubInquiry
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: End the correspondence of a received inquiry
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.end
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/messages:
     post:
       description: Only once the inquiry is accepted (409 messaging.invalid_state before the answer; respondClubInquiry carries a message). Text only, 1–2000 characters. A closed inquiry, or one whose company cannot answer now, is 409 messaging.conversation_closed. The company is notified once per unread run, never with the text. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
@@ -45110,6 +45736,74 @@ paths:
       x-koro-action: messaging.club_inquiry_message.send
       x-koro-idempotency: optional
       x-koro-rate-limit: message_send
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/report:
+    post:
+      description: "A message of the other side (422 for your own side's); without message_id its newest one, the inquiry as it stands (422 while the other side has written nothing). The report joins the platform's moderation queue (adminListReports, target_type club_inquiry_message); the subject, the message and at most 5 before it are kept with it, and a moderator reads only those, each time with a recorded justification. The other side is never told. A user has one open report per message: reporting it again returns that report (200) and its first copy. A closed inquiry can be reported too. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: reportReceivedClubInquiry
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportClubInquiryBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportCreatedDTO"
+          description: "The caller's open report on this target (reported again: no new report)"
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportCreatedDTO"
+          description: Created
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Report a received inquiry or one of the company's messages in it
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_message.report
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
       x-koro-surface: org
       x-koro-terms-gate: enforced
   /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/respond:

@@ -205,3 +205,10 @@ pipeline_activities         personal  pipeline      provider:pipeline
 # the user references cleared (independent of MESSAGING_CLUB_INQUIRIES_ENABLED)
 club_inquiries              personal  messaging     provider:messaging
 club_inquiry_messages       personal  messaging     provider:messaging
+
+# messaging (BE-292): what a report on an inquiry keeps for the moderators (the subject, the reported message and at most 5
+# before it with their writers): moderation evidence, as message_reports: retained with the report, never exported; a
+# host's blocks name two organizations and nobody
+club_inquiry_reports          personal  messaging     provider:messaging
+club_inquiry_report_messages  personal  messaging     provider:messaging
+club_inquiry_blocks           none      messaging     -

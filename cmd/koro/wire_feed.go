@@ -110,7 +110,8 @@ func (w *feedWiring) build(c *container) error {
 }
 
 // feedMessageParties adapts messaging (L10, built after feed) to
-// feed.MessageReportParties, read at call time; no messaging → 503.
+// feed.MessageReportParties (the reports on conversations and, BE-292, on
+// inquiries), read at call time; no messaging → 503.
 type feedMessageParties struct{ c *container }
 
 func (m feedMessageParties) PartiesOfMessageReports(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]feed.MessageReportParty, error) {

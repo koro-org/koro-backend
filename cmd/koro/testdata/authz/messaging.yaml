@@ -1,5 +1,5 @@
-# Authz matrix of the messaging module (03 §5.9, 04 §2.9; BE-056, BE-162, BE-162b, BE-289). 39 operations × 18 personas +
-# variants, and the conversations' two WebSockets (non_api_routes, BE-162b).
+# Authz matrix of the messaging module (03 §5.9, 04 §2.9; BE-056, BE-162, BE-162b, BE-289, BE-292). 48 operations × 18
+# personas + variants, and the conversations' two WebSockets (non_api_routes, BE-162b).
 # Company surface (/orgs/{org_id}/contact-requests…): cmm S, cma S of the path's company (company_a:
 # company_member, company_admin; company_b: other_company_member); members of another org and everyone else
 # 404; platform staff and the members of a club see the surface and get 403 (03 §7.6). k19 (an active company,
@@ -665,6 +665,185 @@ operations:
         config: { messaging_club_inquiries_enabled: true }
         path_params: { inquiry_id: inquiry_sent_uni }
         expect: { anonymous: 401, club_admin: 404, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+
+  # What BE-292 added, behind the same gate. inquiry_accepted_a holds a message of club_a, reported_inquiry_a is club_admin's
+  # open report of inquiry_sent_a's first message, reported_inquiry_resolved a dismissed one, inquiry_block_b club_a's block
+  # of company_b.
+  getClubInquiryCounts:
+    method: GET
+    path: /api/v1/orgs/{org_id}/club-inquiry-counts
+    action: messaging.club_inquiry.count
+    compare: status   # the first look (getReceivedClubInquiry) changes the unread count
+    path_params: { org_id: company_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, company_member: 200, company_admin: 200, "@msg_not_company_a": 404, "@platform_staff": 403 }
+      - name: open_club
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: club_a }
+        expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+      - name: open_university
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: uni_a }
+        expect: { anonymous: 401, university_rep: 200, "@msg_not_uni_a": 404, "@platform_staff": 403 }
+
+  endClubInquiry:
+    method: POST
+    path: /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/end
+    action: messaging.club_inquiry.end
+    path_params: { org_id: company_a, inquiry_id: inquiry_accepted_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, company_member: 200, company_admin: 200, "@msg_not_company_a": 404, "@platform_staff": 403 }
+      - name: open_unanswered
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { inquiry_id: inquiry_sent_a }
+        note: a waiting inquiry is withdrawn, not ended (409 messaging.invalid_state)
+        expect: { anonymous: 401, company_member: 409, company_admin: 409, "@msg_not_company_a": 404, "@platform_staff": 403 }
+      - name: open_other_company
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 404, "@msg_not_company_b": 404, "@platform_staff": 403 }
+
+  endReceivedClubInquiry:
+    method: POST
+    path: /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/end
+    action: messaging.club_inquiry.end
+    path_params: { org_id: club_a, inquiry_id: inquiry_accepted_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+      - name: open_unanswered
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { inquiry_id: inquiry_sent_a }
+        note: a waiting inquiry is answered, not ended (409 messaging.invalid_state)
+        expect: { anonymous: 401, club_admin: 409, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+      - name: open_other_host
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { inquiry_id: inquiry_sent_uni }
+        expect: { anonymous: 401, club_admin: 404, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+
+  reportClubInquiry:
+    method: POST
+    path: /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/report
+    action: messaging.club_inquiry_message.report
+    body: bodies/messaging/report.json
+    note: without message_id the other side's newest message
+    path_params: { org_id: company_a, inquiry_id: inquiry_accepted_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, company_member: 201, company_admin: 201, "@msg_not_company_a": 404, "@platform_staff": 403 }
+      - name: open_nothing_written
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { inquiry_id: inquiry_sent_a }
+        note: the club has written nothing to report (422)
+        expect: { anonymous: 401, company_member: 422, company_admin: 422, "@msg_not_company_a": 404, "@platform_staff": 403 }
+      - name: open_other_company
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: company_b }
+        expect: { anonymous: 401, other_company_member: 404, "@msg_not_company_b": 404, "@platform_staff": 403 }
+
+  reportReceivedClubInquiry:
+    method: POST
+    path: /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/report
+    action: messaging.club_inquiry_message.report
+    body: bodies/messaging/report.json
+    path_params: { org_id: club_a, inquiry_id: inquiry_sent_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        note: reported_inquiry_a is club_admin's open report of this message (200, the same report)
+        expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+      - name: open_university
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: uni_a, inquiry_id: inquiry_sent_uni }
+        expect: { anonymous: 401, university_rep: 201, "@msg_not_uni_a": 404, "@platform_staff": 403 }
+      - name: open_other_host
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { inquiry_id: inquiry_sent_uni }
+        expect: { anonymous: 401, club_admin: 404, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+
+  adminGetReportedInquiry:
+    method: GET
+    path: /api/v1/admin/reports/{report_id}/club-inquiry
+    action: messaging.message_report.read
+    path_params: { report_id: reported_inquiry_a }
+    headers: { X-Koro-Access-Reason: "Matris: talep şikâyeti incelemesi" }
+    note: the kept copy only (the subject, the message and at most 5 before it), organizations and no person; every read audited with the reason
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, moderator: 200, platform_admin: 200, "@msg_no_platform_role": 403, "@msg_other_staff": 403 }
+      - name: open_conversation_report
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { report_id: reported_msg_a }
+        note: a report on a conversation's message is adminGetReportedMessages'
+        expect: { anonymous: 401, moderator: 404, platform_admin: 404, "@msg_no_platform_role": 403, "@msg_other_staff": 403 }
+      - name: open_resolved_report
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { report_id: reported_inquiry_resolved }
+        note: once resolved the copy is a platform admin's; a member of either organization is the service tests' (no persona is both)
+        expect: { anonymous: 401, moderator: 403, platform_admin: 200, "@msg_no_platform_role": 403, "@msg_other_staff": 403 }
+
+  listClubInquiryBlocks:
+    method: GET
+    path: /api/v1/orgs/{org_id}/club-inquiry-blocks
+    action: messaging.club_inquiry_block.list
+    path_params: { org_id: club_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, club_admin: 200, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+      - name: open_university
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: uni_a }
+        expect: { anonymous: 401, university_rep: 200, "@msg_not_uni_a": 404, "@platform_staff": 403 }
+      - name: open_company_org
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: company_a }
+        note: a company receives no inquiries (its members hold no host role)
+        expect: { anonymous: 401, company_member: 403, company_admin: 403, "@msg_not_company_a": 404, "@platform_staff": 403 }
+
+  blockClubInquiryCompany:
+    method: PUT
+    path: /api/v1/orgs/{org_id}/club-inquiry-blocks/{company_org_id}
+    action: messaging.club_inquiry_block.manage
+    path_params: { org_id: club_a, company_org_id: company_a }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, club_admin: 204, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+      - name: open_university
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { org_id: uni_a }
+        expect: { anonymous: 401, university_rep: 204, "@msg_not_uni_a": 404, "@platform_staff": 403 }
+      - name: open_not_a_company
+        config: { messaging_club_inquiries_enabled: true }
+        path_params: { company_org_id: club_b }
+        expect: { anonymous: 401, club_admin: 404, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
+
+  unblockClubInquiryCompany:
+    method: DELETE
+    path: /api/v1/orgs/{org_id}/club-inquiry-blocks/{company_org_id}
+    action: messaging.club_inquiry_block.manage
+    path_params: { org_id: club_a, company_org_id: company_b }
+    expect: { anonymous: 401, "@signed_in": 404 }   # the gate is closed by default
+    variants:
+      - name: open
+        config: { messaging_club_inquiries_enabled: true }
+        expect: { anonymous: 401, club_admin: 204, club_member: 403, "@outsiders_a": 404, "@platform_staff": 403 }
 
 # The conversations' realtime signal (BE-162b): 101 = upgraded; otherwise the handshake is answered like the lists
 # (listMyConversations, listOrgConversations) and nothing is upgraded.

@@ -154,7 +154,9 @@ func (s *service) ReportedMessages(ctx context.Context, a authz.Actor, reportID 
 	if err != nil {
 		return ReportedMessagesView{}, err
 	}
-	if err := s.canReadReported(ctx, a, r, facts, reason); err != nil {
+	org, student := r.OrgID, r.StudentUserID
+	if err := s.canReadReported(ctx, a, authz.ContentReportResource(r.ReportID, facts.ReporterUserID, string(facts.Status),
+		&org, &student), reason); err != nil {
 		return ReportedMessagesView{}, err
 	}
 	company, err := s.d.Orgs.Get(ctx, r.OrgID)
@@ -178,21 +180,20 @@ func (s *service) ReportedMessages(ctx context.Context, a authz.Actor, reportID 
 	return ReportedMessagesView{Report: r, Company: company, Messages: msgs}, nil
 }
 
-// canReadReported decides on the read of report r's copy. A refusal is
-// recorded as denied in its own transaction, without org scope (the company's
-// trail never shows a report).
-func (s *service) canReadReported(ctx context.Context, a authz.Actor, r MessageReport, facts feed.MessageReportFacts, reason string) error {
-	org, student := r.OrgID, r.StudentUserID
-	err := authz.Can(ctx, a, authz.MessagingMessageReportRead,
-		authz.ContentReportResource(r.ReportID, facts.ReporterUserID, string(facts.Status), &org, &student))
+// canReadReported decides on the read of the kept messages of the report res
+// (a conversation's or an inquiry's). A refusal is recorded as denied in its
+// own transaction, without org scope (no organization's trail ever shows a
+// report).
+func (s *service) canReadReported(ctx context.Context, a authz.Actor, res authz.Resource, reason string) error {
+	err := authz.Can(ctx, a, authz.MessagingMessageReportRead, res)
 	if err == nil || !errors.Is(err, authz.ErrForbidden) {
 		return err
 	}
-	id := r.ReportID
+	id := res.ID
 	if lerr := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		return s.d.Audit.Log(ctx, audit.Event{
 			Action: string(authz.MessagingMessageReportRead), Outcome: audit.Denied, ResourceType: authz.TypeContentReport,
-			ResourceID: &id, Reason: reason, Metadata: map[string]any{"report_status": string(facts.Status)},
+			ResourceID: &id, Reason: reason, Metadata: map[string]any{"report_status": res.Attr(authz.AttrStatus)},
 		}.By(a))
 	}); lerr != nil {
 		return lerr
@@ -200,15 +201,24 @@ func (s *service) canReadReported(ctx context.Context, a authz.Actor, r MessageR
 	return err
 }
 
-// PartiesOfMessageReports implements MessageReporting.
+// PartiesOfMessageReports implements MessageReporting: the conversations'
+// reports and the inquiries' (BE-292; whether the feature is open or not:
+// the queue never forgets who has a stake).
 func (s *service) PartiesOfMessageReports(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]feed.MessageReportParty, error) {
 	rows, err := s.messageReports().MessageReportContexts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[uuid.UUID]feed.MessageReportParty, len(rows))
+	inquiries, err := s.inquiryReports().InquiryReportParties(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]feed.MessageReportParty, len(rows)+len(inquiries))
 	for _, r := range rows {
 		out[r.ReportID] = feed.MessageReportParty{OrgID: r.OrgID, StudentUserID: r.StudentUserID}
+	}
+	for _, r := range inquiries {
+		out[r.ReportID] = r.party()
 	}
 	return out, nil
 }

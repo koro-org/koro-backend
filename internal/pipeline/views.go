@@ -13,6 +13,7 @@ import (
 	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/identity"
+	"koro/internal/messaging"
 	"koro/internal/orgs"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/problem"
@@ -78,6 +79,10 @@ type ItemView struct {
 	// Orders are the record's orders on its detail, for the company's
 	// admins; nil otherwise (BE-288).
 	Orders *[]OrderRef
+	// Inquiry is the company's inquiry about the record's event or, on a
+	// club-level record, to its counterpart (the list and the detail; nil
+	// without one; BE-292).
+	Inquiry *messaging.InquiryLink
 }
 
 // EntryView is a timeline entry with its author or actor and whether the

@@ -185,10 +185,17 @@ var moderators = []Grant{{Role: RoleModerator}, {Role: RolePlatformAdmin}}
 // report's author, BE-194).
 const AttrReportParty = "report_party_user"
 
+// AttrReportHostOrg is the optional TypeContentReport Attr: the second org
+// the report names, the club or university of a reported inquiry (its
+// company is OrgID; BE-292).
+const AttrReportHostOrg = "report_party_host_org"
+
 // ContentReportResource is the authz view of a content report: the reporter
 // as owner, its status and the parties it names: for a message report the
 // sides of the reported conversation (the company as OrgID, the student as
-// AttrReportParty), for a post report the post's author org and author, for
+// AttrReportParty), for a report on an inquiry the company, the host
+// (AttrReportHostOrg, set by the caller) and the writer of the reported
+// message (BE-292), for a post report the post's author org and author, for
 // an org report the org (nil when unknown). Feed and messaging both decide
 // on it (BE-183, BE-194).
 func ContentReportResource(id, reporter uuid.UUID, status string, orgID, partyUserID *uuid.UUID) Resource {
@@ -201,14 +208,25 @@ func ContentReportResource(id, reporter uuid.UUID, status string, orgID, partyUs
 }
 
 // reportInterested reports whether a has a stake in the content report r:
-// they filed it, belong to the org it names (any current membership) or are
+// they filed it, belong to an org it names (any current membership) or are
 // the user it names. The rule binds platform admins too, as
 // orgModerationGrants does.
 func reportInterested(a Actor, r Resource) bool {
 	if r.Type != TypeContentReport {
 		return false
 	}
-	return a.Owns(r) || orgParty(a, r) || a.IsUser() && r.Attr(AttrReportParty) == a.UserID.String()
+	return a.Owns(r) || orgParty(a, r) || reportHostMember(a, r) || a.IsUser() && r.Attr(AttrReportParty) == a.UserID.String()
+}
+
+// reportHostMember reports whether a belongs to the second org r names; an
+// ID that does not parse counts as a stake (nobody decides on it).
+func reportHostMember(a Actor, r Resource) bool {
+	v := r.Attr(AttrReportHostOrg)
+	if v == "" {
+		return false
+	}
+	id, err := uuid.Parse(v)
+	return err != nil || a.MemberOf(id)
 }
 
 // orgModerationGrants is feed.org.moderate on the admin surface or on the

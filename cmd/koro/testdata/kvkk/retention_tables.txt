@@ -145,3 +145,7 @@ pipeline_activities         parent:pipeline_items
 # messaging (BE-289): the messages go with their inquiry (FK ON DELETE CASCADE)
 club_inquiries              policy:club_inquiry_closed
 club_inquiry_messages       parent:club_inquiries
+
+# messaging (BE-292): the kept messages go with their content report (FK ON DELETE CASCADE)
+club_inquiry_reports          parent:content_reports
+club_inquiry_report_messages  parent:content_reports

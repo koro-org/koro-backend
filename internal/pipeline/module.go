@@ -65,6 +65,10 @@
 //     event and, each morning, the members with due steps get an in-app
 //     notice (reminders.go); a record's detail lists its orders for the
 //     company's admins (item_orders.go).
+//   - A record shows the state of the company's inquiry about its event or,
+//     without one, to its counterpart (BE-292; item_inquiry.go): the board
+//     tells an answer without reading the inquiry; nothing while the
+//     inquiries are closed.
 //   - Retention (design §4.5, K8): a closed record goes 24 months after
 //     its closing (pipeline_item_closed), an open one 24 months after its
 //     last activity (pipeline_item_stale); notes and history go with it.

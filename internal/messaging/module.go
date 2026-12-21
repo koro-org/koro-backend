@@ -100,6 +100,20 @@
 //     until the host answers or writes (409
 //     messaging.inquiry_awaiting_reply), InquiryTTL to answer. Events carry
 //     IDs and codes; the subject and the messages never leave the module.
+//   - What closes an inquiry besides the answer (BE-292): either side ends an
+//     accepted correspondence for good (its status stays accepted; ended_at
+//     and ended_by). A host blocks a company: its open inquiries are
+//     declined or ended and a new one is refused, as is one without an event
+//     within InquiryDeclineCooldown of a decline of such an inquiry. The
+//     refusal is one neutral 409 messaging.inquiry_not_taken: the company is
+//     never told of a block. New inquiries and blocks of the same two
+//     organizations are serialised (LockInquiryParties).
+//   - Reports on an inquiry (BE-292; inquiry_report.go): a member of either
+//     side reports a message of the other one into the feed's moderation
+//     queue; the subject, the message and at most 5 before it are kept with
+//     the report. A moderator reads them with a justification and sees
+//     organizations only; nobody of either organization, nor the writer,
+//     works the report. The reported side is never told.
 //   - Personal data: logs carry IDs only; the KVKK provider exports the
 //     requests a user received or sent, the blocks, the student's
 //     conversations (the company's messages without their senders), the
@@ -248,8 +262,11 @@ type Service interface {
 	// moderators' read of it (BE-162b, Q-43).
 	MessageReporting
 	// ClubInquiries are the inquiries of companies to clubs and
-	// universities (BE-289).
+	// universities (BE-289), InquiryBlocking a host's blocks of companies
+	// and InquiryReporting the reports on their messages (BE-292).
 	ClubInquiries
+	InquiryBlocking
+	InquiryReporting
 }
 
 // Deps are the dependencies of the messaging module. Resolve, Posts,
@@ -287,8 +304,8 @@ type Deps struct {
 	// LinkBaseURL is the web origin of the e-mail's link to the request
 	// (IDENTITY_LINK_BASE_URL); required with Users.
 	LinkBaseURL string
-	// Reports is the feed's moderation queue (BE-162b). nil → a message
-	// report is 503.
+	// Reports is the feed's moderation queue (BE-162b, BE-292). nil → a
+	// message report is 503.
 	Reports Reports
 	// Names are students' level 3 names (BE-162b). nil → the company's
 	// conversation list names no student.
@@ -334,7 +351,8 @@ type Module struct {
 	Service Service
 	// Privacy is the KVKK provider (contact_requests, contact_blocks,
 	// conversations, conversation_messages, conversation_user_states,
-	// club_inquiries, club_inquiry_messages).
+	// club_inquiries, club_inquiry_messages; the kept messages of the
+	// reports are retained with them).
 	Privacy privacy.Provider
 	// Sweeper deletes closed requests, inactive conversations and inactive
 	// inquiries after their retention (contact_request_closed,

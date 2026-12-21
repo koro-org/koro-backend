@@ -33,6 +33,11 @@ const (
 	// MaxInquiryUnanswered is how many messages the company may send, the
 	// first one included, before the host answers or writes.
 	MaxInquiryUnanswered = 3
+	// InquiryDeclineCooldown is how long a company may not write to a host
+	// again without an event after the host declined such an inquiry
+	// (BE-292; the students' rule, 03 k19). An inquiry about an event is its
+	// own subject: neither its decline nor its writing is concerned.
+	InquiryDeclineCooldown = DeclineCooldown
 	// minInquiryMessage bounds the first message of an inquiry; the later
 	// ones and the host's take MinMessageText. MaxMessageText bounds all.
 	minInquiryMessage = 10
@@ -74,6 +79,7 @@ type InquiryAnswer struct {
 // the company's list only.
 type InquiryListQuery struct {
 	Status    InquiryStatus // "" = any
+	Group     InquiryGroup  // "" = any (BE-292)
 	EventID   *uuid.UUID
 	HostOrgID *uuid.UUID
 	After     *InquiryKey
@@ -99,6 +105,9 @@ type InquiryView struct {
 	Company InquiryOrg
 	Host    InquiryOrg
 	CanSend bool
+	// CompanyBlocked is set on the host's view alone: it blocked the company
+	// (BE-292). The company's view never says so.
+	CompanyBlocked bool
 }
 
 // InquiryPage is a page of an inquiry list.
@@ -124,6 +133,18 @@ type InquiryFacts struct {
 	EventID      *uuid.UUID
 	SenderUserID *uuid.UUID
 	Status       InquiryStatus
+}
+
+// InquiryLink is a company's inquiry as its own pipeline shows it on a
+// record (BE-292): the state, never the text.
+type InquiryLink struct {
+	ID          uuid.UUID
+	HostOrgID   uuid.UUID
+	EventID     *uuid.UUID    // nil: to the host itself
+	Status      InquiryStatus // the effective one
+	RespondedAt *time.Time
+	EndedAt     *time.Time
+	Unread      int // the host's messages the company has not opened
 }
 
 // ClubInquiries is the inquiry part of Service (BE-289): one method per use
@@ -154,9 +175,22 @@ type ClubInquiries interface {
 	// SendInquiryMessage is sendClubInquiryMessage /
 	// sendReceivedClubInquiryMessage (messaging.club_inquiry_message.send).
 	SendInquiryMessage(ctx context.Context, a authz.Actor, p InquiryParty, id uuid.UUID, text string) (InquiryMessage, error)
+	// EndInquiry is endClubInquiry / endReceivedClubInquiry
+	// (messaging.club_inquiry.end; BE-292): either side ends the
+	// correspondence of an accepted inquiry for good.
+	EndInquiry(ctx context.Context, a authz.Actor, p InquiryParty, id uuid.UUID) (InquiryView, error)
+	// CountInquiries is getClubInquiryCounts (messaging.club_inquiry.count;
+	// BE-292), for the panels of both sides.
+	CountInquiries(ctx context.Context, a authz.Actor, orgID uuid.UUID) (InquiryCounts, error)
 	// InquiryFacts is a module call without an actor (the pipeline's
 	// subscriptions); ErrNotFound while the feature is closed.
 	InquiryFacts(ctx context.Context, id uuid.UUID) (InquiryFacts, error)
+	// CurrentInquiries is a module call without an actor (the pipeline's
+	// records; the caller authorised the read of its own company's): the
+	// company's inquiry about each of eventIDs and, without an event, to
+	// each of hostIDs: the open one, otherwise the latest. None while the
+	// feature is closed.
+	CurrentInquiries(ctx context.Context, orgID uuid.UUID, eventIDs, hostIDs []uuid.UUID) ([]InquiryLink, error)
 }
 
 // inquiriesOpen is the feature's gate (MESSAGING_CLUB_INQUIRIES_ENABLED; the
@@ -244,11 +278,13 @@ func (s *service) InquiriesEnabled(ctx context.Context, a authz.Actor, orgID uui
 // the body (422) → the event the caller may read (404), public and
 // published or over (422), or the host → a host somebody answers for (422
 // messaging.inquiry_host_unmanaged) → in one transaction with the
-// Idempotency-Key: no open inquiry of the target (409
-// messaging.inquiry_open; one past its 30 days is expired on the spot) → the
-// company's day (429 messaging.inquiry_daily_limit) → the inquiry and its
-// first message → club_inquiry.created (O, IDs only) → the audit record
-// (codes and IDs, never the subject nor the message).
+// Idempotency-Key: the lock of the two organizations (a block waits, or is
+// seen) → no open inquiry of the target (409 messaging.inquiry_open; one past
+// its 30 days is expired on the spot) → a host that takes it (409
+// messaging.inquiry_not_taken) → the company's day (429
+// messaging.inquiry_daily_limit) → the inquiry and its first message →
+// club_inquiry.created (O, IDs only) → the audit record (codes and IDs,
+// never the subject nor the message).
 func (s *service) CreateInquiry(ctx context.Context, a authz.Actor, orgID uuid.UUID, in InquiryInput) (InquiryView, error) {
 	if err := s.inquiriesOpen(); err != nil {
 		return InquiryView{}, err
@@ -382,17 +418,24 @@ func (s *service) hostMembers(ctx context.Context, host orgs.OrgSummary) ([]uuid
 
 // createInquiry is CreateInquiry's transaction.
 func (s *service) createInquiry(ctx context.Context, a authz.Actor, q Inquiry, message string) (uuid.UUID, error) {
+	if err := s.inquiryBlocks().LockInquiryParties(ctx, q.OrgID, q.HostOrgID); err != nil {
+		return uuid.Nil(), err
+	}
 	now := s.now()
 	switch cur, err := s.inquiries().LockOpenInquiry(ctx, InquiryTarget{OrgID: q.OrgID, HostOrgID: q.HostOrgID, EventID: q.EventID}); {
 	case errors.Is(err, ErrNotFound):
 	case err != nil:
 		return uuid.Nil(), err
-	case cur.Effective(now).Open():
+	case cur.OpenAt(now):
 		return uuid.Nil(), ErrInquiryOpen
 	default: // past its 30 days: the job has not closed it yet
 		if err := s.expireInquiry(ctx, cur, now); err != nil {
 			return uuid.Nil(), err
 		}
+	}
+	// After the open inquiry's lock: a decline that was being written is seen.
+	if err := s.hostTakes(ctx, q, now); err != nil {
+		return uuid.Nil(), err
 	}
 	sender := a.UserID
 	q.ID, q.Status, q.SenderUserID, q.ExpiresAt = uuid.NewV7(), InquirySent, &sender, now.Add(InquiryTTL)
@@ -413,6 +456,27 @@ func (s *service) createInquiry(ctx context.Context, a authz.Actor, q Inquiry, m
 	}
 	return saved.ID, s.d.Audit.Log(ctx, inquiryEvent(authz.MessagingClubInquiryCreate, saved, InquiryCompany,
 		map[string]any{"topic": string(saved.Topic)}).By(a))
+}
+
+// hostTakes refuses a new inquiry its host does not take now (409
+// messaging.inquiry_not_taken, the same whatever the reason): the host
+// blocked the company, or it declined an inquiry without an event within
+// InquiryDeclineCooldown and q has none either.
+func (s *service) hostTakes(ctx context.Context, q Inquiry, now time.Time) error {
+	blocks, err := s.inquiryBlocks().InquiryBlocksOf(ctx, q.HostOrgID, []uuid.UUID{q.OrgID})
+	switch {
+	case err != nil:
+		return err
+	case len(blocks) > 0:
+		return ErrInquiryNotTaken
+	case q.EventID != nil:
+		return nil
+	}
+	declined, err := s.inquiries().DeclinedInquirySince(ctx, q.OrgID, q.HostOrgID, now.Add(-InquiryDeclineCooldown))
+	if err == nil && declined {
+		return ErrInquiryNotTaken
+	}
+	return err
 }
 
 func newInquiryMessage(q Inquiry, side InquirySide, sender uuid.UUID, body string, at time.Time) InquiryMessage {
@@ -443,8 +507,11 @@ func (s *service) ListInquiries(ctx context.Context, a authz.Actor, p InquiryPar
 	if q.Status != "" && !q.Status.Valid() {
 		return InquiryPage{}, problem.Field("query.status", "must be sent, seen, accepted, declined, withdrawn or expired")
 	}
+	if q.Group != "" && !q.Group.Valid() {
+		return InquiryPage{}, problem.Field("query.status_group", "must be open, waiting or closed")
+	}
 	limit := page.ClampLimit(q.Limit)
-	rows, err := s.inquiries().ListInquiries(ctx, InquiryQuery{Side: p.Side, OrgID: p.OrgID, Status: q.Status, Now: s.now(),
+	rows, err := s.inquiries().ListInquiries(ctx, InquiryQuery{Side: p.Side, OrgID: p.OrgID, Status: q.Status, Group: q.Group, Now: s.now(),
 		EventID: q.EventID, HostOrgID: q.HostOrgID, After: q.After, Limit: limit + 1})
 	if err != nil {
 		return InquiryPage{}, err
@@ -462,8 +529,34 @@ func (s *service) ListInquiries(ctx context.Context, a authz.Actor, p InquiryPar
 	return out, nil
 }
 
-// inquiryViews adds the two organizations (public cards) to rows and
-// whether side may write.
+// inquiryOrgCards are the public cards of the organizations of inquiries.
+type inquiryOrgCards struct {
+	orgs  map[uuid.UUID]orgs.OrgSummary
+	logos map[uuid.UUID]string
+}
+
+func (s *service) inquiryOrgs(ctx context.Context, ids []uuid.UUID) (inquiryOrgCards, error) {
+	if len(ids) == 0 {
+		return inquiryOrgCards{}, nil
+	}
+	rows, err := s.d.Orgs.GetMany(ctx, ids)
+	if err != nil {
+		return inquiryOrgCards{}, err
+	}
+	logos, err := s.d.Orgs.PublicLogoURLs(ctx, ids)
+	return inquiryOrgCards{orgs: rows, logos: logos}, err
+}
+
+// card is the card of the organization id, of kind kind: only those two are
+// known of one that is gone.
+func (c inquiryOrgCards) card(id uuid.UUID, kind orgs.Kind) InquiryOrg {
+	o := c.orgs[id]
+	return InquiryOrg{ID: id, Kind: kind, Name: o.Name, Slug: o.Slug, LogoURL: c.logos[id]}
+}
+
+// inquiryViews adds the two organizations (public cards) to rows, whether
+// side may write and, for a host, whether it blocked the company. rows are
+// of one organization on side.
 func (s *service) inquiryViews(ctx context.Context, side InquirySide, rows []Inquiry) ([]InquiryView, error) {
 	out := make([]InquiryView, len(rows))
 	if len(rows) == 0 {
@@ -477,23 +570,25 @@ func (s *service) inquiryViews(ctx context.Context, side InquirySide, rows []Inq
 			}
 		}
 	}
-	cards, err := s.d.Orgs.GetMany(ctx, ids)
+	cards, err := s.inquiryOrgs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	logos, err := s.d.Orgs.PublicLogoURLs(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	card := func(id uuid.UUID, kind orgs.Kind) InquiryOrg {
-		o := cards[id] // zero when the org is gone: its ID and kind remain
-		return InquiryOrg{ID: id, Kind: kind, Name: o.Name, Slug: o.Slug, LogoURL: logos[id]}
+	blocked := map[uuid.UUID]bool{}
+	if side == InquiryHost {
+		blocks, err := s.inquiryBlocks().InquiryBlocksOf(ctx, rows[0].HostOrgID, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range blocks {
+			blocked[b.CompanyOrgID] = true
+		}
 	}
 	now := s.now()
 	for i, q := range rows {
-		own, other := cards[q.org(side)], cards[q.org(side.other())]
-		out[i] = InquiryView{Inquiry: q, Side: side, Status: q.Effective(now), Company: card(q.OrgID, orgs.KindCompany),
-			Host:    card(q.HostOrgID, q.HostOrgKind),
+		own, other := cards.orgs[q.org(side)], cards.orgs[q.org(side.other())]
+		out[i] = InquiryView{Inquiry: q, Side: side, Status: q.Effective(now), Company: cards.card(q.OrgID, orgs.KindCompany),
+			Host: cards.card(q.HostOrgID, q.HostOrgKind), CompanyBlocked: blocked[q.OrgID],
 			CanSend: own.Status == orgs.StatusActive && canWriteInquiry(q, side, other.Status, now) == nil}
 	}
 	return out, nil
@@ -513,16 +608,15 @@ func (s *service) inquiryView(ctx context.Context, p InquiryParty, id uuid.UUID)
 }
 
 // canWriteInquiry is why side may not write in q now (nil: it may): a closed
-// inquiry, or one whose other organization is not active (it cannot
+// inquiry (an ended correspondence included), or one whose other organization is not active (it cannot
 // answer), is 409 messaging.conversation_closed; the host answers before it
 // writes (409 messaging.invalid_state); the company's unanswered limit is
 // 409 messaging.inquiry_awaiting_reply. other is "" for an org that is gone.
 func canWriteInquiry(q Inquiry, side InquirySide, other orgs.Status, now time.Time) error {
-	st := q.Effective(now)
 	switch {
-	case !st.Open(), other != orgs.StatusActive:
+	case !q.OpenAt(now), other != orgs.StatusActive:
 		return ErrConversationClosed
-	case side == InquiryHost && st != InquiryAccepted:
+	case side == InquiryHost && q.Status != InquiryAccepted:
 		return ErrInvalidState
 	case side == InquiryCompany && q.CompanyRemaining() == 0:
 		return ErrInquiryAwaitingReply
@@ -687,9 +781,8 @@ func (s *service) respondInquiry(ctx context.Context, a authz.Actor, id uuid.UUI
 		return err
 	}
 	now := s.now()
-	next := cur.opened(InquiryHost).answered(in.Decision, a.UserID, now)
 	switch {
-	case cur.Status == next.Status: // the same answer again
+	case cur.Status == InquiryStatus(in.Decision): // the same answer again
 		return nil
 	case !cur.Effective(now).Waiting():
 		return ErrInvalidState
@@ -701,13 +794,22 @@ func (s *service) respondInquiry(ctx context.Context, a authz.Actor, id uuid.UUI
 			return ErrConversationClosed
 		}
 	}
+	return s.answerInquiry(ctx, a, cur, in, now)
+}
+
+// answerInquiry writes the host's answer to cur, a locked inquiry that waits
+// for it, in the caller's transaction: the message, the row,
+// club_inquiry.answered (O) and the audit record.
+func (s *service) answerInquiry(ctx context.Context, a authz.Actor, cur Inquiry, in InquiryAnswer, now time.Time) error {
+	next := cur.opened(InquiryHost).answered(in.Decision, a.UserID, now)
 	if in.Message != nil {
 		if _, err := s.inquiries().InsertInquiryMessage(ctx, newInquiryMessage(cur, InquiryHost, a.UserID, *in.Message, now)); err != nil {
 			return err
 		}
 		next = next.withMessage(InquiryHost, now)
 	}
-	if next, err = s.inquiries().SaveInquiry(ctx, next); err != nil {
+	next, err := s.inquiries().SaveInquiry(ctx, next)
+	if err != nil {
 		return err
 	}
 	if err := s.emitInquiry(ctx, domainevent.ClubInquiryAnswered{ClubInquiryID: next.ID, OrgID: next.OrgID, HostOrgID: next.HostOrgID,
@@ -716,6 +818,57 @@ func (s *service) respondInquiry(ctx context.Context, a authz.Actor, id uuid.UUI
 	}
 	return s.d.Audit.Log(ctx, inquiryEvent(authz.MessagingClubInquiryRespond, next, InquiryHost,
 		map[string]any{"decision": string(in.Decision), "with_message": in.Message != nil}).By(a))
+}
+
+// EndInquiry implements Service: either side ends the correspondence of an
+// accepted inquiry for good: nobody writes in it any more, both sides still
+// read it, its place is free for a new inquiry and its retention
+// (club_inquiry_closed) counts from now. Ending an ended one changes
+// nothing, whoever ended it; an inquiry that waits for its answer (the
+// company withdraws it, the host answers) or was closed otherwise is 409
+// messaging.invalid_state. The other side is not notified: it sees when and
+// by which side.
+func (s *service) EndInquiry(ctx context.Context, a authz.Actor, p InquiryParty, id uuid.UUID) (InquiryView, error) {
+	q, _, err := s.inquiryOf(ctx, a, authz.MessagingClubInquiryEnd, p, id)
+	if err != nil {
+		return InquiryView{}, err
+	}
+	if _, err := s.pathOrg(ctx, p.OrgID, false, true, p.Side.kinds()...); err != nil {
+		return InquiryView{}, err
+	}
+	hash, err := idempotency.Hash(struct {
+		Op   string
+		ID   uuid.UUID
+		Side InquirySide
+	}{"end_club_inquiry", q.ID, p.Side})
+	if err != nil {
+		return InquiryView{}, err
+	}
+	if _, _, err := idempotency.Do(ctx, s.d.Idempotency, hash, func(ctx context.Context) (uuid.UUID, error) {
+		cur, err := s.inquiries().LockInquiry(ctx, q.ID)
+		switch {
+		case err != nil:
+			return uuid.Nil(), err
+		case cur.EndedBySide != nil:
+			return cur.ID, nil
+		case cur.Status != InquiryAccepted:
+			return uuid.Nil(), ErrInvalidState
+		}
+		return cur.ID, s.endInquiry(ctx, a, cur, p.Side, s.now())
+	}); err != nil {
+		return InquiryView{}, err
+	}
+	return s.inquiryView(ctx, p, q.ID)
+}
+
+// endInquiry ends cur, a locked open correspondence, for side in the
+// caller's transaction, with its audit record.
+func (s *service) endInquiry(ctx context.Context, a authz.Actor, cur Inquiry, side InquirySide, now time.Time) error {
+	next, err := s.inquiries().SaveInquiry(ctx, cur.opened(side).endedBy(side, now))
+	if err != nil {
+		return err
+	}
+	return s.d.Audit.Log(ctx, inquiryEvent(authz.MessagingClubInquiryEnd, next, side, nil).By(a))
 }
 
 // orgStatus is the status of an org now; "" for one that is gone.
@@ -804,6 +957,44 @@ func (s *service) InquiryFacts(ctx context.Context, id uuid.UUID) (InquiryFacts,
 	}
 	return InquiryFacts{ID: q.ID, OrgID: q.OrgID, HostOrgID: q.HostOrgID, EventID: q.EventID, SenderUserID: q.SenderUserID,
 		Status: q.Status}, nil
+}
+
+// CurrentInquiries implements Service.
+func (s *service) CurrentInquiries(ctx context.Context, orgID uuid.UUID, eventIDs, hostIDs []uuid.UUID) ([]InquiryLink, error) {
+	if !s.d.ClubInquiries || len(eventIDs)+len(hostIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.inquiries().CurrentInquiries(ctx, orgID, eventIDs, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	out := make([]InquiryLink, len(rows))
+	for i, q := range rows {
+		out[i] = InquiryLink{ID: q.ID, HostOrgID: q.HostOrgID, EventID: q.EventID, Status: q.Effective(now), RespondedAt: q.RespondedAt,
+			EndedAt: q.EndedAt(), Unread: q.CompanyUnread}
+	}
+	return out, nil
+}
+
+// CountInquiries implements Service. A suspended organization reads its
+// counts like its inquiries.
+func (s *service) CountInquiries(ctx context.Context, a authz.Actor, orgID uuid.UUID) (InquiryCounts, error) {
+	if err := s.inquiriesOpen(); err != nil {
+		return InquiryCounts{}, err
+	}
+	if err := authz.Can(ctx, a, authz.MessagingClubInquiryCount, InquiryParty{OrgID: orgID}.surface()); err != nil {
+		return InquiryCounts{}, err
+	}
+	o, err := s.pathOrg(ctx, orgID, false, false, orgs.KindCompany, orgs.KindClub, orgs.KindUniversity)
+	if err != nil {
+		return InquiryCounts{}, err
+	}
+	side := InquiryHost
+	if o.Kind == orgs.KindCompany {
+		side = InquiryCompany
+	}
+	return s.inquiries().CountInquiries(ctx, side, orgID, s.now())
 }
 
 // inquiryEvent is the audit record of an inquiry's change by side: its own

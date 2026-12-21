@@ -129,6 +129,16 @@ func TestWire_MessagingProvidesServiceTasksAndPrivacy(t *testing.T) {
 		{"GET", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}", "getReceivedClubInquiry", "org"},
 		{"POST", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/respond", "respondClubInquiry", "org"},
 		{"POST", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/messages", "sendReceivedClubInquiryMessage", "org"},
+		// BE-292: their counts, ends, reports and a host's blocks.
+		{"GET", "/api/v1/orgs/{org_id}/club-inquiry-counts", "getClubInquiryCounts", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/end", "endClubInquiry", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/end", "endReceivedClubInquiry", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/report", "reportClubInquiry", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/report", "reportReceivedClubInquiry", "org"},
+		{"GET", "/api/v1/admin/reports/{report_id}/club-inquiry", "adminGetReportedInquiry", "admin"},
+		{"GET", "/api/v1/orgs/{org_id}/club-inquiry-blocks", "listClubInquiryBlocks", "org"},
+		{"PUT", "/api/v1/orgs/{org_id}/club-inquiry-blocks/{company_org_id}", "blockClubInquiryCompany", "org"},
+		{"DELETE", "/api/v1/orgs/{org_id}/club-inquiry-blocks/{company_org_id}", "unblockClubInquiryCompany", "org"},
 	} {
 		p := paths[tc.path]
 		if p == nil {
@@ -200,9 +210,11 @@ func TestWire_MessagingLiveAndReports(t *testing.T) {
 			t.Fatalf("anonymous handshake %s: %d %s", path, rec.Code, rec.Header().Get("Content-Type"))
 		}
 	}
-	read := paths["/api/v1/admin/reports/{report_id}/messages"].Get
-	if rl := fmt.Sprint(read.Extensions["x-koro-rate-limit"]); rl != "break_glass" {
-		t.Fatalf("adminGetReportedMessages rate class = %s, want break_glass", rl)
+	for _, p := range []string{"/api/v1/admin/reports/{report_id}/messages", "/api/v1/admin/reports/{report_id}/club-inquiry"} {
+		read := paths[p].Get
+		if rl := fmt.Sprint(read.Extensions["x-koro-rate-limit"]); rl != "break_glass" {
+			t.Fatalf("%s rate class = %s, want break_glass", read.OperationID, rl)
+		}
 	}
 }
 

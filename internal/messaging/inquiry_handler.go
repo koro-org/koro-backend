@@ -19,9 +19,10 @@ import (
 const closedInquiries = " Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false " +
 	"(getClubInquiryStatus)."
 
-// registerInquiries adds the 10 inquiry operations (BE-289): five of the
-// company, four of the host (a club or university) and the feature's
-// status, which serves the panels of both.
+// registerInquiries adds the 13 inquiry operations: six of the company, five
+// of the host (a club or university), and the feature's status and the
+// counts, which serve the panels of both (BE-289; the ends and the counts
+// BE-292).
 func registerInquiries(api huma.API, h handler) {
 	op.Register(api, "messaging", huma.Operation{
 		OperationID: "getClubInquiryStatus", Method: http.MethodGet, Path: "/orgs/{org_id}/club-inquiry-status",
@@ -31,6 +32,13 @@ func registerInquiries(api huma.API, h handler) {
 	}, op.Meta{Action: string(authz.MessagingClubInquiryStatusRead), Surface: op.SurfaceOrg}, h.inquiryStatus)
 
 	op.Register(api, "messaging", huma.Operation{
+		OperationID: "getClubInquiryCounts", Method: http.MethodGet, Path: "/orgs/{org_id}/club-inquiry-counts",
+		Summary: "Count the inquiries that ask for a look",
+		Description: "For a panel's menu: the company's own view of what it sent, a club's or university's of what it received " +
+			"(the roles of getClubInquiryStatus). Per organization, not per person." + closedInquiries,
+	}, op.Meta{Action: string(authz.MessagingClubInquiryCount), Surface: op.SurfaceOrg}, h.inquiryCounts)
+
+	op.Register(api, "messaging", huma.Operation{
 		OperationID: "createClubInquiry", Method: http.MethodPost, Path: "/orgs/{org_id}/club-inquiries",
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Send an inquiry to a club or university",
@@ -38,8 +46,10 @@ func registerInquiries(api huma.API, h handler) {
 			"host_org_id. The company must be active (403 orgs.org_suspended, orgs.org_not_verified). A host nobody " +
 			"answers for on Koro (an unclaimed club, no active administrator) is 422 messaging.inquiry_host_unmanaged; " +
 			"another event 422 messaging.inquiry_event_not_open. One open inquiry per event, and one per host without an event " +
-			"(409 messaging.inquiry_open: find it with listSentClubInquiries). At most 20 inquiries per company and day " +
-			"(Europe/Istanbul; 429 messaging.inquiry_daily_limit with Retry-After). The host answers within 30 days or the " +
+			"(409 messaging.inquiry_open: find it with listSentClubInquiries). A host that is not taking the inquiry now is " +
+			"409 messaging.inquiry_not_taken: among others for 90 days after it declined an inquiry without an event, for the " +
+			"next one without an event; the answer never says why. At most 20 inquiries per company and day (Europe/Istanbul; " +
+			"429 messaging.inquiry_daily_limit with Retry-After). The host answers within 30 days or the " +
 			"inquiry expires. The host sees the company's name, never the person who wrote." + closedInquiries,
 	}, op.Meta{
 		Action: string(authz.MessagingClubInquiryCreate), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyRequired,
@@ -78,6 +88,12 @@ func registerInquiries(api huma.API, h handler) {
 		Action: string(authz.MessagingClubInquiryWithdraw), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyOptional,
 	}, h.withdrawInquiry)
 
+	end := op.Meta{Action: string(authz.MessagingClubInquiryEnd), Surface: op.SurfaceOrg, Idempotency: op.IdempotencyOptional}
+	op.Register(api, "messaging", huma.Operation{
+		OperationID: "endClubInquiry", Method: http.MethodPost, Path: "/orgs/{org_id}/club-inquiries/{inquiry_id}/end",
+		Summary: "End the correspondence of an accepted inquiry", Description: endDescription + closedInquiries,
+	}, end, h.endSentInquiry)
+
 	op.Register(api, "messaging", huma.Operation{
 		OperationID: "listReceivedClubInquiries", Method: http.MethodGet, Path: "/orgs/{org_id}/received-inquiries",
 		Summary: "List the inquiries companies sent to the club or university", Description: "Last activity first." + closedInquiries,
@@ -112,7 +128,17 @@ func registerInquiries(api huma.API, h handler) {
 		Action: string(authz.MessagingClubInquiryMessageSend), Surface: op.SurfaceOrg, RateLimit: op.RateMessageSend,
 		Idempotency: op.IdempotencyOptional,
 	}, h.sendReceivedInquiry)
+
+	op.Register(api, "messaging", huma.Operation{
+		OperationID: "endReceivedClubInquiry", Method: http.MethodPost, Path: "/orgs/{org_id}/received-inquiries/{inquiry_id}/end",
+		Summary: "End the correspondence of a received inquiry", Description: endDescription + closedInquiries,
+	}, end, h.endReceivedInquiry)
 }
+
+// endDescription describes the two ends.
+const endDescription = "Only an accepted inquiry (409 messaging.invalid_state otherwise: a waiting one is withdrawn or answered). " +
+	"Ended for good: nobody writes in it, both sides still read it, and the company may send a new one. Its status stays " +
+	"accepted; ended_at and ended_by tell. The other side is not notified. Ending an ended one changes nothing."
 
 // ---- paths
 
@@ -157,6 +183,22 @@ func (h handler) inquiryStatus(ctx context.Context, in *inquiryStatusInput) (*in
 	return &inquiryStatusOutput{Body: ClubInquiryStatusDTO{Enabled: on}}, nil
 }
 
+// ---- getClubInquiryCounts
+
+type inquiryCountsOutput struct{ Body ClubInquiryCountsDTO }
+
+func (h handler) inquiryCounts(ctx context.Context, in *inquiryStatusInput) (*inquiryCountsOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, err := h.svc.CountInquiries(ctx, a, httpx.ParseID(in.OrgID))
+	if err != nil {
+		return nil, err
+	}
+	return &inquiryCountsOutput{Body: ClubInquiryCountsDTO{UnreadCount: c.Unread, WaitingCount: c.Waiting, AttentionCount: c.Attention}}, nil
+}
+
 // ---- createClubInquiry
 
 // CreateClubInquiryBody is the request of createClubInquiry.
@@ -198,7 +240,8 @@ type inquiryListOutput struct{ Body ClubInquiryList }
 
 type listSentInquiriesInput struct {
 	InquiryOrgPath
-	Status    string `query:"status" enum:"sent,seen,accepted,declined,withdrawn,expired"`
+	Status string `query:"status" enum:"sent,seen,accepted,declined,withdrawn,expired"`
+	InquiryGroupParam
 	EventID   string `query:"event_id" format:"uuid" doc:"Only the inquiries about this event"`
 	HostOrgID string `query:"host_org_id" format:"uuid" doc:"Only the inquiries to this club or university"`
 	page.Params
@@ -207,7 +250,23 @@ type listSentInquiriesInput struct {
 type listReceivedInquiriesInput struct {
 	InquiryOrgPath
 	Status string `query:"status" enum:"sent,seen,accepted,declined,withdrawn,expired"`
+	InquiryGroupParam
 	page.Params
+}
+
+// InquiryGroupParam is the status_group filter of the inquiry lists (BE-292).
+type InquiryGroupParam struct {
+	Group string `query:"status_group" enum:"open,waiting,closed" doc:"open: waiting for the answer, or accepted and not ended; waiting: sent and seen; closed: declined, withdrawn, expired and ended. With status: both apply"`
+}
+
+// fingerprint binds a list's cursors to parts and to the group. Without a
+// group it is what it was before the filter existed: a cursor given then
+// stays good.
+func (p InquiryGroupParam) fingerprint(parts ...string) string {
+	if p.Group != "" {
+		parts = append(parts, "group="+p.Group)
+	}
+	return page.Fingerprint(parts...)
 }
 
 func (h handler) listSentInquiries(ctx context.Context, in *listSentInquiriesInput) (*inquiryListOutput, error) {
@@ -220,13 +279,13 @@ func (h handler) listSentInquiries(ctx context.Context, in *listSentInquiriesInp
 		return nil, err
 	}
 	return h.listInquiries(ctx, InquiryFrom(httpx.ParseID(in.OrgID)), InquiryListQuery{Status: InquiryStatus(in.Status),
-		EventID: event, HostOrgID: host},
-		page.Fingerprint("listSentClubInquiries", in.OrgID, in.Status, in.EventID, in.HostOrgID), in.Params)
+		Group: InquiryGroup(in.Group), EventID: event, HostOrgID: host},
+		in.fingerprint("listSentClubInquiries", in.OrgID, in.Status, in.EventID, in.HostOrgID), in.Params)
 }
 
 func (h handler) listReceivedInquiries(ctx context.Context, in *listReceivedInquiriesInput) (*inquiryListOutput, error) {
-	return h.listInquiries(ctx, InquiryTo(httpx.ParseID(in.OrgID)), InquiryListQuery{Status: InquiryStatus(in.Status)},
-		page.Fingerprint("listReceivedClubInquiries", in.OrgID, in.Status), in.Params)
+	return h.listInquiries(ctx, InquiryTo(httpx.ParseID(in.OrgID)), InquiryListQuery{Status: InquiryStatus(in.Status),
+		Group: InquiryGroup(in.Group)}, in.fingerprint("listReceivedClubInquiries", in.OrgID, in.Status), in.Params)
 }
 
 // listInquiries pages by last_activity_at DESC, id DESC (the conversations'
@@ -321,6 +380,24 @@ func (h handler) withdrawInquiry(ctx context.Context, in *withdrawInquiryInput) 
 		return nil, err
 	}
 	return inquiryOut(h.svc.WithdrawInquiry(ctx, a, in.org(), in.inquiry()))
+}
+
+// ---- endClubInquiry, endReceivedClubInquiry
+
+func (h handler) endSentInquiry(ctx context.Context, in *withdrawInquiryInput) (*inquiryOutput, error) {
+	return h.endInquiry(ctx, InquiryFrom(in.org()), in)
+}
+
+func (h handler) endReceivedInquiry(ctx context.Context, in *withdrawInquiryInput) (*inquiryOutput, error) {
+	return h.endInquiry(ctx, InquiryTo(in.org()), in)
+}
+
+func (h handler) endInquiry(ctx context.Context, p InquiryParty, in *withdrawInquiryInput) (*inquiryOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return inquiryOut(h.svc.EndInquiry(ctx, a, p, in.inquiry()))
 }
 
 // RespondClubInquiryBody is the request of respondClubInquiry.

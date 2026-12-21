@@ -34,6 +34,12 @@ const (
 	MessagingClubInquiryWithdraw     Action = "messaging.club_inquiry.withdraw"
 	MessagingClubInquiryRespond      Action = "messaging.club_inquiry.respond"
 	MessagingClubInquiryMessageSend  Action = "messaging.club_inquiry_message.send"
+	// Reports, the end of a correspondence, the counts and a host's blocks (BE-292; 03 §5.9 doc patch).
+	MessagingClubInquiryCount         Action = "messaging.club_inquiry.count"
+	MessagingClubInquiryEnd           Action = "messaging.club_inquiry.end"
+	MessagingClubInquiryMessageReport Action = "messaging.club_inquiry_message.report"
+	MessagingClubInquiryBlockManage   Action = "messaging.club_inquiry_block.manage"
+	MessagingClubInquiryBlockList     Action = "messaging.club_inquiry_block.list"
 )
 
 // System-only actions of the messaging module (03 §3.7): only SystemActor may perform them.
@@ -69,4 +75,9 @@ var messagingActions = []Action{
 	MessagingClubInquiryWithdraw,
 	MessagingClubInquiryRespond,
 	MessagingClubInquiryMessageSend,
+	MessagingClubInquiryCount,
+	MessagingClubInquiryEnd,
+	MessagingClubInquiryMessageReport,
+	MessagingClubInquiryBlockManage,
+	MessagingClubInquiryBlockList,
 }

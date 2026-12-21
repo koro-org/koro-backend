@@ -71,13 +71,18 @@ type Orders interface {
 }
 
 // Inquiries reads a company's inquiry to a club or university (messaging,
-// L10; BE-289): what the subscriptions of club_inquiry.created and
-// .answered follow.
+// L10): what the subscriptions of club_inquiry.created and .answered follow
+// (BE-289) and the inquiry a record shows (BE-292).
 type Inquiries interface {
 	// InquiryFacts is the system read of an inquiry's parties, event,
 	// sender and status (never its text) or messaging.ErrNotFound; every
 	// inquiry is unknown while the feature is closed.
 	InquiryFacts(ctx context.Context, id uuid.UUID) (messaging.InquiryFacts, error)
+	// CurrentInquiries is the system read of the company orgID's inquiry
+	// about each of eventIDs and, without an event, to each of hostIDs: the
+	// open one, otherwise the latest (its state, never its text); none
+	// while the feature is closed.
+	CurrentInquiries(ctx context.Context, orgID uuid.UUID, eventIDs, hostIDs []uuid.UUID) ([]messaging.InquiryLink, error)
 }
 
 // Sender is notify's Sender (L3): the in-app notices of the records'

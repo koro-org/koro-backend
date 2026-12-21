@@ -29,10 +29,11 @@ const (
 const suspendedCompany = " While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens " +
 	"again when the suspension ends."
 
-// Register adds the 39 messaging operations (04 §2.9: the 10 of the contact
+// Register adds the 48 messaging operations (04 §2.9: the 10 of the contact
 // requests, the 16 of the conversations, BE-162, the 3 of the message
-// reports, BE-162b, and the 10 of the club inquiries, BE-289) to api. svc may be nil (`koro openapi`): handlers only
-// touch it when called. The conversations' WebSockets are RegisterLive's.
+// reports, BE-162b, and the 19 of the club inquiries, BE-289 and BE-292) to
+// api. svc may be nil (`koro openapi`): handlers only touch it when called.
+// The conversations' WebSockets are RegisterLive's.
 func Register(api huma.API, svc Service) {
 	h := handler{svc: svc}
 	op.Register(api, "messaging", huma.Operation{
@@ -123,6 +124,8 @@ func Register(api huma.API, svc Service) {
 	registerConversations(api, h)
 	registerMessageReports(api, h)
 	registerInquiries(api, h)
+	registerInquiryBlocks(api, h)
+	registerInquiryReports(api, h)
 }
 
 type handler struct {
@@ -409,32 +412,43 @@ func (h handler) listBlocks(ctx context.Context, in *listBlocksInput) (*blockLis
 		return nil, err
 	}
 	fp := page.Fingerprint("listMyCompanyBlocks", a.UserID.String())
-	var after *BlockKey
-	c, err := page.Decode(in.Cursor, sortBlockNewest, fp, 2)
+	after, err := afterBlock(in.Cursor, fp)
 	if err != nil {
 		return nil, err
-	}
-	if c != nil {
-		at, err := c.Time(0)
-		if err != nil {
-			return nil, err
-		}
-		id, err := c.UUID(1)
-		if err != nil {
-			return nil, err
-		}
-		after = &BlockKey{CreatedAt: at, OrgID: id}
 	}
 	p, err := h.svc.ListBlocks(ctx, a, after, in.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out := &blockListOutput{Body: CompanyBlockList{Items: make([]ContactCompanyDTO, len(p.Items))}}
+	out := &blockListOutput{Body: CompanyBlockList{Items: make([]ContactCompanyDTO, len(p.Items)), NextCursor: nextBlock(p.Next, fp)}}
 	for i, b := range p.Items {
 		out.Body.Items[i] = companyCard(b.Company, b.Block.CompanyOrgID.String())
 	}
-	if p.Next != nil {
-		out.Body.NextCursor = page.Next(sortBlockNewest, fp, page.TimeVal(p.Next.CreatedAt), page.UUIDVal(p.Next.OrgID))
-	}
 	return out, nil
+}
+
+// afterBlock is the position a cursor of a block list names (nil: the
+// start), nextBlock its cursor ("" at the end): the students' blocks and the
+// hosts' (BE-292).
+func afterBlock(cursor, fp string) (*BlockKey, error) {
+	c, err := page.Decode(cursor, sortBlockNewest, fp, 2)
+	if err != nil || c == nil {
+		return nil, err
+	}
+	at, err := c.Time(0)
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.UUID(1)
+	if err != nil {
+		return nil, err
+	}
+	return &BlockKey{CreatedAt: at, OrgID: id}, nil
+}
+
+func nextBlock(k *BlockKey, fp string) string {
+	if k == nil {
+		return ""
+	}
+	return page.Next(sortBlockNewest, fp, page.TimeVal(k.CreatedAt), page.UUIDVal(k.OrgID))
 }

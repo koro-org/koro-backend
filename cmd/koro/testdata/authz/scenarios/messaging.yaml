@@ -127,6 +127,32 @@ scenarios:
           path_params: { org_id: club_b, inquiry_id: inquiry_new }, expect: 201 }
       - { persona: company_admin, operation: withdrawClubInquiry, path_params: { inquiry_id: inquiry_new }, expect: 409,
           code: messaging.invalid_state }
+  club_inquiry_block_flow:
+    note: >-
+      BE-292, the feature open: club_b reports company_a's inquiry and blocks the company, which finds its inquiry closed
+      and a new one refused without a reason; unblocked, the 90 days of the decline refuse the next one the same way.
+      The company never reaches the club's blocks.
+    config: { messaging_club_inquiries_enabled: true }
+    steps:
+      - { persona: company_member, operation: createClubInquiry, expect: 201, save: { inquiry_new: club_inquiry_id } }
+      - { persona: other_club_admin, operation: reportReceivedClubInquiry, path_params: { org_id: club_b, inquiry_id: inquiry_new }, expect: 201 }
+      - { persona: other_club_admin, operation: blockClubInquiryCompany, path_params: { org_id: club_b }, expect: 204 }
+      - { persona: company_member, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_new }, expect: 409,
+          code: messaging.conversation_closed }
+      - { persona: company_admin, operation: createClubInquiry, expect: 409, code: messaging.inquiry_not_taken }
+      - { persona: company_admin, operation: listClubInquiryBlocks, path_params: { org_id: club_b }, expect: 404, code: not_found }
+      - { persona: other_club_admin, operation: unblockClubInquiryCompany, path_params: { org_id: club_b, company_org_id: company_a }, expect: 204 }
+      - { persona: company_admin, operation: createClubInquiry, expect: 409, code: messaging.inquiry_not_taken }
+  club_inquiry_end_flow:
+    note: BE-292 - the company ends the accepted correspondence; neither side writes in it, both still read it
+    config: { messaging_club_inquiries_enabled: true }
+    steps:
+      - { persona: company_member, operation: endClubInquiry, expect: 200 }
+      - { persona: club_admin, operation: endReceivedClubInquiry, expect: 200 }
+      - { persona: club_admin, operation: sendReceivedClubInquiryMessage, expect: 409, code: messaging.conversation_closed }
+      - { persona: company_member, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_accepted_a }, expect: 409,
+          code: messaging.conversation_closed }
+      - { persona: club_admin, operation: getReceivedClubInquiry, path_params: { inquiry_id: inquiry_accepted_a }, expect: 200 }
   club_inquiry_closed_by_default:
     note: BE-289, the default - the feature is closed for the company and the club alike; only the status answers
     steps:

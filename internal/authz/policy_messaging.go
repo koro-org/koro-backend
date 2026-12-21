@@ -19,7 +19,8 @@ const (
 	TypeClubInquiry = "club_inquiry"
 
 	// AttrInquirySide is the side the path of a club_inquiry belongs to:
-	// company or host; "" on getClubInquiryStatus, which serves both.
+	// company or host; "" on getClubInquiryStatus and getClubInquiryCounts,
+	// which serve both.
 	AttrInquirySide = "side"
 )
 
@@ -47,13 +48,17 @@ const (
 //	.close, .mute, messaging.message.send,   student path: O
 //	messaging.message.report (BE-162b)
 //	messaging.message_report.read            mod, pad on the admin surface (BE-162b, Q-43)
-//	messaging.club_inquiry_status.read       cla S, uni S, cmm S, cma S (BE-289)
+//	messaging.club_inquiry_status.read,      cla S, uni S, cmm S, cma S (BE-289, BE-292)
+//	messaging.club_inquiry.count
 //	messaging.club_inquiry.create,           cmm S, cma S (the company's surface)
 //	.list_sent, .withdraw
 //	messaging.club_inquiry.list_received,    cla S, uni S (the host's surface)
-//	.respond
-//	messaging.club_inquiry.read,             company path: cmm S, cma S;
-//	messaging.club_inquiry_message.send      host path: cla S, uni S
+//	.respond,
+//	messaging.club_inquiry_block.manage,
+//	.list (BE-292)
+//	messaging.club_inquiry.read, .end,       company path: cmm S, cma S;
+//	messaging.club_inquiry_message.send,     host path: cla S, uni S
+//	.report (BE-292)
 //
 // The company path is the org management surface (03 §3.6, §7.6): the
 // recruiter (cmm) and the company_admin/owner (cma, k-mfa) of the company
@@ -99,7 +104,9 @@ const (
 // see the surface and get 403 (no cell, not even break-glass, as the
 // pipeline's records: K11), everyone else 404. Whether the feature is open
 // is the service's gate, before this policy: 404 for everyone while it is
-// not (the k-flag pattern), but for the status read.
+// not (the k-flag pattern), but for the status read. A report on a message
+// of an inquiry is read by the moderators under
+// messaging.message_report.read, like a conversation's (BE-292).
 func messagingPolicy() Policy {
 	return Policy{
 		Types: map[string][]string{TypeContactBlock: nil, TypeConversation: {AttrStatus},
@@ -137,7 +144,9 @@ func messagingPolicy() Policy {
 				return (r.Type == TypeAdminSurface || r.Type == TypeContentReport) && AdminSurfaceVisible(a)
 			case MessagingClubInquiryStatusRead, MessagingClubInquiryCreate, MessagingClubInquiryListSent,
 				MessagingClubInquiryListReceived, MessagingClubInquiryRead, MessagingClubInquiryWithdraw,
-				MessagingClubInquiryRespond, MessagingClubInquiryMessageSend:
+				MessagingClubInquiryRespond, MessagingClubInquiryMessageSend, MessagingClubInquiryCount,
+				MessagingClubInquiryEnd, MessagingClubInquiryMessageReport, MessagingClubInquiryBlockManage,
+				MessagingClubInquiryBlockList:
 				return r.Type == TypeClubInquiry && r.OrgID != nil && OrgSurfaceVisible(a, r.OrgID)
 			}
 			return false
@@ -164,13 +173,15 @@ func messagingPolicy() Policy {
 				return []Grant{{Role: RoleSelf}}
 			case MessagingMessageReportRead:
 				return messageReportReadGrants(a, r)
-			case MessagingClubInquiryStatusRead:
+			case MessagingClubInquiryStatusRead, MessagingClubInquiryCount:
 				return append(messagingCompanyGrants(a, r.OrgID), eventOrgGrants(a, r.OrgID)...)
 			case MessagingClubInquiryCreate, MessagingClubInquiryListSent, MessagingClubInquiryWithdraw:
 				return messagingCompanyGrants(a, r.OrgID)
-			case MessagingClubInquiryListReceived, MessagingClubInquiryRespond:
+			case MessagingClubInquiryListReceived, MessagingClubInquiryRespond, MessagingClubInquiryBlockManage,
+				MessagingClubInquiryBlockList:
 				return eventOrgGrants(a, r.OrgID)
-			case MessagingClubInquiryRead, MessagingClubInquiryMessageSend:
+			case MessagingClubInquiryRead, MessagingClubInquiryMessageSend, MessagingClubInquiryEnd,
+				MessagingClubInquiryMessageReport:
 				switch r.Attr(AttrInquirySide) {
 				case inquirySideCompany:
 					return messagingCompanyGrants(a, r.OrgID)

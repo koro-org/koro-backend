@@ -17,7 +17,7 @@ import (
 const privacyRetainedReason = "contact_requests sent and conversation_messages written for a company are the company's " +
 	"record (02 §14.1, §14.4); sender_user_id references the anonymised account; deleted with their retention " +
 	"(contact_request_closed: 12 months after closing; conversation_closed: 12 months after the conversation closed or went quiet). " +
-	"Messages kept with a content report (message_report_messages, BE-162b) are the moderation evidence of that report " +
+	"Messages kept with a content report (message_report_messages, BE-162b; club_inquiry_report_messages, BE-292) are the moderation evidence of that report " +
 	"(Q-43; KVKK m.5/2-e): they go with the report (content_report: 12 months after its resolution), or with the " +
 	"reporter's own erasure. club_inquiries and the messages a company member wrote in them are the record of the two " +
 	"organizations (BE-289): their user references are cleared, the messages written for a club or university are deleted; " +
@@ -39,7 +39,10 @@ const privacyRetainedReason = "contact_requests sent and conversation_messages w
 // lasts; to the reported party they would reveal the report and, in a
 // conversation of two, its reporter (03 Y7: the reported side never learns
 // who reported; the feed keeps a reported post's copy out of every export
-// for the same reason, BE-160).
+// for the same reason, BE-160). The reports on an inquiry
+// (club_inquiry_reports, club_inquiry_report_messages; BE-292) follow the
+// same rules: the live messages of a club's admin go with the account, a
+// kept copy stays until its report goes.
 //
 // Inquiries (BE-289): the export holds the inquiries the user sent or
 // answered and the messages the user wrote (never the other side's, nor
@@ -128,6 +131,9 @@ func (p privacyProvider) exportInquiries(ctx context.Context, userID uuid.UUID, 
 		}
 		if q.RespondedAt != nil {
 			item["responded_at"] = q.RespondedAt.UTC().Format(time.RFC3339)
+		}
+		if at := q.EndedAt(); at != nil {
+			item["ended_at"] = at.UTC().Format(time.RFC3339)
 		}
 		out = append(out, item)
 	}
@@ -279,8 +285,12 @@ func (p privacyProvider) Erase(ctx context.Context, userID uuid.UUID) (privacy.E
 		if err != nil {
 			return err
 		}
+		keptInquiry, err := st.CountReportedInquiryMessagesBy(ctx, userID)
+		if err != nil {
+			return err
+		}
 		res.Deleted, res.Anonymized = c+n+b+u+h, cleared
-		res.Retained = len(sent) + len(written) + kept + len(inquiries) + len(inquiryMsgs)
+		res.Retained = len(sent) + len(written) + kept + keptInquiry + len(inquiries) + len(inquiryMsgs)
 		return nil
 	})
 	if err != nil {

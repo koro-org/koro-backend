@@ -65,7 +65,18 @@ type PipelineItemDTO struct {
 	LastActivityAt time.Time           `json:"last_activity_at"`
 	CreatedAt      time.Time           `json:"created_at"`
 	UpdatedAt      time.Time           `json:"updated_at"`
+	Inquiry        *PipelineInquiryDTO `json:"inquiry,omitempty" doc:"The company's inquiry about the record's event or, on a club-level record, to its club or university (BE-292): the open one, otherwise the latest. Absent without one and while the inquiries are closed (getClubInquiryStatus)"`
 	Orders         *[]PipelineOrderDTO `json:"orders,omitempty" doc:"getPipelineItem and the writes' answers, only for the company's admins (company_owner, company_admin: orders.order.create, as the calendar's sponsored mark; absent for a recruiter): the company's orders at the record's event or, without one, those Koro linked to it (order.placed); at most 20, newest first"`
+}
+
+// PipelineInquiryDTO is the state of the inquiry of a record (BE-292): the
+// board tells an answer from it without reading the inquiry.
+type PipelineInquiryDTO struct {
+	ClubInquiryID string     `json:"club_inquiry_id" format:"uuid" doc:"getSentClubInquiry"`
+	Status        string     `json:"status" enum:"sent,seen,accepted,declined,withdrawn,expired" doc:"ClubInquiryDTO's status"`
+	RespondedAt   *time.Time `json:"responded_at,omitempty" doc:"When the club or university accepted or declined"`
+	EndedAt       *time.Time `json:"ended_at,omitempty" doc:"An accepted inquiry whose correspondence a side ended"`
+	UnreadCount   int        `json:"unread_count" doc:"The club's or university's messages the company has not opened"`
 }
 
 // PipelineOrderDTO is an order linked to a record (BE-288).
@@ -144,6 +155,10 @@ func itemDTO(v ItemView) PipelineItemDTO {
 	}
 	if it.NextStepOn != nil {
 		out.NextStepOn = it.NextStepOn.String()
+	}
+	if q := v.Inquiry; q != nil {
+		out.Inquiry = &PipelineInquiryDTO{ClubInquiryID: q.ID.String(), Status: string(q.Status), RespondedAt: db.UTCPtr(q.RespondedAt),
+			EndedAt: db.UTCPtr(q.EndedAt), UnreadCount: q.Unread}
 	}
 	if v.Orders != nil {
 		os := make([]PipelineOrderDTO, len(*v.Orders))

@@ -1230,6 +1230,12 @@
     "type": "urn:koro:problem:messaging.inquiry_host_unmanaged"
   },
   {
+    "code": "messaging.inquiry_not_taken",
+    "status": 409,
+    "title": "The organization is not taking this inquiry now",
+    "type": "urn:koro:problem:messaging.inquiry_not_taken"
+  },
+  {
     "code": "messaging.inquiry_open",
     "status": 409,
     "title": "An open inquiry to this organization about the same subject exists",

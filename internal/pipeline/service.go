@@ -141,6 +141,9 @@ func (s *service) ListItems(ctx context.Context, a authz.Actor, orgID uuid.UUID,
 	if out.Items, err = s.views(ctx, a, rows, false); err != nil {
 		return ItemPage{}, err
 	}
+	if err := s.linkInquiries(ctx, orgID, out.Items); err != nil {
+		return ItemPage{}, err
+	}
 	if more {
 		k := KeyOf(rows[len(rows)-1], sort)
 		out.Next = &k
@@ -231,6 +234,9 @@ func (s *service) detail(ctx context.Context, a authz.Actor, it Item) (ItemView,
 		return ItemView{}, err
 	}
 	if vs[0].Orders, err = s.linkedOrders(ctx, a, it); err != nil {
+		return ItemView{}, err
+	}
+	if err := s.linkInquiries(ctx, it.OrgID, vs); err != nil {
 		return ItemView{}, err
 	}
 	return vs[0], nil

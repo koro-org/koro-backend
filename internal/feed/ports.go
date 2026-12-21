@@ -180,15 +180,20 @@ type Staff interface {
 	PlatformAdmins(ctx context.Context) ([]uuid.UUID, error)
 }
 
-// MessageReportParty is the two sides of a reported conversation (BE-183).
+// MessageReportParty is who has a stake in a message report: the two sides
+// of a reported conversation (its company and student; BE-183), or of a
+// reported inquiry (its company, its club or university, and who wrote the
+// reported message, zero once erased; BE-292).
 type MessageReportParty struct {
 	OrgID         uuid.UUID
-	StudentUserID uuid.UUID
+	HostOrgID     uuid.UUID // an inquiry's club or university
+	StudentUserID uuid.UUID // a conversation's student
+	WriterUserID  uuid.UUID // an inquiry's reported message
 }
 
 // MessageReportParties is messaging's knowledge of its reports (L10, above
-// feed; bound in cmd/koro at call time, 01 §6.3): a report's conversation is
-// messaging's, and who has a stake in the report depends on it.
+// feed; bound in cmd/koro at call time, 01 §6.3): a report's conversation or
+// inquiry is messaging's, and who has a stake in the report depends on it.
 type MessageReportParties interface {
 	// PartiesOfMessageReports returns the sides of the reports among ids; a
 	// report without a kept context is absent.

@@ -17,7 +17,8 @@ func NewMemStore(now func() time.Time) *MemStore {
 	return &MemStore{now: now, requests: map[uuid.UUID]ContactRequest{}, blocks: map[[2]uuid.UUID]Block{},
 		convs: map[uuid.UUID]Conversation{}, msgs: map[uuid.UUID]Message{}, states: map[[2]uuid.UUID]UserState{},
 		reports: map[uuid.UUID]MessageReport{}, reported: map[uuid.UUID][]ReportedMessage{},
-		inquiries: map[uuid.UUID]Inquiry{}, inquiryMsgs: map[uuid.UUID]InquiryMessage{}}
+		inquiries: map[uuid.UUID]Inquiry{}, inquiryMsgs: map[uuid.UUID]InquiryMessage{}, inquiryBlocks: map[[2]uuid.UUID]InquiryBlock{},
+		inquiryReports: map[uuid.UUID]InquiryReport{}, reportedInquiry: map[uuid.UUID][]ReportedInquiryMessage{}}
 }
 
 // MemStore is the in-memory Store. Every method is atomic under one mutex.
@@ -34,6 +35,10 @@ type MemStore struct {
 
 	inquiries   map[uuid.UUID]Inquiry        // club_inquiries (store_mem_inquiries.go, BE-289)
 	inquiryMsgs map[uuid.UUID]InquiryMessage // club_inquiry_messages
+
+	inquiryBlocks   map[[2]uuid.UUID]InquiryBlock          // club_inquiry_blocks: (host, company) (store_mem_inquiry_blocks.go, BE-292)
+	inquiryReports  map[uuid.UUID]InquiryReport            // club_inquiry_reports (store_mem_inquiry_reports.go, BE-292)
+	reportedInquiry map[uuid.UUID][]ReportedInquiryMessage // club_inquiry_report_messages by report, oldest first
 }
 
 var _ Store = (*MemStore)(nil)
@@ -51,6 +56,10 @@ type MemSnapshot struct {
 
 	inquiries   map[uuid.UUID]Inquiry
 	inquiryMsgs map[uuid.UUID]InquiryMessage
+
+	inquiryBlocks   map[[2]uuid.UUID]InquiryBlock
+	inquiryReports  map[uuid.UUID]InquiryReport
+	reportedInquiry map[uuid.UUID][]ReportedInquiryMessage
 }
 
 // Snapshot copies the rows.
@@ -59,7 +68,8 @@ func (m *MemStore) Snapshot() MemSnapshot {
 	defer m.mu.Unlock()
 	return MemSnapshot{requests: maps.Clone(m.requests), blocks: maps.Clone(m.blocks), convs: maps.Clone(m.convs),
 		msgs: maps.Clone(m.msgs), states: maps.Clone(m.states), reports: maps.Clone(m.reports), reported: maps.Clone(m.reported),
-		inquiries: maps.Clone(m.inquiries), inquiryMsgs: maps.Clone(m.inquiryMsgs)}
+		inquiries: maps.Clone(m.inquiries), inquiryMsgs: maps.Clone(m.inquiryMsgs), inquiryBlocks: maps.Clone(m.inquiryBlocks),
+		inquiryReports: maps.Clone(m.inquiryReports), reportedInquiry: maps.Clone(m.reportedInquiry)}
 }
 
 // Restore puts a snapshot back.
@@ -70,6 +80,8 @@ func (m *MemStore) Restore(s MemSnapshot) {
 	m.convs, m.msgs, m.states = maps.Clone(s.convs), maps.Clone(s.msgs), maps.Clone(s.states)
 	m.reports, m.reported = maps.Clone(s.reports), maps.Clone(s.reported)
 	m.inquiries, m.inquiryMsgs = maps.Clone(s.inquiries), maps.Clone(s.inquiryMsgs)
+	m.inquiryBlocks = maps.Clone(s.inquiryBlocks)
+	m.inquiryReports, m.reportedInquiry = maps.Clone(s.inquiryReports), maps.Clone(s.reportedInquiry)
 }
 
 // Age moves the updated_at of a request back by d (tests of the retention

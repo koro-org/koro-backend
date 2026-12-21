@@ -96,17 +96,22 @@ func reportMessage[I interface {
 		}
 		p, id := (*in).target()
 		mid, body := (*in).report()
-		res, err := h.svc.ReportMessage(ctx, a, p, id, httpx.ParseID(mid),
-			MessageReportInput{Reason: feed.ReportReason(body.Reason), Details: body.Details})
-		if err != nil {
-			return nil, err
-		}
-		status := http.StatusCreated
-		if !res.Created {
-			status = http.StatusOK
-		}
-		return &reportOutput{Status: status, Body: feed.ReportCreatedDTO{ReportID: res.ID.String()}}, nil
+		return reportOut(h.svc.ReportMessage(ctx, a, p, id, httpx.ParseID(mid),
+			MessageReportInput{Reason: feed.ReportReason(body.Reason), Details: body.Details}))
 	}
+}
+
+// reportOut answers a report: 201 for a new one, 200 for the caller's open
+// one.
+func reportOut(res feed.ReportResult, err error) (*reportOutput, error) {
+	if err != nil {
+		return nil, err
+	}
+	status := http.StatusCreated
+	if !res.Created {
+		status = http.StatusOK
+	}
+	return &reportOutput{Status: status, Body: feed.ReportCreatedDTO{ReportID: res.ID.String()}}, nil
 }
 
 // ---- adminGetReportedMessages

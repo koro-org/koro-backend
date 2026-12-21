@@ -7,20 +7,23 @@ import (
 )
 
 // TargetType is content_reports.target_type and moderation_actions.target_type
-// (02 §12.9–12.10): a post or an org; a report also targets a conversation
-// message (BE-162b, 000174), never a moderation action.
+// (02 §12.9–12.10): a post or an org; a report also targets a message of a
+// conversation (BE-162b, 000174) or of an inquiry (BE-292, 000224), never a
+// moderation action.
 type TargetType string
 
-// Report and moderation targets. TargetMessage is a report's only: a party
-// of a conversation reports a message of the other side through messaging
+// Report and moderation targets. TargetMessage and TargetInquiryMessage are
+// a report's only: a party of a conversation, or of a company's inquiry to a
+// club or university, reports a message of the other side through messaging
 // (FileMessageReport), which keeps the reported messages; the measure a
-// moderator takes is another module's (the company's or the user's
+// moderator takes is another module's (the organization's or the user's
 // suspension, the conversation's closing), so a message report is actioned
 // with a resolution note instead of a moderation action.
 const (
-	TargetPost    TargetType = "post"
-	TargetOrg     TargetType = "org"
-	TargetMessage TargetType = "message"
+	TargetPost           TargetType = "post"
+	TargetOrg            TargetType = "org"
+	TargetMessage        TargetType = "message"
+	TargetInquiryMessage TargetType = "club_inquiry_message"
 )
 
 // Valid reports whether t is a target type of moderation_actions (post,
@@ -28,8 +31,12 @@ const (
 func (t TargetType) Valid() bool { return t == TargetPost || t == TargetOrg }
 
 // ReportValid reports whether t is a target type of content_reports (post,
-// org, message; content_reports_target_type_chk).
-func (t TargetType) ReportValid() bool { return t.Valid() || t == TargetMessage }
+// org, message, club_inquiry_message; content_reports_target_type_chk).
+func (t TargetType) ReportValid() bool { return t.Valid() || t.Message() }
+
+// Message reports whether t is a message whose report messaging files and
+// keeps (FileMessageReport).
+func (t TargetType) Message() bool { return t == TargetMessage || t == TargetInquiryMessage }
 
 // ReportReason is content_reports.reason (02 §12.9; R-003 §1.5.3).
 type ReportReason string

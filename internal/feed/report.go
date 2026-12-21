@@ -3,6 +3,7 @@ package feed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 	"unicode/utf8"
@@ -232,18 +233,22 @@ func (s *service) fileReport(ctx context.Context, a authz.Actor, r Report) (Repo
 	return r, true, nil
 }
 
-// MessageReportInput is a report on a conversation message (BE-162b, Q-43):
-// messaging files it for a party of the conversation (reportMyConversationMessage,
-// reportOrgConversationMessage).
+// MessageReportInput is a report on a conversation message (BE-162b, Q-43)
+// or a message of an inquiry (BE-292): messaging files it for a party of the
+// conversation (reportMyConversationMessage, reportOrgConversationMessage)
+// or of the inquiry (reportClubInquiry, reportReceivedClubInquiry).
 type MessageReportInput struct {
+	Target    TargetType // TargetMessage ("" too) or TargetInquiryMessage
 	MessageID uuid.UUID
 	Reason    ReportReason
 	Details   string
 }
 
 // MessageReports is the moderation queue's entry for conversation messages
-// (BE-162b, Q-43; 01 §6.3 "Mesaj şikâyeti" doc patch): messaging authorises
-// the reporter on the message's conversation (messaging.message.report) and
+// (BE-162b, Q-43; 01 §6.3 "Mesaj şikâyeti" doc patch) and the messages of
+// the inquiries (BE-292): messaging authorises the reporter on the message's
+// conversation or inquiry (messaging.message.report,
+// messaging.club_inquiry_message.report) and
 // keeps the reported messages in its own tables in the same transaction;
 // feed keeps the report itself, so a message report is worked like any
 // other (adminListReports, adminResolveReport) and goes like any other (the
@@ -262,7 +267,8 @@ type MessageReports interface {
 	MessageReportFacts(ctx context.Context, reportID uuid.UUID) (MessageReportFacts, error)
 }
 
-// MessageReportFacts are the queue's facts of a message report.
+// MessageReportFacts are the queue's facts of a message report, of either
+// message target.
 type MessageReportFacts struct {
 	ReporterUserID uuid.UUID
 	Status         ReportStatus
@@ -274,7 +280,7 @@ func (s *service) MessageReportFacts(ctx context.Context, reportID uuid.UUID) (M
 	if err != nil {
 		return MessageReportFacts{}, err
 	}
-	if r.TargetType != TargetMessage {
+	if !r.TargetType.Message() {
 		return MessageReportFacts{}, ErrNotFound
 	}
 	return MessageReportFacts{ReporterUserID: r.ReporterUserID, Status: r.Status}, nil
@@ -282,12 +288,14 @@ func (s *service) MessageReportFacts(ctx context.Context, reportID uuid.UUID) (M
 
 // reportParty is who, besides its reporter, has a stake in a report (BE-183,
 // BE-194): the org it names (the reported org, the reported post's author
-// org, the reported conversation's company) and the user it names (the
-// post's author, the conversation's student). The zero party names none: a
+// org, the reported conversation's company, a reported inquiry's company and
+// host) and the user it names (the post's author, the conversation's
+// student, the writer of an inquiry's message). The zero party names none: a
 // report whose post or conversation is gone keeps its reporter's rule only.
 type reportParty struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
+	OrgID     uuid.UUID
+	HostOrgID uuid.UUID // the second org of a reported inquiry (BE-292)
+	UserID    uuid.UUID
 }
 
 // reportParties returns the parties of the reports among rows: an org
@@ -303,7 +311,7 @@ func (s *service) reportParties(ctx context.Context, rows []Report) (map[uuid.UU
 			out[r.ID] = reportParty{OrgID: r.TargetID}
 		case TargetPost:
 			posts = append(posts, r.ID)
-		case TargetMessage:
+		case TargetMessage, TargetInquiryMessage:
 			messages = append(messages, r.ID)
 		}
 	}
@@ -313,7 +321,7 @@ func (s *service) reportParties(ctx context.Context, rows []Report) (map[uuid.UU
 			return nil, err
 		}
 		for id, w := range authors {
-			out[id] = reportParty(w)
+			out[id] = reportParty{OrgID: w.OrgID, UserID: w.UserID}
 		}
 	}
 	if len(messages) > 0 {
@@ -325,7 +333,11 @@ func (s *service) reportParties(ctx context.Context, rows []Report) (map[uuid.UU
 			return nil, err
 		}
 		for id, p := range sides {
-			out[id] = reportParty{OrgID: p.OrgID, UserID: p.StudentUserID}
+			user := p.StudentUserID
+			if user == uuid.Nil() {
+				user = p.WriterUserID
+			}
+			out[id] = reportParty{OrgID: p.OrgID, HostOrgID: p.HostOrgID, UserID: user}
 		}
 	}
 	return out, nil
@@ -365,12 +377,18 @@ func (s *service) FileMessageReport(ctx context.Context, a authz.Actor, in Messa
 	if !a.IsUser() {
 		return ReportResult{}, authz.ErrForbidden
 	}
+	if in.Target == "" {
+		in.Target = TargetMessage
+	}
+	if !in.Target.Message() {
+		return ReportResult{}, fmt.Errorf("feed: message report on a %q: %w", in.Target, problem.ErrInternal)
+	}
 	details, err := reportText(in.Reason, in.Details)
 	if err != nil {
 		return ReportResult{}, err
 	}
 	r, created, err := s.fileReport(ctx, a, Report{
-		ID: uuid.NewV7(), ReporterUserID: a.UserID, TargetType: TargetMessage, TargetID: in.MessageID,
+		ID: uuid.NewV7(), ReporterUserID: a.UserID, TargetType: in.Target, TargetID: in.MessageID,
 		Reason: in.Reason, Details: details,
 	})
 	if err != nil {
@@ -497,10 +515,11 @@ func (s *service) GetReport(ctx context.Context, a authz.Actor, id uuid.UUID) (R
 }
 
 // reportView adds the summary of the report's target. A message report has
-// none here: its conversation, company and messages are messaging's
-// (adminGetReportedMessages, each read with a justification; Q-43).
+// none here: its conversation or inquiry, its parties and messages are
+// messaging's (adminGetReportedMessages, adminGetReportedInquiry, each read
+// with a justification; Q-43).
 func (s *service) reportView(ctx context.Context, r Report) (ReportView, error) {
-	if r.TargetType == TargetMessage {
+	if r.TargetType.Message() {
 		return ReportView{Report: r}, nil
 	}
 	t := &TargetSummary{Type: r.TargetType}
@@ -684,7 +703,7 @@ func (s *service) resolved(ctx context.Context, a authz.Actor, cur Report, in Re
 // suspension, the conversation closed; BE-162b), a resolution note saying
 // what was done (422).
 func (s *service) actionedProof(ctx context.Context, cur Report, note *string) error {
-	if cur.TargetType == TargetMessage {
+	if cur.TargetType.Message() {
 		if note == nil {
 			return problem.Field("body.resolution_note", "is required to action a message report: say what was done")
 		}

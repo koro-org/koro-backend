@@ -352,7 +352,25 @@ func (f *fakeOrders) GetOrder(_ context.Context, a authz.Actor, id uuid.UUID) (o
 type fakeInquiries struct {
 	mu     sync.Mutex
 	rows   map[uuid.UUID]messaging.InquiryFacts
+	links  []messaging.InquiryLink // the current ones, of company_a
+	asked  int                     // how often they were read
 	closed bool
+}
+
+// CurrentInquiries is messaging's: the links to the targets asked for.
+func (f *fakeInquiries) CurrentInquiries(_ context.Context, orgID uuid.UUID, eventIDs, hostIDs []uuid.UUID) ([]messaging.InquiryLink, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	var out []messaging.InquiryLink
+	for _, l := range f.links {
+		if f.closed || orgID != companyA || l.EventID != nil && !slices.Contains(eventIDs, *l.EventID) ||
+			l.EventID == nil && !slices.Contains(hostIDs, l.HostOrgID) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out, nil
 }
 
 func (f *fakeInquiries) put(q messaging.InquiryFacts) {

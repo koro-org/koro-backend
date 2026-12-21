@@ -31,6 +31,9 @@ func cloneID(id *uuid.UUID) *uuid.UUID {
 func cloneInquiry(q Inquiry) Inquiry {
 	q.EventID, q.SenderUserID, q.RespondedByUserID = cloneID(q.EventID), cloneID(q.SenderUserID), cloneID(q.RespondedByUserID)
 	q.RespondedAt, q.ClosedAt = cloneTime(q.RespondedAt), cloneTime(q.ClosedAt)
+	if q.EndedBySide != nil {
+		q.EndedBySide = new(*q.EndedBySide)
+	}
 	if q.EventTitleSnapshot != nil {
 		title := *q.EventTitleSnapshot
 		q.EventTitleSnapshot = &title
@@ -46,7 +49,7 @@ func cloneInquiryMessage(m InquiryMessage) InquiryMessage {
 // matches reports whether q is the open inquiry of t (the partial unique
 // indexes).
 func (t InquiryTarget) matches(q Inquiry) bool {
-	if q.OrgID != t.OrgID || !q.Status.Open() {
+	if q.OrgID != t.OrgID || q.ClosedAt != nil {
 		return false
 	}
 	if t.EventID != nil {
@@ -73,7 +76,7 @@ func (m *MemStore) InsertInquiry(_ context.Context, q Inquiry, since time.Time, 
 		return Inquiry{}, ErrInquiryDailyLimit
 	}
 	t := InquiryTarget{OrgID: q.OrgID, HostOrgID: q.HostOrgID, EventID: q.EventID}
-	if q.Status.Open() && (q.EventID != nil || q.EventTitleSnapshot == nil) {
+	if q.ClosedAt == nil && (q.EventID != nil || q.EventTitleSnapshot == nil) {
 		for _, o := range m.inquiries {
 			if t.matches(o) {
 				return Inquiry{}, ErrInquiryOpen
@@ -125,6 +128,48 @@ func (m *MemStore) LockOpenInquiry(_ context.Context, t InquiryTarget) (Inquiry,
 	return Inquiry{}, ErrNotFound
 }
 
+// LockOpenInquiries implements Store (no locking in memory).
+func (m *MemStore) LockOpenInquiries(_ context.Context, orgID, hostOrgID uuid.UUID) ([]Inquiry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Inquiry
+	for _, q := range m.inquiries {
+		if q.OrgID == orgID && q.HostOrgID == hostOrgID && q.ClosedAt == nil {
+			out = append(out, cloneInquiry(q))
+		}
+	}
+	slices.SortFunc(out, func(a, b Inquiry) int { return compareID(a.ID, b.ID) })
+	return out, nil
+}
+
+// DeclinedInquirySince implements Store.
+func (m *MemStore) DeclinedInquirySince(_ context.Context, orgID, hostOrgID uuid.UUID, since time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, q := range m.inquiries {
+		if q.OrgID == orgID && q.HostOrgID == hostOrgID && q.EventID == nil && q.EventTitleSnapshot == nil &&
+			q.Status == InquiryDeclined && q.RespondedAt.After(since) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// validInquiry applies the CHECKs of the closing (club_inquiries_*_chk).
+func validInquiry(q Inquiry) bool {
+	switch q.Status {
+	case InquirySent, InquirySeen:
+		return q.RespondedAt == nil && q.RespondedByUserID == nil && q.ClosedAt == nil && q.EndedBySide == nil
+	case InquiryAccepted:
+		return q.RespondedAt != nil && (q.ClosedAt == nil) == (q.EndedBySide == nil)
+	case InquiryDeclined:
+		return q.RespondedAt != nil && q.ClosedAt != nil && q.EndedBySide == nil
+	case InquiryWithdrawn, InquiryExpired:
+		return q.RespondedAt == nil && q.RespondedByUserID == nil && q.ClosedAt != nil && q.EndedBySide == nil
+	}
+	return false
+}
+
 // SaveInquiry implements Store.
 func (m *MemStore) SaveInquiry(_ context.Context, q Inquiry) (Inquiry, error) {
 	m.mu.Lock()
@@ -134,8 +179,12 @@ func (m *MemStore) SaveInquiry(_ context.Context, q Inquiry) (Inquiry, error) {
 		return Inquiry{}, ErrNotFound
 	}
 	cur.Status, cur.RespondedByUserID, cur.RespondedAt, cur.ClosedAt = q.Status, q.RespondedByUserID, q.RespondedAt, q.ClosedAt
+	cur.EndedBySide = q.EndedBySide
 	cur.CompanyUnanswered, cur.CompanyUnread, cur.HostUnread = q.CompanyUnanswered, q.CompanyUnread, q.HostUnread
 	cur.LastActivityAt, cur.UpdatedAt = q.LastActivityAt, m.stamp()
+	if !validInquiry(cur) {
+		return Inquiry{}, problem.ErrValidation
+	}
 	m.inquiries[q.ID] = cloneInquiry(cur)
 	return cloneInquiry(cur), nil
 }
@@ -156,7 +205,7 @@ func (m *MemStore) ListInquiries(_ context.Context, q InquiryQuery) ([]Inquiry, 
 	for _, r := range m.inquiries {
 		switch {
 		case r.org(q.Side) != q.OrgID,
-			q.Status != "" && r.Effective(q.Now) != q.Status,
+			q.Status != "" && r.Effective(q.Now) != q.Status, !q.Group.Has(r, q.Now),
 			q.EventID != nil && (r.EventID == nil || *r.EventID != *q.EventID),
 			q.HostOrgID != nil && r.HostOrgID != *q.HostOrgID,
 			q.After != nil && compareInquiries(r, Inquiry{ID: q.After.ID, LastActivityAt: q.After.At}) <= 0:
@@ -167,6 +216,62 @@ func (m *MemStore) ListInquiries(_ context.Context, q InquiryQuery) ([]Inquiry, 
 	slices.SortFunc(out, compareInquiries)
 	if len(out) > q.Limit {
 		out = out[:q.Limit]
+	}
+	return out, nil
+}
+
+// CountInquiries implements Store.
+func (m *MemStore) CountInquiries(_ context.Context, side InquirySide, orgID uuid.UUID, now time.Time) (InquiryCounts, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if orgID == uuid.Nil() {
+		return InquiryCounts{}, ErrNotFound
+	}
+	var out InquiryCounts
+	for _, q := range m.inquiries {
+		if q.org(side) != orgID {
+			continue
+		}
+		unread, waiting := q.Unread(side) > 0, q.Effective(now).Waiting()
+		if unread {
+			out.Unread++
+		}
+		if waiting {
+			out.Waiting++
+		}
+		if unread || waiting && side == InquiryHost {
+			out.Attention++
+		}
+	}
+	return out, nil
+}
+
+// CurrentInquiries implements Store.
+func (m *MemStore) CurrentInquiries(_ context.Context, orgID uuid.UUID, eventIDs, hostIDs []uuid.UUID) ([]Inquiry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := map[uuid.UUID]Inquiry{} // by event or host: a UUID names one of them
+	for _, q := range m.inquiries {
+		var key uuid.UUID
+		switch {
+		case q.OrgID != orgID:
+			continue
+		case q.EventID != nil && slices.Contains(eventIDs, *q.EventID):
+			key = *q.EventID
+		case q.EventID == nil && q.EventTitleSnapshot == nil && slices.Contains(hostIDs, q.HostOrgID):
+			key = q.HostOrgID
+		default:
+			continue
+		}
+		cur, ok := rows[key]
+		if better := (q.ClosedAt == nil) != (cur.ClosedAt == nil); !ok || better && q.ClosedAt == nil ||
+			!better && compareInquiries(q, cur) < 0 {
+			rows[key] = q
+		}
+	}
+	out := make([]Inquiry, 0, len(rows))
+	for _, q := range rows {
+		out = append(out, cloneInquiry(q))
 	}
 	return out, nil
 }
@@ -224,6 +329,17 @@ func (m *MemStore) inquiryMessagesWhere(keep func(InquiryMessage) bool) []Inquir
 	}
 	slices.SortFunc(out, func(a, b InquiryMessage) int { return compareID(a.ID, b.ID) })
 	return out
+}
+
+// LatestInquiryMessage implements Store.
+func (m *MemStore) LatestInquiryMessage(_ context.Context, inquiryID uuid.UUID, side InquirySide) (InquiryMessage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := m.inquiryMessagesWhere(func(msg InquiryMessage) bool { return msg.InquiryID == inquiryID && msg.SenderSide == side })
+	if len(rows) == 0 {
+		return InquiryMessage{}, ErrNotFound
+	}
+	return rows[len(rows)-1], nil
 }
 
 // InquiryMessages implements Store.

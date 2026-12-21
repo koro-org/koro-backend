@@ -36,11 +36,17 @@ var (
 	// inquiry whose status does not allow the change is ErrInvalidState, a
 	// message in a closed one ErrConversationClosed.
 
-	// ErrInquiryOpen: the company already has an open inquiry (sent, seen
-	// or accepted) about the event, or to the host without an event; it
-	// goes on in that one.
+	// ErrInquiryOpen: the company already has an open inquiry (sent, seen,
+	// or accepted and not ended) about the event, or to the host without an
+	// event; it goes on in that one.
 	ErrInquiryOpen = problem.New(problem.Conflict, "messaging.inquiry_open",
 		"An open inquiry to this organization about the same subject exists")
+	// ErrInquiryNotTaken: the host takes no such inquiry from the company now:
+	// it declined one without an event within InquiryDeclineCooldown, or it
+	// blocked the company (BE-292). One answer for both, without a date, as
+	// the contact requests' 404: the company is never told of a block.
+	ErrInquiryNotTaken = problem.New(problem.Conflict, "messaging.inquiry_not_taken",
+		"The organization is not taking this inquiry now")
 	// ErrInquiryDailyLimit: the company wrote MaxInquiriesPerDay inquiries
 	// today (Europe/Istanbul).
 	ErrInquiryDailyLimit = problem.New(problem.RateLimited, "messaging.inquiry_daily_limit",

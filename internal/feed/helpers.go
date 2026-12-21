@@ -54,8 +54,8 @@ func moderatedOrg(o orgs.OrgSummary, act ModAction, trust TrustLevel) authz.Reso
 }
 
 // reportResource is the authz view of a report a moderator reads or resolves:
-// the reporter as owner and the org and user its party names (BE-183,
-// BE-194; the zero party names none).
+// the reporter as owner and the orgs and user its party names (BE-183,
+// BE-194, BE-292; the zero party names none).
 func reportResource(r Report, p reportParty) authz.Resource {
 	var org, user *uuid.UUID
 	if p.OrgID != uuid.Nil() {
@@ -64,7 +64,11 @@ func reportResource(r Report, p reportParty) authz.Resource {
 	if p.UserID != uuid.Nil() {
 		user = &p.UserID
 	}
-	return authz.ContentReportResource(r.ID, r.ReporterUserID, string(r.Status), org, user)
+	res := authz.ContentReportResource(r.ID, r.ReporterUserID, string(r.Status), org, user)
+	if p.HostOrgID != uuid.Nil() {
+		res.Attrs[authz.AttrReportHostOrg] = p.HostOrgID.String()
+	}
+	return res
 }
 
 // postResource is the authz view of a post (03 §3.5: OrgID = the author

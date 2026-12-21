@@ -11,7 +11,8 @@ import (
 type InquiryStatus string
 
 // Inquiry statuses. sent and seen wait for the host's answer; an accepted
-// inquiry is the correspondence of the two organizations; the others are
+// inquiry is the correspondence of the two organizations until one of them
+// ends it (EndedBySide, BE-292: the answer stays accepted); the others are
 // closed for good.
 const (
 	InquirySent      InquiryStatus = "sent"
@@ -34,9 +35,34 @@ func (s InquiryStatus) Valid() bool {
 // Waiting reports whether the host has not answered yet.
 func (s InquiryStatus) Waiting() bool { return s == InquirySent || s == InquirySeen }
 
-// Open reports the statuses of the uniqueness (one open inquiry per
-// company, host and event).
-func (s InquiryStatus) Open() bool { return s.Waiting() || s == InquiryAccepted }
+// InquiryGroup is a list's filter over several statuses (BE-292).
+type InquiryGroup string
+
+// Groups. open and closed split every inquiry; waiting is the part of open
+// the host has not answered.
+const (
+	InquiriesOpen    InquiryGroup = "open"
+	InquiriesWaiting InquiryGroup = "waiting"
+	InquiriesClosed  InquiryGroup = "closed"
+)
+
+// Valid reports whether g is a group.
+func (g InquiryGroup) Valid() bool {
+	return g == InquiriesOpen || g == InquiriesWaiting || g == InquiriesClosed
+}
+
+// Has reports whether q belongs to g at now ("" holds everything).
+func (g InquiryGroup) Has(q Inquiry, now time.Time) bool {
+	switch g {
+	case InquiriesOpen:
+		return q.OpenAt(now)
+	case InquiriesWaiting:
+		return q.Effective(now).Waiting()
+	case InquiriesClosed:
+		return !q.OpenAt(now)
+	}
+	return true
+}
 
 // InquiryTopic is club_inquiries.topic: what the company writes about.
 type InquiryTopic string
@@ -82,8 +108,9 @@ func (s InquirySide) other() InquirySide {
 // host comes from the event's row when there is an event (06 H-38), whose
 // title stays as a snapshot. SenderUserID and RespondedByUserID are nil
 // once their account is erased and never leave the module but for the
-// audit, the notices and the KVKK provider. created_at and updated_at come
-// from the column defaults and the touch trigger.
+// audit, the notices and the KVKK provider. ClosedAt is set on every closed
+// inquiry, an accepted one that EndedBySide ended included. created_at and
+// updated_at come from the column defaults and the touch trigger.
 type Inquiry struct {
 	ID                 uuid.UUID     `gorm:"type:uuid;column:id;primaryKey"`
 	OrgID              uuid.UUID     `gorm:"type:uuid;column:org_id"`
@@ -98,6 +125,7 @@ type Inquiry struct {
 	RespondedByUserID  *uuid.UUID    `gorm:"type:uuid;column:responded_by_user_id"`
 	RespondedAt        *time.Time    `gorm:"column:responded_at"`
 	ClosedAt           *time.Time    `gorm:"column:closed_at"`
+	EndedBySide        *InquirySide  `gorm:"column:ended_by_side"`
 	ExpiresAt          time.Time     `gorm:"column:expires_at"`
 	CompanyUnanswered  int           `gorm:"column:company_unanswered"`
 	CompanyUnread      int           `gorm:"column:company_unread"`
@@ -117,6 +145,22 @@ func (q Inquiry) Effective(now time.Time) InquiryStatus {
 		return InquiryExpired
 	}
 	return q.Status
+}
+
+// OpenAt reports whether q is open at now: it waits for the answer, or it
+// was accepted and neither side ended it. The uniqueness counts the open
+// ones (one per company, host and event) and only they take messages.
+func (q Inquiry) OpenAt(now time.Time) bool {
+	return q.ClosedAt == nil && q.Effective(now) != InquiryExpired
+}
+
+// EndedAt is when a side ended the correspondence of an accepted inquiry;
+// nil otherwise.
+func (q Inquiry) EndedAt() *time.Time {
+	if q.EndedBySide == nil {
+		return nil
+	}
+	return q.ClosedAt
 }
 
 // CompanyRemaining is how many more messages the company may send before the
@@ -188,6 +232,12 @@ func (q Inquiry) ended(st InquiryStatus, at time.Time) Inquiry {
 	return q
 }
 
+// endedBy is an accepted q whose correspondence side s ended at at.
+func (q Inquiry) endedBy(s InquirySide, at time.Time) Inquiry {
+	q.ClosedAt, q.EndedBySide, q.LastActivityAt = &at, &s, at
+	return q
+}
+
 // InquiryMessage is a club_inquiry_messages row: immutable once written.
 // SenderUserID is nil once the writer's account is erased (the company's
 // side only: a host member's messages go with the account).
@@ -213,13 +263,14 @@ type InquiryKey struct {
 	ID uuid.UUID
 }
 
-// InquiryQuery selects the inquiries of OrgID on side Side. Status filters
-// by the effective status at Now ("" = any); EventID and HostOrgID narrow a
-// company's list; After and Limit page it.
+// InquiryQuery selects the inquiries of OrgID on side Side. Status and Group
+// filter by the state at Now ("" = any; both: their intersection); EventID
+// and HostOrgID narrow a company's list; After and Limit page it.
 type InquiryQuery struct {
 	Side      InquirySide
 	OrgID     uuid.UUID
 	Status    InquiryStatus
+	Group     InquiryGroup
 	Now       time.Time
 	EventID   *uuid.UUID
 	HostOrgID *uuid.UUID
@@ -233,3 +284,26 @@ type InquiryTarget struct {
 	HostOrgID uuid.UUID
 	EventID   *uuid.UUID
 }
+
+// InquiryCounts are how many inquiries of an organization ask for a look
+// (getClubInquiryCounts, BE-292). They overlap: Attention is their union for
+// a host, whose waiting inquiries are its own to answer, and Unread alone
+// for a company.
+type InquiryCounts struct {
+	Unread    int `gorm:"column:unread"`    // with messages of the other side the organization has not opened
+	Waiting   int `gorm:"column:waiting"`   // not answered by the host yet
+	Attention int `gorm:"column:attention"` // the organization has something to do in
+}
+
+// InquiryBlock is a club_inquiry_blocks row (BE-292): the club or university
+// takes no inquiry from the company. It names nobody: who blocked is in the
+// host's audit trail.
+type InquiryBlock struct {
+	HostOrgID    uuid.UUID `gorm:"type:uuid;column:host_org_id;primaryKey"`
+	HostOrgKind  orgs.Kind `gorm:"column:host_org_kind"`
+	CompanyOrgID uuid.UUID `gorm:"type:uuid;column:company_org_id;primaryKey"`
+	CreatedAt    time.Time `gorm:"column:created_at;->"`
+}
+
+// TableName implements gorm's Tabler.
+func (InquiryBlock) TableName() string { return "club_inquiry_blocks" }

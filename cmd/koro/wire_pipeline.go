@@ -33,8 +33,9 @@ import (
 // sweeper of pipeline_item_closed and pipeline_item_stale; in tasks the
 // subscriptions to Koro's own events and the morning reminder (BE-288:
 // c.orders.svc's ForBilling, ListOrgOrders and GetOrder, notify through
-// notifySender; BE-289: c.messaging.svc's InquiryFacts, which knows no
-// inquiry while MESSAGING_CLUB_INQUIRIES_ENABLED is false).
+// notifySender; BE-289: c.messaging.svc's InquiryFacts and, on the records
+// themselves, CurrentInquiries (BE-292), which know no inquiry while
+// MESSAGING_CLUB_INQUIRIES_ENABLED is false).
 type pipelineWiring struct {
 	store pipeline.Store
 	tx    db.TxManager

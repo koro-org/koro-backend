@@ -1206,6 +1206,36 @@
     "type": "urn:koro:problem:messaging.conversation_closed"
   },
   {
+    "code": "messaging.inquiry_awaiting_reply",
+    "status": 409,
+    "title": "Wait for the organization's answer before sending more messages",
+    "type": "urn:koro:problem:messaging.inquiry_awaiting_reply"
+  },
+  {
+    "code": "messaging.inquiry_daily_limit",
+    "status": 429,
+    "title": "The company has reached its daily number of inquiries",
+    "type": "urn:koro:problem:messaging.inquiry_daily_limit"
+  },
+  {
+    "code": "messaging.inquiry_event_not_open",
+    "status": 422,
+    "title": "An inquiry cannot be sent about this event",
+    "type": "urn:koro:problem:messaging.inquiry_event_not_open"
+  },
+  {
+    "code": "messaging.inquiry_host_unmanaged",
+    "status": 422,
+    "title": "The organization is not managed on Koro yet",
+    "type": "urn:koro:problem:messaging.inquiry_host_unmanaged"
+  },
+  {
+    "code": "messaging.inquiry_open",
+    "status": 409,
+    "title": "An open inquiry to this organization about the same subject exists",
+    "type": "urn:koro:problem:messaging.inquiry_open"
+  },
+  {
     "code": "messaging.invalid_state",
     "status": 409,
     "title": "The current status does not allow this change",

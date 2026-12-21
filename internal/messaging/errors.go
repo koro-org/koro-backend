@@ -31,4 +31,31 @@ var (
 	// since the student's last one and waits for the reply (BE-162).
 	ErrAwaitingReply = problem.New(problem.Conflict, "messaging.awaiting_reply",
 		"Wait for the student's reply before sending more messages")
+
+	// The inquiries of companies to clubs and universities (BE-289). An
+	// inquiry whose status does not allow the change is ErrInvalidState, a
+	// message in a closed one ErrConversationClosed.
+
+	// ErrInquiryOpen: the company already has an open inquiry (sent, seen
+	// or accepted) about the event, or to the host without an event; it
+	// goes on in that one.
+	ErrInquiryOpen = problem.New(problem.Conflict, "messaging.inquiry_open",
+		"An open inquiry to this organization about the same subject exists")
+	// ErrInquiryDailyLimit: the company wrote MaxInquiriesPerDay inquiries
+	// today (Europe/Istanbul).
+	ErrInquiryDailyLimit = problem.New(problem.RateLimited, "messaging.inquiry_daily_limit",
+		"The company has reached its daily number of inquiries")
+	// ErrInquiryHostUnmanaged: nobody can answer for the host on Koro: a
+	// club that is not claimed, a club or university without an active
+	// administrator or that is not active, an org of another kind.
+	ErrInquiryHostUnmanaged = problem.New(problem.Invalid, "messaging.inquiry_host_unmanaged",
+		"The organization is not managed on Koro yet")
+	// ErrInquiryEvent: the event is not public and published (or over), or
+	// its organiser is no club or university.
+	ErrInquiryEvent = problem.New(problem.Invalid, "messaging.inquiry_event_not_open",
+		"An inquiry cannot be sent about this event")
+	// ErrInquiryAwaitingReply: the company sent MaxInquiryUnanswered
+	// messages since the host's last answer or message.
+	ErrInquiryAwaitingReply = problem.New(problem.Conflict, "messaging.inquiry_awaiting_reply",
+		"Wait for the organization's answer before sending more messages")
 )

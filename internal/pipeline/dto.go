@@ -96,7 +96,7 @@ type PipelineItemList struct {
 
 // PipelineRefDTO is what a history row speaks of.
 type PipelineRefDTO struct {
-	Kind string `json:"kind" enum:"user,note,order"`
+	Kind string `json:"kind" enum:"user,note,order,inquiry"`
 	ID   string `json:"id" format:"uuid"`
 }
 
@@ -104,12 +104,12 @@ type PipelineRefDTO struct {
 type PipelineTimelineEntryDTO struct {
 	EntryID    string             `json:"entry_id" format:"uuid"`
 	Type       string             `json:"type" enum:"note,activity"`
-	Kind       string             `json:"kind" doc:"A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted; Koro's own (system: true; BE-288): order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left (slice 3 adds inquiry_sent, inquiry_answered)"`
+	Kind       string             `json:"kind" doc:"A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted; Koro's own (system: true; BE-288): order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left, inquiry_sent, inquiry_answered (BE-289)"`
 	Body       string             `json:"body,omitempty" doc:"A note's text"`
 	OccurredOn string             `json:"occurred_on,omitempty" format:"date" doc:"A note: the day the contact happened"`
 	FromValue  string             `json:"from_value,omitempty" doc:"An activity: the former code (a stage, a day, the former start of event_rescheduled; empty: none)"`
-	ToValue    string             `json:"to_value,omitempty" doc:"An activity: the new code (a stage, a day, a note's kind, the new start of event_rescheduled (RFC 3339), cancelled or expired on order_cancelled; empty: none)"`
-	Ref        *PipelineRefDTO    `json:"ref,omitempty" doc:"An activity: the user assigned, unassigned or who left (assignee_left), the note deleted, the order placed or cancelled (order: getOrder of the company's panel)"`
+	ToValue    string             `json:"to_value,omitempty" doc:"An activity: the new code (a stage, a day, a note's kind, the new start of event_rescheduled (RFC 3339), cancelled or expired on order_cancelled, accepted or declined on inquiry_answered; empty: none)"`
+	Ref        *PipelineRefDTO    `json:"ref,omitempty" doc:"An activity: the user assigned, unassigned or who left (assignee_left), the note deleted, the order placed or cancelled (order: getOrder of the company's panel), the inquiry sent or answered (inquiry: getSentClubInquiry)"`
 	Actor      *PipelinePersonDTO `json:"actor,omitempty" doc:"Who wrote or did it; absent: Koro (system) or an erased account"`
 	System     bool               `json:"system" doc:"No actor: Koro's own line (or an erased account's)"`
 	CanDelete  bool               `json:"can_delete" doc:"A note the caller may delete"`

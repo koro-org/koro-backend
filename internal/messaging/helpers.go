@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -130,13 +131,19 @@ func ownBlocks(a authz.Actor) authz.Resource {
 // a company is not found. write: the org acts (03 §2.3: a suspended org may
 // not write; a company not yet verified may not send).
 func (s *service) company(ctx context.Context, orgID uuid.UUID, send, write bool) (orgs.OrgSummary, error) {
+	return s.pathOrg(ctx, orgID, send, write, orgs.KindCompany)
+}
+
+// pathOrg is company for a path whose org is of one of kinds (an inquiry's
+// host: a club or a university).
+func (s *service) pathOrg(ctx context.Context, orgID uuid.UUID, send, write bool, kinds ...orgs.Kind) (orgs.OrgSummary, error) {
 	o, err := s.d.Orgs.Get(ctx, orgID)
 	switch {
 	case errors.Is(err, orgs.ErrNotFound):
 		return orgs.OrgSummary{}, ErrNotFound
 	case err != nil:
 		return orgs.OrgSummary{}, err
-	case o.Kind != orgs.KindCompany:
+	case !slices.Contains(kinds, o.Kind):
 		return orgs.OrgSummary{}, ErrNotFound
 	}
 	switch o.Status {

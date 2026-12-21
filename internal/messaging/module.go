@@ -81,6 +81,25 @@
 //     Nothing is deleted or closed; everything opens again with the
 //     company. The student's side does not change, and a member's own read
 //     marker and mute still work (they answer nothing).
+//   - Inquiries (BE-289, design sirket-takvim-takip-2026-12-21 §5.3): a
+//     company writes to a club or university (/orgs/{org_id}/club-inquiries…),
+//     whose admins, representatives and career staff read and answer it
+//     (/orgs/{org_id}/received-inquiries…); once accepted the two
+//     organizations go on writing. Closed by default
+//     (MESSAGING_CLUB_INQUIRIES_ENABLED, Deps.ClubInquiries): every use case
+//     is then 404 for everyone, no event, notice or pipeline link comes out
+//     of it, and only getClubInquiryStatus answers. The KVKK provider, the
+//     retention (club_inquiry_closed) and the expiry job
+//     (messaging.expire_club_inquiries, silent) run either way. Each side
+//     sees the other under the organization's name only: no answer, notice
+//     or e-mail carries a person's name or ID (a club's admins are
+//     students), and each organization's audit trail holds its own acts
+//     alone. MaxInquiriesPerDay per company and day (429
+//     messaging.inquiry_daily_limit), one open inquiry per event or host
+//     (409 messaging.inquiry_open), MaxInquiryUnanswered company messages
+//     until the host answers or writes (409
+//     messaging.inquiry_awaiting_reply), InquiryTTL to answer. Events carry
+//     IDs and codes; the subject and the messages never leave the module.
 //   - Personal data: logs carry IDs only; the KVKK provider exports the
 //     requests a user received or sent, the blocks, the student's
 //     conversations (the company's messages without their senders), the
@@ -228,6 +247,9 @@ type Service interface {
 	// MessageReporting is the report of a conversation message and the
 	// moderators' read of it (BE-162b, Q-43).
 	MessageReporting
+	// ClubInquiries are the inquiries of companies to clubs and
+	// universities (BE-289).
+	ClubInquiries
 }
 
 // Deps are the dependencies of the messaging module. Resolve, Posts,
@@ -274,6 +296,17 @@ type Deps struct {
 	// Live publishes the conversations' realtime signal (the WebSocket hub;
 	// BE-162b). nil → no signal (clients reload on their own).
 	Live LivePublisher
+
+	// ClubInquiries opens the inquiries of companies to clubs and
+	// universities (MESSAGING_CLUB_INQUIRIES_ENABLED; BE-289). false →
+	// their use cases answer 404 and their events are dropped.
+	ClubInquiries bool
+	// Events reads the event an inquiry is about (events); required with
+	// ClubInquiries.
+	Events Events
+	// Clubs reads whether a club is claimed (directory); required with
+	// ClubInquiries.
+	Clubs Clubs
 }
 
 func (d Deps) validate() error {
@@ -287,6 +320,7 @@ func (d Deps) validate() error {
 		{"Entitlements", d.Entitlements != nil}, {"Grants", d.Grants != nil}, {"Contacts", d.Contacts != nil},
 		{"Students", d.Students != nil}, {"LinkBaseURL", d.Users == nil || d.LinkBaseURL != ""},
 		{"Orgs", d.Orgs != nil}, {"Pseudonyms", d.Pseudonyms != nil},
+		{"Events", !d.ClubInquiries || d.Events != nil}, {"Clubs", !d.ClubInquiries || d.Clubs != nil},
 	} {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("messaging.Deps.%s is missing", c.name))
@@ -299,11 +333,13 @@ func (d Deps) validate() error {
 type Module struct {
 	Service Service
 	// Privacy is the KVKK provider (contact_requests, contact_blocks,
-	// conversations, conversation_messages, conversation_user_states).
+	// conversations, conversation_messages, conversation_user_states,
+	// club_inquiries, club_inquiry_messages).
 	Privacy privacy.Provider
-	// Sweeper deletes closed requests and inactive conversations after
-	// their retention (contact_request_closed, conversation_closed;
-	// kvkk.retention_sweep runs it).
+	// Sweeper deletes closed requests, inactive conversations and inactive
+	// inquiries after their retention (contact_request_closed,
+	// conversation_closed, club_inquiry_closed; kvkk.retention_sweep runs
+	// it).
 	Sweeper privacy.RetentionSweeper
 
 	svc *service
@@ -334,13 +370,20 @@ func (s *service) emit(ctx context.Context, p domainevent.Payload, id uuid.UUID)
 // Subscribe registers the outbox subscriptions of messaging (01 §6.2):
 // contact_request.created → the student's notice, contact_request.closed →
 // the company's notice, conversation.message_sent → the other side's
-// notice (BE-162).
+// notice (BE-162); club_inquiry.created, .answered and .message_sent → the
+// other organization's notice (BE-289; nothing while the feature is closed).
 func (m Module) Subscribe(r *outbox.Registry) {
 	q := outbox.Queue(queue.Default)
 	r.Subscribe(domainevent.TopicContactRequestCreated, NotifyReceivedTaskName, m.svc.handleCreated, q)
 	r.Subscribe(domainevent.TopicContactRequestClosed, NotifyClosedTaskName, m.svc.handleClosed, q)
 	r.Subscribe(domainevent.TopicConversationMessageSent, NotifyMessageTaskName, m.svc.handleMessageSent, q)
+	r.Subscribe(domainevent.TopicClubInquiryCreated, NotifyInquiryReceivedTaskName, m.svc.handleInquiryCreated, q)
+	r.Subscribe(domainevent.TopicClubInquiryAnswered, NotifyInquiryAnsweredTaskName, m.svc.handleInquiryAnswered, q)
+	r.Subscribe(domainevent.TopicClubInquiryMessageSent, NotifyInquiryMessageTaskName, m.svc.handleInquiryMessage, q)
 }
 
-// Jobs returns the scheduled jobs of messaging (01 §7): expire_requests.
-func (m Module) Jobs() []queue.Job { return []queue.Job{m.svc.expireJob()} }
+// Jobs returns the scheduled jobs of messaging (01 §7): expire_requests and
+// expire_club_inquiries (BE-289).
+func (m Module) Jobs() []queue.Job {
+	return []queue.Job{m.svc.expireJob(), m.svc.expireInquiriesJob()}
+}

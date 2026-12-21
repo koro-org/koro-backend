@@ -25,11 +25,21 @@ const (
 	// Message reports (BE-162b, Q-43; 03 §5.9 doc patch).
 	MessagingMessageReport     Action = "messaging.message.report"
 	MessagingMessageReportRead Action = "messaging.message_report.read"
+	// Inquiries of companies to clubs and universities (BE-289; 03 §5.9 doc patch).
+	MessagingClubInquiryStatusRead   Action = "messaging.club_inquiry_status.read"
+	MessagingClubInquiryCreate       Action = "messaging.club_inquiry.create"
+	MessagingClubInquiryListSent     Action = "messaging.club_inquiry.list_sent"
+	MessagingClubInquiryListReceived Action = "messaging.club_inquiry.list_received"
+	MessagingClubInquiryRead         Action = "messaging.club_inquiry.read"
+	MessagingClubInquiryWithdraw     Action = "messaging.club_inquiry.withdraw"
+	MessagingClubInquiryRespond      Action = "messaging.club_inquiry.respond"
+	MessagingClubInquiryMessageSend  Action = "messaging.club_inquiry_message.send"
 )
 
 // System-only actions of the messaging module (03 §3.7): only SystemActor may perform them.
 const (
 	MessagingContactRequestExpire Action = "messaging.contact_request.expire"
+	MessagingClubInquiryExpire    Action = "messaging.club_inquiry.expire" // BE-289
 )
 
 // messagingActions lists the HTTP actions of messaging in 03 §5.9 order.
@@ -51,4 +61,12 @@ var messagingActions = []Action{
 	MessagingMessageSend,
 	MessagingMessageReport,
 	MessagingMessageReportRead,
+	MessagingClubInquiryStatusRead,
+	MessagingClubInquiryCreate,
+	MessagingClubInquiryListSent,
+	MessagingClubInquiryListReceived,
+	MessagingClubInquiryRead,
+	MessagingClubInquiryWithdraw,
+	MessagingClubInquiryRespond,
+	MessagingClubInquiryMessageSend,
 }

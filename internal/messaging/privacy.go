@@ -19,7 +19,9 @@ const privacyRetainedReason = "contact_requests sent and conversation_messages w
 	"(contact_request_closed: 12 months after closing; conversation_closed: 12 months after the conversation closed or went quiet). " +
 	"Messages kept with a content report (message_report_messages, BE-162b) are the moderation evidence of that report " +
 	"(Q-43; KVKK m.5/2-e): they go with the report (content_report: 12 months after its resolution), or with the " +
-	"reporter's own erasure"
+	"reporter's own erasure. club_inquiries and the messages a company member wrote in them are the record of the two " +
+	"organizations (BE-289): their user references are cleared, the messages written for a club or university are deleted; " +
+	"the rest goes with club_inquiry_closed (12 months after the last activity)"
 
 // privacyProvider is the KVKK provider of messaging (01 §3.3): the requests
 // a user received (02 §14.1: hard delete with the account), the requests a
@@ -38,6 +40,14 @@ const privacyRetainedReason = "contact_requests sent and conversation_messages w
 // conversation of two, its reporter (03 Y7: the reported side never learns
 // who reported; the feed keeps a reported post's copy out of every export
 // for the same reason, BE-160).
+//
+// Inquiries (BE-289): the export holds the inquiries the user sent or
+// answered and the messages the user wrote (never the other side's, nor
+// another person's ID). The erasure deletes the messages the user wrote for
+// a club or university (its admins are students), clears the user from
+// every inquiry and message, and keeps the rest: the correspondence of the
+// two organizations, without its writers. None of it depends on the feature
+// being open (Deps.ClubInquiries).
 type privacyProvider struct{ s *service }
 
 var _ privacy.Provider = privacyProvider{}
@@ -91,6 +101,46 @@ func (p privacyProvider) Export(ctx context.Context, userID uuid.UUID) (privacy.
 		return privacy.ExportSection{}, err
 	}
 	out.Items = append(out.Items, items...)
+	if items, err = p.exportInquiries(ctx, userID, now); err != nil {
+		return privacy.ExportSection{}, err
+	}
+	out.Items = append(out.Items, items...)
+	return out, nil
+}
+
+// exportInquiries is the inquiry part of the export (BE-289).
+func (p privacyProvider) exportInquiries(ctx context.Context, userID uuid.UUID, now time.Time) ([]map[string]any, error) {
+	st := p.s.d.Store
+	var out []map[string]any
+	rows, err := st.InquiriesOfUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range rows {
+		item := map[string]any{
+			"record": "club_inquiry", "club_inquiry_id": q.ID.String(), "company_org_id": q.OrgID.String(),
+			"host_org_id": q.HostOrgID.String(), "topic": string(q.Topic), "subject": q.Subject,
+			"status": string(q.Effective(now)), "sent_by_me": isUser(q.SenderUserID, userID),
+			"answered_by_me": isUser(q.RespondedByUserID, userID), "created_at": q.CreatedAt.UTC().Format(time.RFC3339),
+		}
+		if q.EventID != nil {
+			item["event_id"] = q.EventID.String()
+		}
+		if q.RespondedAt != nil {
+			item["responded_at"] = q.RespondedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, item)
+	}
+	msgs, err := st.InquiryMessagesBy(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range msgs {
+		out = append(out, map[string]any{
+			"record": "club_inquiry_message", "club_inquiry_id": m.InquiryID.String(), "message_id": m.ID.String(),
+			"sender_side": string(m.SenderSide), "text": m.Body, "created_at": m.CreatedAt.UTC().Format(time.RFC3339),
+		})
+	}
 	return out, nil
 }
 
@@ -177,9 +227,10 @@ func exportRequest(record string, r ContactRequest, now time.Time) map[string]an
 // messages and states with them), the received requests, the blocks and
 // the user's read/mute states go in one transaction (idempotent: a second
 // run finds nothing); the sent requests and a company member's messages
-// stay (the company's record, see privacyRetainedReason). The company's
-// level 3 grant of an accepted request is students' (its provider erases
-// it).
+// stay (the company's record, see privacyRetainedReason). Of the inquiries
+// (BE-289) the messages the user wrote for a club or university go; the
+// rest stays without the user's ID. The company's level 3 grant of an
+// accepted request is students' (its provider erases it).
 func (p privacyProvider) Erase(ctx context.Context, userID uuid.UUID) (privacy.EraseResult, error) {
 	res := privacy.EraseResult{Module: "messaging"}
 	st := p.s.d.Store
@@ -200,6 +251,22 @@ func (p privacyProvider) Erase(ctx context.Context, userID uuid.UUID) (privacy.E
 		if err != nil {
 			return fmt.Errorf("messaging: erase conversation states: %w", err)
 		}
+		h, err := st.DeleteHostMessagesBy(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("messaging: erase inquiry messages: %w", err)
+		}
+		inquiries, err := st.InquiriesOfUser(ctx, userID)
+		if err != nil {
+			return err
+		}
+		inquiryMsgs, err := st.InquiryMessagesBy(ctx, userID)
+		if err != nil {
+			return err
+		}
+		cleared, err := st.ClearInquiryUser(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("messaging: erase inquiry references: %w", err)
+		}
 		sent, err := st.SentBy(ctx, userID)
 		if err != nil {
 			return err
@@ -212,7 +279,8 @@ func (p privacyProvider) Erase(ctx context.Context, userID uuid.UUID) (privacy.E
 		if err != nil {
 			return err
 		}
-		res.Deleted, res.Retained = c+n+b+u, len(sent)+len(written)+kept
+		res.Deleted, res.Anonymized = c+n+b+u+h, cleared
+		res.Retained = len(sent) + len(written) + kept + len(inquiries) + len(inquiryMsgs)
 		return nil
 	})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/identity"
+	"koro/internal/messaging"
 	"koro/internal/notify"
 	"koro/internal/orders"
 	"koro/internal/orgs"
@@ -67,6 +68,16 @@ type Orders interface {
 	// GetOrder is getOrder (orders.order.read): a club-level record's
 	// orders, named by its order_placed history rows.
 	GetOrder(ctx context.Context, a authz.Actor, id uuid.UUID) (orders.OrderView, error)
+}
+
+// Inquiries reads a company's inquiry to a club or university (messaging,
+// L10; BE-289): what the subscriptions of club_inquiry.created and
+// .answered follow.
+type Inquiries interface {
+	// InquiryFacts is the system read of an inquiry's parties, event,
+	// sender and status (never its text) or messaging.ErrNotFound; every
+	// inquiry is unknown while the feature is closed.
+	InquiryFacts(ctx context.Context, id uuid.UUID) (messaging.InquiryFacts, error)
 }
 
 // Sender is notify's Sender (L3): the in-app notices of the records'

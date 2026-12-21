@@ -176,17 +176,22 @@ func (s *service) handleClosed(ctx context.Context, e domainevent.Envelope) erro
 	return s.notify(ctx, tmpl, r, to, notify.OrgContactRequestLink(r.OrgID, r.ID), nil, nil)
 }
 
-// companyRecipients is the sender while an active member of the company,
-// otherwise the company's owner and admins.
+// companyRecipients is who hears of a contact request for its company.
 func (s *service) companyRecipients(ctx context.Context, r ContactRequest) ([]uuid.UUID, error) {
-	ids, err := s.d.Orgs.ActiveMemberIDs(ctx, r.OrgID)
+	return s.senderOrAdmins(ctx, r.OrgID, r.SenderUserID)
+}
+
+// senderOrAdmins is the sender while an active member of the company,
+// otherwise the company's owner and admins.
+func (s *service) senderOrAdmins(ctx context.Context, orgID, sender uuid.UUID) ([]uuid.UUID, error) {
+	ids, err := s.d.Orgs.ActiveMemberIDs(ctx, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("messaging: org members: %w", err)
 	}
-	if slices.Contains(ids, r.SenderUserID) {
-		return []uuid.UUID{r.SenderUserID}, nil
+	if slices.Contains(ids, sender) {
+		return []uuid.UUID{sender}, nil
 	}
-	return s.withRole(ctx, r.OrgID, ids, authz.MemberCompanyOwner, authz.MemberCompanyAdmin)
+	return s.withRole(ctx, orgID, ids, authz.MemberCompanyOwner, authz.MemberCompanyAdmin)
 }
 
 // withRole keeps the users of ids who hold one of roles in orgID (active),

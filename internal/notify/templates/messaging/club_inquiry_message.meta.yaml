@@ -1,0 +1,10 @@
+version: 1
+category: transactional
+# BE-289: a new message in an inquiry of a company and a club or university,
+# to the other side. In-app and push only (the correspondence lives in the
+# app); one notice per unread run of messages. The texts are fixed: neither
+# the message nor who wrote it enters a notification (the data carries the
+# inquiry's ID only). Each channel is switched off separately under
+# contact_requests (02 §6.5).
+preference: contact_requests
+channels: [in_app, push]

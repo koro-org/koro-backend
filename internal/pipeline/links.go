@@ -11,6 +11,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/events"
+	"koro/internal/messaging"
 	"koro/internal/notify"
 	"koro/internal/orders"
 	"koro/internal/orgs"
@@ -41,6 +42,16 @@ import (
 //     deleted event and the CSV).
 //   - membership.ended (a company's panel): the records assigned to a user
 //     who no longer sits on the panel lose their assignee (assignee_left).
+//   - club_inquiry.created (BE-289: the company wrote to the host): the
+//     company's record of the event, or of the host without one, gets an
+//     inquiry_sent line; one at interested moves to contacted; without a
+//     record one is opened at contacted, created by the sender and assigned
+//     to them while they sit on the panel.
+//   - club_inquiry.answered: an existing record gets an inquiry_answered
+//     line (to_value accepted | declined); an acceptance moves one at
+//     interested or contacted to negotiating, a decline moves nothing.
+//     While the inquiries are closed (MESSAGING_CLUB_INQUIRIES_ENABLED)
+//     messaging knows no inquiry and both do nothing.
 //
 // Koro moves a stage only forwards and never closes or reopens a record
 // (won and lost are a person's call). Every handler is idempotent: a line
@@ -59,6 +70,8 @@ const (
 	LinkEventRescheduledTaskName = "pipeline.link_event_rescheduled"
 	RefreshEventTitleTaskName    = "pipeline.refresh_event_title"
 	ReleaseAssigneeTaskName      = "pipeline.release_assignee"
+	LinkInquirySentTaskName      = "pipeline.link_inquiry_sent"     // BE-289
+	LinkInquiryAnsweredTaskName  = "pipeline.link_inquiry_answered" // BE-289
 	DueStepRemindersJobName      = "pipeline.due_step_reminders"
 )
 
@@ -89,10 +102,13 @@ func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(domainevent.TopicEventScheduleChanged, LinkEventRescheduledTaskName, m.svc.handleEventRescheduled, q)
 	r.Subscribe(domainevent.TopicEventUpdated, RefreshEventTitleTaskName, m.svc.handleEventUpdated, outbox.Queue(queue.Low))
 	r.Subscribe(domainevent.TopicMembershipEnded, ReleaseAssigneeTaskName, m.svc.handleMembershipEnded, q)
+	r.Subscribe(domainevent.TopicClubInquiryCreated, LinkInquirySentTaskName, m.svc.handleInquirySent, q)
+	r.Subscribe(domainevent.TopicClubInquiryAnswered, LinkInquiryAnsweredTaskName, m.svc.handleInquiryAnswered, q)
 }
 
 // orderTarget is what a line of an order concerns: its event (and the
-// event's organiser) or, without one, its seller.
+// event's organiser) or, without one, its seller; an inquiry the same: its
+// event or its host.
 type orderTarget struct {
 	eventID *uuid.UUID
 	host    uuid.UUID
@@ -175,26 +191,59 @@ func (s *service) handleOrderPlaced(ctx context.Context, e domainevent.Envelope)
 // linkOrderPlaced writes the order on the company's record of t, or opens
 // one at negotiating.
 func (s *service) linkOrderPlaced(ctx context.Context, o orders.Order, t orderTarget) error {
-	sys := authz.SystemActor(LinkOrderPlacedTaskName)
+	return s.link(ctx, linkedEvent{
+		sys: authz.SystemActor(LinkOrderPlacedTaskName), orgID: o.OrgID, target: t, line: ActivityOrderPlaced, ref: o.ID,
+		from: []Stage{StageInterested, StageContacted}, to: StageNegotiating, opens: true, by: new(o.PlacedByUserID),
+		source: domainevent.TopicOrderPlaced, refKey: "order_id",
+	})
+}
+
+// linkedEvent is what one of Koro's own events does to the company's record
+// of its target (design §4.4).
+type linkedEvent struct {
+	sys    authz.Actor
+	orgID  uuid.UUID
+	target orderTarget
+	line   ActivityKind // written once per ref
+	value  *string      // the line's to_value (a code)
+	ref    uuid.UUID
+	// from are the stages the event moves to to (none: the stage stays);
+	// Koro moves a record only forwards.
+	from []Stage
+	to   Stage
+	// opens: a target without a record gets one at to, created by by (nil:
+	// an erased account) and assigned to them while they sit on the
+	// company's panel.
+	opens bool
+	by    *uuid.UUID
+	// The audit metadata: the event's topic and the key of ref.
+	source, refKey string
+}
+
+// link applies l in one transaction: the line, the stage and the audit
+// record of a moved stage; a repeated delivery changes nothing.
+func (s *service) link(ctx context.Context, l linkedEvent) error {
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		it, err := s.lockTarget(ctx, o.OrgID, t)
+		it, err := s.lockTarget(ctx, l.orgID, l.target)
 		switch {
+		case errors.Is(err, ErrNotFound) && l.opens:
+			return s.openLinked(ctx, l)
 		case errors.Is(err, ErrNotFound):
-			return s.openFromOrder(ctx, sys, o, t)
+			return nil
 		case err != nil:
 			return err
 		}
-		done, err := s.links().HasActivity(ctx, it.OrgID, it.ID, ActivityOrderPlaced, &o.ID)
+		done, err := s.links().HasActivity(ctx, it.OrgID, it.ID, l.line, &l.ref)
 		if err != nil || done {
 			return err
 		}
 		next := cloneItem(it)
 		next.LastActivityAt = s.now()
-		acts := []Activity{activity(it, nil, ActivityOrderPlaced, nil, nil, new(o.ID))}
-		moved := it.Stage == StageInterested || it.Stage == StageContacted
+		acts := []Activity{activity(it, nil, l.line, nil, l.value, new(l.ref))}
+		moved := slices.Contains(l.from, it.Stage)
 		if moved {
-			next.Stage = StageNegotiating
-			acts = append(acts, activity(it, nil, ActivityStageChanged, text(string(it.Stage)), text(string(StageNegotiating)), nil))
+			next.Stage = l.to
+			acts = append(acts, activity(it, nil, ActivityStageChanged, text(string(it.Stage)), text(string(l.to)), nil))
 		}
 		if _, err := s.items().SaveItem(ctx, next); err != nil {
 			return err
@@ -205,53 +254,53 @@ func (s *service) linkOrderPlaced(ctx context.Context, o orders.Order, t orderTa
 		if !moved {
 			return nil
 		}
-		return s.d.Audit.Log(ctx, auditEvent(sys, authz.PipelineItemUpdate, auditItemResource, it.ID, it.OrgID, map[string]any{
-			"fields": []string{"stage"}, "from_stage": string(it.Stage), "to_stage": string(StageNegotiating),
-			"source": domainevent.TopicOrderPlaced, "order_id": o.ID.String(),
+		return s.d.Audit.Log(ctx, auditEvent(l.sys, authz.PipelineItemUpdate, auditItemResource, it.ID, it.OrgID, map[string]any{
+			"fields": []string{"stage"}, "from_stage": string(it.Stage), "to_stage": string(l.to),
+			"source": l.source, l.refKey: l.ref.String(),
 		}))
 	})
 }
 
-// openFromOrder opens the company's record of t at negotiating (design
-// §4.4): created by the order's placer, assigned to them while they sit
-// on the company's panel. A target that is no club or university (a
-// platform package), or an event gone meanwhile, opens nothing.
-func (s *service) openFromOrder(ctx context.Context, sys authz.Actor, o orders.Order, t orderTarget) error {
-	tg, ok, err := s.orderTargetOf(ctx, t)
+// openLinked opens the company's record of l's target at l.to (design
+// §4.4). A target that is no club or university (a platform package), or an
+// event gone meanwhile, opens nothing.
+func (s *service) openLinked(ctx context.Context, l linkedEvent) error {
+	tg, ok, err := s.orderTargetOf(ctx, l.target)
 	if err != nil || !ok {
 		return err
 	}
-	placer := o.PlacedByUserID
 	var assignee *uuid.UUID
-	member, err := s.d.Orgs.HasRole(ctx, o.OrgID, placer, panelRoles...)
-	if err != nil {
-		return err
-	}
-	if member {
-		assignee = new(placer)
+	if l.by != nil {
+		member, err := s.d.Orgs.HasRole(ctx, l.orgID, *l.by, panelRoles...)
+		if err != nil {
+			return err
+		}
+		if member {
+			assignee = new(*l.by)
+		}
 	}
 	saved, err := s.items().InsertItem(ctx, Item{
-		ID: uuid.NewV7(), OrgID: o.OrgID, HostOrgID: tg.host, HostOrgKind: tg.hostKind, EventID: tg.eventID,
-		EventTitleSnapshot: tg.title, EventStartsAtSnapshot: tg.startsAt, Stage: StageNegotiating, AssigneeUserID: assignee,
-		CreatedBy: new(placer), LastActivityAt: s.now(),
+		ID: uuid.NewV7(), OrgID: l.orgID, HostOrgID: tg.host, HostOrgKind: tg.hostKind, EventID: tg.eventID,
+		EventTitleSnapshot: tg.title, EventStartsAtSnapshot: tg.startsAt, Stage: l.to, AssigneeUserID: assignee,
+		CreatedBy: l.by, LastActivityAt: s.now(),
 	})
 	if err != nil {
 		return err // a record opened meanwhile (ErrItemExists): the retry writes on it
 	}
-	acts := []Activity{activity(saved, nil, ActivityCreated, nil, text(string(StageNegotiating)), nil)}
+	acts := []Activity{activity(saved, nil, ActivityCreated, nil, text(string(l.to)), nil)}
 	if assignee != nil {
 		acts = append(acts, activity(saved, nil, ActivityAssigned, nil, nil, assignee))
 	}
-	acts = append(acts, activity(saved, nil, ActivityOrderPlaced, nil, nil, new(o.ID)))
+	acts = append(acts, activity(saved, nil, l.line, nil, l.value, new(l.ref)))
 	if err := s.insertActivities(ctx, acts); err != nil {
 		return err
 	}
-	meta := map[string]any{"stage": string(StageNegotiating), "host_org_id": tg.host.String(), "host_kind": string(tg.hostKind),
-		"assigned": assignee != nil, "source": domainevent.TopicOrderPlaced, "order_id": o.ID.String()}
+	meta := map[string]any{"stage": string(l.to), "host_org_id": tg.host.String(), "host_kind": string(tg.hostKind),
+		"assigned": assignee != nil, "source": l.source, l.refKey: l.ref.String()}
 	if tg.eventID != nil {
 		meta["event_id"] = tg.eventID.String()
 	}
-	return s.d.Audit.Log(ctx, auditEvent(sys, authz.PipelineItemCreate, auditItemResource, saved.ID, o.OrgID, meta))
+	return s.d.Audit.Log(ctx, auditEvent(l.sys, authz.PipelineItemCreate, auditItemResource, saved.ID, l.orgID, meta))
 }
 
 // orderTargetOf resolves t for a new record: the event's organiser (06
@@ -547,6 +596,70 @@ func (s *service) handleMembershipEnded(ctx context.Context, e domainevent.Envel
 		}
 	}
 	return nil
+}
+
+// companyInquiry reads the inquiry of an inquiry event when its company is
+// not closed; ok is false otherwise, and while the inquiries are closed
+// (messaging knows none then).
+func (s *service) companyInquiry(ctx context.Context, id uuid.UUID) (messaging.InquiryFacts, bool, error) {
+	f, err := s.d.Inquiries.InquiryFacts(ctx, id)
+	switch {
+	case errors.Is(err, messaging.ErrNotFound):
+		return messaging.InquiryFacts{}, false, nil
+	case err != nil:
+		return messaging.InquiryFacts{}, false, fmt.Errorf("pipeline: inquiry %s: %w", id, err)
+	}
+	co, err := s.d.Orgs.Get(ctx, f.OrgID)
+	switch {
+	case errors.Is(err, orgs.ErrNotFound):
+		return messaging.InquiryFacts{}, false, nil
+	case err != nil:
+		return messaging.InquiryFacts{}, false, err
+	}
+	return f, co.Status != orgs.StatusClosed, nil
+}
+
+// handleInquirySent is pipeline.link_inquiry_sent.
+func (s *service) handleInquirySent(ctx context.Context, e domainevent.Envelope) error {
+	p, err := domainevent.Decode[domainevent.ClubInquiryCreated](e)
+	if err != nil {
+		return queue.Permanent(err)
+	}
+	f, ok, err := s.companyInquiry(ctx, p.ClubInquiryID)
+	if err != nil || !ok {
+		return err
+	}
+	return s.link(ctx, linkedEvent{
+		sys: authz.SystemActor(LinkInquirySentTaskName), orgID: f.OrgID, target: orderTarget{eventID: f.EventID, host: f.HostOrgID},
+		line: ActivityInquirySent, ref: f.ID, from: []Stage{StageInterested}, to: StageContacted, opens: true, by: f.SenderUserID,
+		source: domainevent.TopicClubInquiryCreated, refKey: "club_inquiry_id",
+	})
+}
+
+// handleInquiryAnswered is pipeline.link_inquiry_answered. An inquiry that
+// is not answered (a stale or forged payload) changes nothing.
+func (s *service) handleInquiryAnswered(ctx context.Context, e domainevent.Envelope) error {
+	p, err := domainevent.Decode[domainevent.ClubInquiryAnswered](e)
+	if err != nil {
+		return queue.Permanent(err)
+	}
+	f, ok, err := s.companyInquiry(ctx, p.ClubInquiryID)
+	if err != nil || !ok {
+		return err
+	}
+	l := linkedEvent{
+		sys: authz.SystemActor(LinkInquiryAnsweredTaskName), orgID: f.OrgID, target: orderTarget{eventID: f.EventID, host: f.HostOrgID},
+		line: ActivityInquiryAnswered, value: text(string(f.Status)), ref: f.ID,
+		source: domainevent.TopicClubInquiryAnswered, refKey: "club_inquiry_id",
+	}
+	switch f.Status {
+	case messaging.InquiryAccepted:
+		l.from, l.to = []Stage{StageInterested, StageContacted}, StageNegotiating
+	case messaging.InquiryDeclined: // the record stays where the company put it
+	default:
+		return nil
+	}
+	return s.link(ctx, l)
 }
 
 // insertActivities appends history rows in order.

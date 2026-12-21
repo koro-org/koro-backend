@@ -28,6 +28,12 @@ const (
 	// closed one, the last message of one still open (an open conversation
 	// silent for the period counts as closed at its last message).
 	PolicyConversationClosed = "conversation_closed"
+	// PolicyClubInquiryClosed is the retention policy of the inquiries
+	// (BE-289): an inquiry (its messages with it) is hard deleted 12 months
+	// after its last activity: the closing moment of a declined, withdrawn
+	// or expired one, the last message of an accepted one. It does not
+	// depend on the feature being open.
+	PolicyClubInquiryClosed = "club_inquiry_closed"
 	// RetentionBatch is the most rows one purge transaction deletes.
 	RetentionBatch = 1000
 )
@@ -39,7 +45,7 @@ var _ privacy.RetentionSweeper = sweeper{}
 
 // PolicyCodes implements privacy.RetentionSweeper.
 func (sweeper) PolicyCodes() []string {
-	return []string{PolicyContactRequestClosed, PolicyConversationClosed}
+	return []string{PolicyContactRequestClosed, PolicyConversationClosed, PolicyClubInquiryClosed}
 }
 
 // purge is one policy's dry run (count) and batch delete.
@@ -57,6 +63,9 @@ func (w sweeper) Sweep(ctx context.Context, p privacy.RetentionPolicy, now time.
 		pu = purge{table: "contact_requests", count: w.s.requests().CountClosedBefore, purge: w.s.requests().PurgeClosed}
 	case PolicyConversationClosed:
 		pu = purge{table: "conversations", count: w.s.conversations().CountInactiveBefore, purge: w.s.conversations().PurgeInactive}
+	case PolicyClubInquiryClosed:
+		pu = purge{table: "club_inquiries", count: w.s.inquiries().CountInquiriesInactiveBefore,
+			purge: w.s.inquiries().PurgeInquiriesInactive}
 	default:
 		return privacy.SweepResult{}, fmt.Errorf("messaging: no retention sweep for policy %q", p.Code)
 	}

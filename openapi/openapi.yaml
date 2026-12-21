@@ -3927,6 +3927,189 @@ components:
         - items
         - partial
       type: object
+    ClubInquiryDTO:
+      additionalProperties: false
+      properties:
+        can_send:
+          description: The organization of the path may write now
+          type: boolean
+        club_inquiry_id:
+          format: uuid
+          type: string
+        company:
+          $ref: "#/components/schemas/ClubInquiryOrgDTO"
+        created_at:
+          format: date-time
+          type: string
+        event:
+          $ref: "#/components/schemas/ClubInquiryEventDTO"
+          description: Absent on an inquiry sent without an event
+        expires_at:
+          description: The host answers until then (30 days)
+          format: date-time
+          type: string
+        host:
+          $ref: "#/components/schemas/ClubInquiryOrgDTO"
+          description: The club or university it was sent to
+        last_activity_at:
+          description: The last message, answer or closing
+          format: date-time
+          type: string
+        remaining_unanswered:
+          description: "The company's view only: how many more messages it may send before the host answers or writes"
+          format: int64
+          minimum: 0
+          type: integer
+        responded_at:
+          description: When the host accepted or declined
+          format: date-time
+          type: string
+        status:
+          description: "seen: the host opened it. An unanswered inquiry past expires_at reads as expired"
+          enum:
+            - sent
+            - seen
+            - accepted
+            - declined
+            - withdrawn
+            - expired
+          type: string
+        subject:
+          type: string
+        topic:
+          enum:
+            - sponsorship
+            - booth
+            - speaker
+            - collaboration
+            - other
+          type: string
+        unread_count:
+          description: The other side's messages the organization of the path has not opened (per organization, not per person)
+          format: int64
+          type: integer
+      required:
+        - club_inquiry_id
+        - company
+        - host
+        - topic
+        - subject
+        - status
+        - expires_at
+        - can_send
+        - unread_count
+        - last_activity_at
+        - created_at
+      type: object
+    ClubInquiryEventDTO:
+      additionalProperties: false
+      properties:
+        event_id:
+          description: Absent once the event is deleted
+          format: uuid
+          type: string
+        title:
+          description: The event's title when the inquiry was sent
+          type: string
+      required:
+        - title
+      type: object
+    ClubInquiryList:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/ClubInquiryDTO"
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
+    ClubInquiryMessageBody:
+      additionalProperties: false
+      properties:
+        text:
+          description: Shown to the two organizations only, never in a notification
+          maxLength: 2000
+          minLength: 1
+          type: string
+      required:
+        - text
+      type: object
+    ClubInquiryMessageDTO:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        message_id:
+          format: uuid
+          type: string
+        sender_side:
+          enum:
+            - company
+            - host
+          type: string
+        text:
+          type: string
+      required:
+        - message_id
+        - sender_side
+        - text
+        - created_at
+      type: object
+    ClubInquiryOrgDTO:
+      additionalProperties: false
+      properties:
+        kind:
+          enum:
+            - company
+            - club
+            - university
+          type: string
+        logo_public_url:
+          description: Absent without a public logo (a sensitive club never has one)
+          type: string
+        name:
+          type: string
+        org_id:
+          format: uuid
+          type: string
+        slug:
+          type: string
+      required:
+        - org_id
+        - kind
+        - name
+        - slug
+      type: object
+    ClubInquiryStatusDTO:
+      additionalProperties: false
+      properties:
+        enabled:
+          description: "false: the feature is closed; every other club inquiry operation answers 404 and no entry point is shown"
+          type: boolean
+      required:
+        - enabled
+      type: object
+    ClubInquiryThreadDTO:
+      additionalProperties: false
+      properties:
+        inquiry:
+          $ref: "#/components/schemas/ClubInquiryDTO"
+        messages:
+          description: Newest first; the oldest one is the company's first message
+          items:
+            $ref: "#/components/schemas/ClubInquiryMessageDTO"
+          type: array
+        next_cursor:
+          description: Older messages
+          type: string
+      required:
+        - inquiry
+        - messages
+      type: object
     ClubMembersDTO:
       additionalProperties: false
       properties:
@@ -5285,6 +5468,39 @@ components:
           type: string
       required:
         - role_in_club
+      type: object
+    CreateClubInquiryBody:
+      additionalProperties: false
+      properties:
+        event_id:
+          description: The event it is about; its organiser is the host
+          format: uuid
+          type: string
+        host_org_id:
+          description: "Without an event: the club or university"
+          format: uuid
+          type: string
+        message:
+          description: The first message; shown to the two organizations only, never in a notification
+          maxLength: 2000
+          minLength: 10
+          type: string
+        subject:
+          maxLength: 120
+          minLength: 3
+          type: string
+        topic:
+          enum:
+            - sponsorship
+            - booth
+            - speaker
+            - collaboration
+            - other
+          type: string
+      required:
+        - topic
+        - subject
+        - message
       type: object
     CreateCollectionInputBody:
       additionalProperties: false
@@ -13847,6 +14063,7 @@ components:
             - user
             - note
             - order
+            - inquiry
           type: string
       required:
         - kind
@@ -13911,7 +14128,7 @@ components:
           description: "An activity: the former code (a stage, a day, the former start of event_rescheduled; empty: none)"
           type: string
         kind:
-          description: "A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted; Koro's own (system: true; BE-288): order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left (slice 3 adds inquiry_sent, inquiry_answered)"
+          description: "A note: note, call, email, meeting. An activity: created, stage_changed, reopened, assigned, unassigned, next_step_set, note_deleted; Koro's own (system: true; BE-288): order_placed, order_cancelled, event_cancelled, event_rescheduled, assignee_left, inquiry_sent, inquiry_answered (BE-289)"
           type: string
         occurred_on:
           description: "A note: the day the contact happened"
@@ -13919,12 +14136,12 @@ components:
           type: string
         ref:
           $ref: "#/components/schemas/PipelineRefDTO"
-          description: "An activity: the user assigned, unassigned or who left (assignee_left), the note deleted, the order placed or cancelled (order: getOrder of the company's panel)"
+          description: "An activity: the user assigned, unassigned or who left (assignee_left), the note deleted, the order placed or cancelled (order: getOrder of the company's panel), the inquiry sent or answered (inquiry: getSentClubInquiry)"
         system:
           description: "No actor: Koro's own line (or an erased account's)"
           type: boolean
         to_value:
-          description: "An activity: the new code (a stage, a day, a note's kind, the new start of event_rescheduled (RFC 3339), cancelled or expired on order_cancelled; empty: none)"
+          description: "An activity: the new code (a stage, a day, a note's kind, the new start of event_rescheduled (RFC 3339), cancelled or expired on order_cancelled, accepted or declined on inquiry_answered; empty: none)"
           type: string
         type:
           enum:
@@ -17249,6 +17466,22 @@ components:
       required:
         - outcome
         - note
+      type: object
+    RespondClubInquiryBody:
+      additionalProperties: false
+      properties:
+        decision:
+          enum:
+            - accepted
+            - declined
+          type: string
+        message:
+          description: "Optional: a message to the company with the answer (a reason, a question); never in a notification"
+          maxLength: 2000
+          minLength: 1
+          type: string
+      required:
+        - decision
       type: object
     RespondContactRequestBody:
       additionalProperties: false
@@ -39327,6 +39560,363 @@ paths:
       x-koro-reauth: true
       x-koro-surface: org
       x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiries:
+    get:
+      description: Last activity first. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: listSentClubInquiries
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: status
+          schema:
+            enum:
+              - sent
+              - seen
+              - accepted
+              - declined
+              - withdrawn
+              - expired
+            type: string
+        - description: Only the inquiries about this event
+          explode: false
+          in: query
+          name: event_id
+          schema:
+            description: Only the inquiries about this event
+            format: uuid
+            type: string
+        - description: Only the inquiries to this club or university
+          explode: false
+          in: query
+          name: host_org_id
+          schema:
+            description: Only the inquiries to this club or university
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryList"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List the company's inquiries to clubs and universities
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.list_sent
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+    post:
+      description: "Give exactly one of event_id (a public event that is published or over: its organiser is the host) and host_org_id. The company must be active (403 orgs.org_suspended, orgs.org_not_verified). A host nobody answers for on Koro (an unclaimed club, no active administrator) is 422 messaging.inquiry_host_unmanaged; another event 422 messaging.inquiry_event_not_open. One open inquiry per event, and one per host without an event (409 messaging.inquiry_open: find it with listSentClubInquiries). At most 20 inquiries per company and day (Europe/Istanbul; 429 messaging.inquiry_daily_limit with Retry-After). The host answers within 30 days or the inquiry expires. The host sees the company's name, never the person who wrote. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus)."
+      operationId: createClubInquiry
+      parameters:
+        - description: "Client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            description: "Client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateClubInquiryBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryDTO"
+          description: Created
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Send an inquiry to a club or university
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.create
+      x-koro-idempotency: required
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}:
+    get:
+      description: Messages newest first; next_cursor pages back. Reading marks the host's messages read for the company. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: getSentClubInquiry
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryThreadDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Get an inquiry of the company with its messages
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/messages:
+    post:
+      description: Text only, 1–2000 characters (line breaks kept; control and bidi characters refused). At most 3 messages, the first one included, until the host answers or writes (409 messaging.inquiry_awaiting_reply). A closed inquiry, or one whose host cannot answer now, is 409 messaging.conversation_closed. The host is notified once per unread run, never with the text. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: sendClubInquiryMessage
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClubInquiryMessageBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryMessageDTO"
+          description: Created
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Write in an inquiry of the company
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_message.send
+      x-koro-idempotency: optional
+      x-koro-rate-limit: message_send
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/withdraw:
+    post:
+      description: Only an unanswered inquiry (409 messaging.invalid_state otherwise); it still counts in the company's day. Withdrawing a withdrawn inquiry changes nothing. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: withdrawClubInquiry
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Withdraw an unanswered inquiry
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.withdraw
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/club-inquiry-status:
+    get:
+      description: "Answered whether the feature is open or closed, so that a panel shows no entry point to a closed one: a company's recruiters and admins, a club's admins, a university's representatives and career staff."
+      operationId: getClubInquiryStatus
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryStatusDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Get whether companies may write to clubs and universities
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_status.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
   /api/v1/orgs/{org_id}/contact-requests:
     get:
       description: "Newest first. While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens again when the suspension ends."
@@ -44151,6 +44741,262 @@ paths:
       tags:
         - ingest
       x-koro-action: ingest.quick_import.run
+      x-koro-idempotency: optional
+      x-koro-rate-limit: write_default
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/received-inquiries:
+    get:
+      description: Last activity first. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: listReceivedClubInquiries
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: status
+          schema:
+            enum:
+              - sent
+              - seen
+              - accepted
+              - declined
+              - withdrawn
+              - expired
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryList"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: List the inquiries companies sent to the club or university
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.list_received
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}:
+    get:
+      description: Messages newest first; next_cursor pages back. The first look turns the inquiry's status from sent to seen (the company sees it); reading marks the company's messages read for the organization. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: getReceivedClubInquiry
+      parameters:
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+        - description: Page size
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 25
+            description: Page size
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from next_cursor
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from next_cursor
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryThreadDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Get a received inquiry with its messages
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.read
+      x-koro-rate-limit: read_default
+      x-koro-surface: org
+  /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/messages:
+    post:
+      description: Only once the inquiry is accepted (409 messaging.invalid_state before the answer; respondClubInquiry carries a message). Text only, 1–2000 characters. A closed inquiry, or one whose company cannot answer now, is 409 messaging.conversation_closed. The company is notified once per unread run, never with the text. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: sendReceivedClubInquiryMessage
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClubInquiryMessageBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryMessageDTO"
+          description: Created
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Write in a received inquiry
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry_message.send
+      x-koro-idempotency: optional
+      x-koro-rate-limit: message_send
+      x-koro-surface: org
+      x-koro-terms-gate: enforced
+  /api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/respond:
+    post:
+      description: accepted opens the correspondence of the two organizations; declined closes the inquiry. message is optional and goes to the company with the answer. An answered, withdrawn or expired inquiry is 409 messaging.invalid_state; the same decision again changes nothing. The company sees the organization's name, never the person who answered. Closed (404 for every signed-in user) while MESSAGING_CLUB_INQUIRIES_ENABLED is false (getClubInquiryStatus).
+      operationId: respondClubInquiry
+      parameters:
+        - description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: "Optional client-generated key; a retry with the same key and body replays the first response (Idempotent-Replayed: true)"
+            maxLength: 255
+            minLength: 8
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+        - description: The organization's ID (an unknown or malformed ID is 404)
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization's ID (an unknown or malformed ID is 404)
+            format: uuid
+            type: string
+        - description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+          in: path
+          name: inquiry_id
+          required: true
+          schema:
+            description: Inquiry ID (an unknown, malformed or other organization's ID is 404)
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RespondClubInquiryBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubInquiryDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Accept or decline a received inquiry
+      tags:
+        - messaging
+      x-koro-action: messaging.club_inquiry.respond
       x-koro-idempotency: optional
       x-koro-rate-limit: write_default
       x-koro-surface: org

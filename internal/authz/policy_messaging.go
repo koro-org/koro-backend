@@ -12,6 +12,21 @@ const (
 	// (BE-162): OrgID = the company on its path (nil on /me), OwnerUserID =
 	// the student; Attrs status (open | closed).
 	TypeConversation = "conversation"
+	// TypeClubInquiry is a company's inquiry to a club or university
+	// (club_inquiries, BE-289): OrgID = the organization of the path (the
+	// company's or the host's own, 06 H-38); Attrs status ("" on the
+	// surface) and side. No owner: nobody acts on it as a person.
+	TypeClubInquiry = "club_inquiry"
+
+	// AttrInquirySide is the side the path of a club_inquiry belongs to:
+	// company or host; "" on getClubInquiryStatus, which serves both.
+	AttrInquirySide = "side"
+)
+
+// Values of AttrInquirySide.
+const (
+	inquirySideCompany = "company"
+	inquirySideHost    = "host"
 )
 
 // messagingPolicy is the policy of the messaging module (03 §5.9). Only tickets of
@@ -32,6 +47,13 @@ const (
 //	.close, .mute, messaging.message.send,   student path: O
 //	messaging.message.report (BE-162b)
 //	messaging.message_report.read            mod, pad on the admin surface (BE-162b, Q-43)
+//	messaging.club_inquiry_status.read       cla S, uni S, cmm S, cma S (BE-289)
+//	messaging.club_inquiry.create,           cmm S, cma S (the company's surface)
+//	.list_sent, .withdraw
+//	messaging.club_inquiry.list_received,    cla S, uni S (the host's surface)
+//	.respond
+//	messaging.club_inquiry.read,             company path: cmm S, cma S;
+//	messaging.club_inquiry_message.send      host path: cla S, uni S
 //
 // The company path is the org management surface (03 §3.6, §7.6): the
 // recruiter (cmm) and the company_admin/owner (cma, k-mfa) of the company
@@ -67,9 +89,21 @@ const (
 // service's); the moderators (mod, pad: the feed's report readers, k-mfa)
 // read the reported messages on the admin surface, each read with a
 // justification (the service's 422 and audit record, as the IBAN reveals).
+//
+// Inquiries (BE-289) live on two org surfaces: the company's
+// (/orgs/{org_id}/club-inquiries…: recruiter, company admin/owner) and the
+// host's (/orgs/{org_id}/received-inquiries…: the club's admins; the
+// university's representatives and its career staff, whose job the
+// companies are: no k-cs; the same members as an event's organiser,
+// eventOrgGrants). A club's plain members and every platform role
+// see the surface and get 403 (no cell, not even break-glass, as the
+// pipeline's records: K11), everyone else 404. Whether the feature is open
+// is the service's gate, before this policy: 404 for everyone while it is
+// not (the k-flag pattern), but for the status read.
 func messagingPolicy() Policy {
 	return Policy{
-		Types: map[string][]string{TypeContactBlock: nil, TypeConversation: {AttrStatus}},
+		Types: map[string][]string{TypeContactBlock: nil, TypeConversation: {AttrStatus},
+			TypeClubInquiry: {AttrStatus, AttrInquirySide}},
 		Visible: func(a Actor, act Action, r Resource) bool {
 			switch act {
 			case MessagingContactRequestCreate, MessagingContactRequestListSent, MessagingContactRequestWithdraw:
@@ -101,6 +135,10 @@ func messagingPolicy() Policy {
 				return a.Owns(r)
 			case MessagingMessageReportRead:
 				return (r.Type == TypeAdminSurface || r.Type == TypeContentReport) && AdminSurfaceVisible(a)
+			case MessagingClubInquiryStatusRead, MessagingClubInquiryCreate, MessagingClubInquiryListSent,
+				MessagingClubInquiryListReceived, MessagingClubInquiryRead, MessagingClubInquiryWithdraw,
+				MessagingClubInquiryRespond, MessagingClubInquiryMessageSend:
+				return r.Type == TypeClubInquiry && r.OrgID != nil && OrgSurfaceVisible(a, r.OrgID)
 			}
 			return false
 		},
@@ -126,6 +164,19 @@ func messagingPolicy() Policy {
 				return []Grant{{Role: RoleSelf}}
 			case MessagingMessageReportRead:
 				return messageReportReadGrants(a, r)
+			case MessagingClubInquiryStatusRead:
+				return append(messagingCompanyGrants(a, r.OrgID), eventOrgGrants(a, r.OrgID)...)
+			case MessagingClubInquiryCreate, MessagingClubInquiryListSent, MessagingClubInquiryWithdraw:
+				return messagingCompanyGrants(a, r.OrgID)
+			case MessagingClubInquiryListReceived, MessagingClubInquiryRespond:
+				return eventOrgGrants(a, r.OrgID)
+			case MessagingClubInquiryRead, MessagingClubInquiryMessageSend:
+				switch r.Attr(AttrInquirySide) {
+				case inquirySideCompany:
+					return messagingCompanyGrants(a, r.OrgID)
+				case inquirySideHost:
+					return eventOrgGrants(a, r.OrgID)
+				}
 			}
 			return nil
 		},

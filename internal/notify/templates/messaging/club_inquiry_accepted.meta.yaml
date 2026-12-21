@@ -1,0 +1,9 @@
+version: 1
+category: transactional
+# BE-289: a company's inquiry to a club or university. In-app, push and
+# e-mail, each switched off separately under contact_requests (02 §6.5).
+# The in-app and push texts are fixed and the data carries the inquiry's ID
+# only; the e-mail adds the other organization's name. Never a person's
+# name, the subject or a message (informational, no promotion: Law 6563).
+preference: contact_requests
+channels: [in_app, push, email]

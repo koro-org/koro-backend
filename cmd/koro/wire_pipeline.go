@@ -33,7 +33,8 @@ import (
 // sweeper of pipeline_item_closed and pipeline_item_stale; in tasks the
 // subscriptions to Koro's own events and the morning reminder (BE-288:
 // c.orders.svc's ForBilling, ListOrgOrders and GetOrder, notify through
-// notifySender).
+// notifySender; BE-289: c.messaging.svc's InquiryFacts, which knows no
+// inquiry while MESSAGING_CLUB_INQUIRIES_ENABLED is false).
 type pipelineWiring struct {
 	store pipeline.Store
 	tx    db.TxManager
@@ -71,10 +72,14 @@ func (w *pipelineWiring) build(c *container) error {
 	if !ok {
 		return errors.New("pipeline: orders is not built or without ForBilling")
 	}
+	if c.messaging.svc == nil {
+		return errors.New("pipeline: messaging is not built")
+	}
 	mod, err := pipeline.New(pipeline.Deps{
 		Store: store, Tx: tx, Audit: c.audit.svc, Idempotency: c.infra.idempotency, Clock: c.infra.clock,
 		Log: c.infra.log.With("module", "pipeline"), Events: c.events.svc, Orgs: c.orgs.svc, Clubs: c.directory.svc,
 		Users: c.identity.svc, Purchases: purchases, Offerings: offerings, Orders: ordersRead, Sender: notifySender{c: c},
+		Inquiries: c.messaging.svc,
 	})
 	if err != nil {
 		return err
@@ -87,8 +92,9 @@ func (w *pipelineWiring) build(c *container) error {
 
 // tasks: the subscriptions to Koro's own events (order.placed, .cancelled,
 // .expired; event.cancelled, .schedule_changed, .updated;
-// membership.ended) and the morning reminder (pipeline.due_step_reminders;
-// BE-288, design §4.4, §3.2-6).
+// membership.ended; club_inquiry.created, .answered, BE-289) and the
+// morning reminder (pipeline.due_step_reminders; BE-288, design §4.4,
+// §3.2-6).
 func (w *pipelineWiring) tasks(c *container) {
 	w.mod.Subscribe(c.infra.subs)
 	for _, j := range w.mod.Jobs() {

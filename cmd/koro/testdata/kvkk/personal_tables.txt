@@ -199,3 +199,9 @@ ingest_social_optouts       personal  ingest        exempt:an objection record (
 pipeline_items              personal  pipeline      provider:pipeline
 pipeline_notes              personal  pipeline      provider:pipeline
 pipeline_activities         personal  pipeline      provider:pipeline
+
+# messaging (BE-289): a company's inquiries to clubs and universities and their messages (free text). A club's admins
+# are students: neither side ever sees who wrote; export of the user's own rows, erasure of a host member's messages,
+# the user references cleared (independent of MESSAGING_CLUB_INQUIRIES_ENABLED)
+club_inquiries              personal  messaging     provider:messaging
+club_inquiry_messages       personal  messaging     provider:messaging

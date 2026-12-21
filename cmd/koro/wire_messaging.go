@@ -34,17 +34,25 @@ import (
 // BE-162b: c.feed.svc (MessageReports: a message report in the moderation
 // queue, same transaction), c.students.svc (LevelThreeNames: the company's
 // conversation list) and c.events.hub (the realtime hub BE-054 built: the
-// conversations' signal and their two WebSockets; one hub per process).
+// conversations' signal and their two WebSockets; one hub per process);
+// BE-289: c.events.svc (the caller's read of the event an inquiry is
+// about), c.directory.svc (a club's claim), c.orgs.svc (who answers for a
+// host, the parties' logos) and MESSAGING_CLUB_INQUIRIES_ENABLED (the
+// feature's gate, off by default).
 //
 // Provided, set in build: svc (messaging.Service), the KVKK provider
 // (contact_requests, contact_blocks and, BE-162, conversations,
 // conversation_messages, conversation_user_states; BE-162b:
 // message_reports, message_report_messages, retained and never exported,
-// gone with their content report) and the retention
-// sweeper of contact_request_closed and conversation_closed. tasks:
-// messaging.expire_requests (01 §7, :40 hourly) and the three notice
+// gone with their content report; BE-289: club_inquiries,
+// club_inquiry_messages) and the retention sweeper of
+// contact_request_closed, conversation_closed and club_inquiry_closed.
+// tasks: messaging.expire_requests (01 §7, :40 hourly),
+// messaging.expire_club_inquiries (:45 hourly, BE-289) and the notice
 // subscriptions (contact_request.created, contact_request.closed,
-// conversation.message_sent).
+// conversation.message_sent; club_inquiry.created, .answered,
+// .message_sent). Neither the provider, the sweeper nor the jobs depend on
+// the gate.
 type messagingWiring struct {
 	store messaging.Store
 	tx    db.TxManager
@@ -81,7 +89,7 @@ func (w *messagingWiring) build(c *container) error {
 			}
 			return uuid.Nil(), false, nil
 		},
-		Sender: messagingSender{c: c},
+		Sender: messagingSender{c: c}, ClubInquiries: c.infra.cfg.Messaging.ClubInquiriesEnabled,
 	}
 	if c.infra.outbox != nil {
 		d.Outbox = c.infra.outbox
@@ -90,6 +98,12 @@ func (w *messagingWiring) build(c *container) error {
 		d.Posts, d.Reports = svc, svc
 	}
 	d.Names = c.students.svc
+	if svc := c.events.svc; svc != nil {
+		d.Events = svc
+	}
+	if svc := c.directory.svc; svc != nil {
+		d.Clubs = svc
+	}
 	if hub := c.events.hub; hub != nil {
 		d.Live = hub
 	}
@@ -121,9 +135,8 @@ func (s messagingSender) Send(ctx context.Context, m notify.Message) (uuid.UUID,
 }
 
 // tasks schedules messaging.expire_requests (01 §7: every hour at :40,
-// default) and subscribes messaging.notify_request_received
-// (contact_request.created) and messaging.notify_request_closed
-// (contact_request.closed).
+// default) and messaging.expire_club_inquiries (:45, BE-289) and subscribes
+// the notices of the contact requests, the conversations and the inquiries.
 func (w *messagingWiring) tasks(c *container) {
 	w.mod.Subscribe(c.infra.subs)
 	for _, j := range w.mod.Jobs() {
@@ -131,8 +144,9 @@ func (w *messagingWiring) tasks(c *container) {
 	}
 }
 
-// routes: the 29 operations of 04 §2.9 (10 contact request, 16
-// conversation operations, BE-162; 3 message report operations, BE-162b)
+// routes: the 39 operations of 04 §2.9 (10 contact request, 16
+// conversation operations, BE-162; 3 message report operations, BE-162b;
+// 10 club inquiry operations, BE-289)
 // and the conversations' two WebSockets (gin routes, not operations;
 // BE-162b); w.svc and c.events.hub are nil under `koro openapi`, which
 // both tolerate.

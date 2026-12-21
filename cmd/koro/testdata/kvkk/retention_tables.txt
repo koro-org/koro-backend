@@ -141,3 +141,7 @@ ingest_instagram_withdrawals todo:BE-221
 pipeline_items              policy:pipeline_item_closed,pipeline_item_stale
 pipeline_notes              parent:pipeline_items
 pipeline_activities         parent:pipeline_items
+
+# messaging (BE-289): the messages go with their inquiry (FK ON DELETE CASCADE)
+club_inquiries              policy:club_inquiry_closed
+club_inquiry_messages       parent:club_inquiries

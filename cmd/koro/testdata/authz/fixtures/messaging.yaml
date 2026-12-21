@@ -8,11 +8,16 @@
 # msg_student_a are a message of each side in it (the other side reports them: reportMy… / reportOrg…);
 # msg_reported_a is a company message the student already reported: reported_msg_a is that open report in the
 # feed's queue (target_type message) with its kept copy (adminGetReportedMessages); reported_msg_resolved is the
-# same over msg_resolved_a, dismissed (BE-183). Fixtures run in name order.
+# same over msg_resolved_a, dismissed (BE-183). Fixtures run in name order. BE-289: an inquiry is a company's to a host
+# (club_a, uni_a), about an event of the host when named, with its first message by sender; accepted ones were answered
+# by nobody in particular.
 version: 1
 fixtures:
   request_student_a: { kind: request, company: company_a, sender: company_member, student: student }
   conversation_student_a: { kind: conversation, company: company_a, sender: company_member, student: student }
+  inquiry_accepted_a: { kind: inquiry, company: company_a, host: club_a, sender: company_member, status: accepted }
+  inquiry_sent_a: { kind: inquiry, company: company_a, host: club_a, event: event_a, sender: company_member, status: sent }
+  inquiry_sent_uni: { kind: inquiry, company: company_b, host: uni_a, sender: other_company_member, status: sent }
   msg_company_a: { kind: message, conversation: conversation_student_a, side: company, sender: company_member }
   msg_reported_a: { kind: message, conversation: conversation_student_a, side: company, sender: company_admin }
   msg_resolved_a: { kind: message, conversation: conversation_student_a, side: company, sender: company_admin }

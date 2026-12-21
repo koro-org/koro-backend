@@ -38,6 +38,7 @@ var retentionSeedCodes = []string{
 	"instagram_connection",      // 000219 (BE-226): clubs' ended Instagram connections with their sources, 200 days after the end
 	"pipeline_item_closed",      // 000222 (BE-286, K8): companies' closed follow-up records, 24 months after the closing
 	"pipeline_item_stale",       // 000222 (BE-286, K8): companies' open follow-up records, 24 months after the last activity
+	"club_inquiry_closed",       // 000223 (BE-289): companies' inquiries to clubs, 12 months after their last activity
 }
 
 // TestSchema_RetentionSeedComplete (02 §24.2, T-35): exactly the 44 policies
@@ -47,8 +48,8 @@ var retentionSeedCodes = []string{
 func TestSchema_RetentionSeedComplete(t *testing.T) {
 	t.Parallel()
 	w := newP1aWorld(t)
-	if len(retentionSeedCodes) != 60 {
-		t.Fatalf("the §24.2 list has %d codes, want 60", len(retentionSeedCodes))
+	if len(retentionSeedCodes) != 61 {
+		t.Fatalf("the §24.2 list has %d codes, want 61", len(retentionSeedCodes))
 	}
 	got := queryStrings(t, w, `SELECT code FROM retention_policies ORDER BY code`)
 	want := slices.Sorted(slices.Values(retentionSeedCodes))
@@ -88,6 +89,7 @@ func TestSchema_RetentionSeedComplete(t *testing.T) {
 		"post_media_dropped":           "1 year closed_at hard_delete post_dropped_media feed",           // 000166 (BE-158)
 		"org_logo_dropped":             "1 year closed_at hard_delete org_dropped_logos feed",            // 000180 (BE-180)
 		"conversation_closed":          "1 year closed_at hard_delete conversations messaging",           // 000169 (BE-162)
+		"club_inquiry_closed":          "1 year closed_at hard_delete club_inquiries messaging",          // 000223 (BE-289)
 		"sms_code":                     "7 days expires_at hard_delete sms_codes identity",               // 000177 (BE-172)
 		"web_push_subscription":        "90 days last_seen_at hard_delete web_push_subscriptions notify", // 000179 (BE-177)
 		"financial_records":            "10 years created_at hard_delete",

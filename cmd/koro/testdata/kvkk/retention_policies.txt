@@ -96,3 +96,5 @@ instagram_connection          job:ingest.purge_expired
 # pipeline (BE-286): a closed record 24 months after its closing, an open one 24 months after its last activity
 pipeline_item_closed          sweeper:pipeline
 pipeline_item_stale           sweeper:pipeline
+# messaging (BE-289): inquiries to clubs and universities 12 months after their last activity (closing or last message)
+club_inquiry_closed           sweeper:messaging

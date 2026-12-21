@@ -10,6 +10,7 @@ import (
 	"testing"
 	"uuid"
 
+	"koro/internal/authz/authztest"
 	"koro/internal/messaging"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/db"
@@ -35,7 +36,8 @@ func (w *messagingWiring) useMemStore() {
 // orgs, feed and audit; registers its KVKK provider and the
 // contact_request_closed sweeper, the expiry job of 01 §7 and the two
 // notice subscriptions of 01 §6.2, and its 10 operations with their
-// surfaces, rate class and idempotency.
+// surfaces, rate class and idempotency; the conversations' (BE-162) and
+// the club inquiries' (BE-289) are pinned next to them.
 func TestWire_MessagingProvidesServiceTasksAndPrivacy(t *testing.T) {
 	t.Parallel()
 	c := newTestContainer(t)
@@ -50,30 +52,31 @@ func TestWire_MessagingProvidesServiceTasksAndPrivacy(t *testing.T) {
 	}
 	claimed := false
 	for _, s := range c.sweepers {
-		claimed = claimed || slices.Equal(s.PolicyCodes(), []string{messaging.PolicyContactRequestClosed, messaging.PolicyConversationClosed})
+		claimed = claimed || slices.Equal(s.PolicyCodes(), []string{messaging.PolicyContactRequestClosed,
+			messaging.PolicyConversationClosed, messaging.PolicyClubInquiryClosed})
 	}
 	if !claimed {
-		t.Fatal("contact_request_closed and conversation_closed have no sweeper")
+		t.Fatal("contact_request_closed, conversation_closed and club_inquiry_closed have no sweeper")
 	}
 	var jobs []string
 	for _, j := range c.infra.jobs.Jobs() {
-		if j.Name == messaging.ExpireJobName {
+		if j.Name == messaging.ExpireJobName || j.Name == messaging.ExpireInquiriesJobName {
 			jobs = append(jobs, j.Name+" "+j.Cron+" "+j.Queue)
 		}
 	}
-	if want := []string{"messaging.expire_requests 40 * * * * default"}; !slices.Equal(jobs, want) {
+	if want := []string{"messaging.expire_requests 40 * * * * default", "messaging.expire_club_inquiries 45 * * * * default"}; !slices.Equal(jobs, want) {
 		t.Fatalf("messaging jobs %q, want %q (01 §7)", jobs, want)
 	}
 	subs := map[string]string{}
 	for _, s := range c.infra.subs.All() {
-		if s.Name == messaging.NotifyReceivedTaskName || s.Name == messaging.NotifyClosedTaskName ||
-			s.Name == messaging.NotifyMessageTaskName {
-			subs[s.Name] = s.Topic
-		}
+		subs[s.Name] = s.Topic
 	}
 	if subs[messaging.NotifyReceivedTaskName] != domainevent.TopicContactRequestCreated ||
 		subs[messaging.NotifyClosedTaskName] != domainevent.TopicContactRequestClosed ||
-		subs[messaging.NotifyMessageTaskName] != domainevent.TopicConversationMessageSent {
+		subs[messaging.NotifyMessageTaskName] != domainevent.TopicConversationMessageSent ||
+		subs[messaging.NotifyInquiryReceivedTaskName] != domainevent.TopicClubInquiryCreated ||
+		subs[messaging.NotifyInquiryAnsweredTaskName] != domainevent.TopicClubInquiryAnswered ||
+		subs[messaging.NotifyInquiryMessageTaskName] != domainevent.TopicClubInquiryMessageSent {
 		t.Fatalf("messaging subscriptions %v", subs)
 	}
 
@@ -115,6 +118,17 @@ func TestWire_MessagingProvidesServiceTasksAndPrivacy(t *testing.T) {
 		{"POST", "/api/v1/orgs/{org_id}/conversations/{conversation_id}/messages/{message_id}/report", "reportOrgConversationMessage", "org"},
 		{"POST", "/api/v1/me/conversations/{conversation_id}/messages/{message_id}/report", "reportMyConversationMessage", "self"},
 		{"GET", "/api/v1/admin/reports/{report_id}/messages", "adminGetReportedMessages", "admin"},
+		// BE-289: the inquiries of companies to clubs and universities.
+		{"GET", "/api/v1/orgs/{org_id}/club-inquiry-status", "getClubInquiryStatus", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/club-inquiries", "createClubInquiry", "org"},
+		{"GET", "/api/v1/orgs/{org_id}/club-inquiries", "listSentClubInquiries", "org"},
+		{"GET", "/api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}", "getSentClubInquiry", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/messages", "sendClubInquiryMessage", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/withdraw", "withdrawClubInquiry", "org"},
+		{"GET", "/api/v1/orgs/{org_id}/received-inquiries", "listReceivedClubInquiries", "org"},
+		{"GET", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}", "getReceivedClubInquiry", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/respond", "respondClubInquiry", "org"},
+		{"POST", "/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/messages", "sendReceivedClubInquiryMessage", "org"},
 	} {
 		p := paths[tc.path]
 		if p == nil {
@@ -144,7 +158,8 @@ func TestWire_MessagingProvidesServiceTasksAndPrivacy(t *testing.T) {
 		t.Fatalf("createContactRequest idempotency = %s, want required (04 §1.8)", idem)
 	}
 	for _, path := range []string{"/api/v1/orgs/{org_id}/conversations/{conversation_id}/messages",
-		"/api/v1/me/conversations/{conversation_id}/messages"} {
+		"/api/v1/me/conversations/{conversation_id}/messages", "/api/v1/orgs/{org_id}/club-inquiries/{inquiry_id}/messages",
+		"/api/v1/orgs/{org_id}/received-inquiries/{inquiry_id}/messages"} {
 		if rl := fmt.Sprint(paths[path].Post.Extensions["x-koro-rate-limit"]); rl != "message_send" {
 			t.Fatalf("%s rate class = %s, want message_send (BE-162)", path, rl)
 		}
@@ -205,5 +220,31 @@ func TestWire_FeedMessageParties(t *testing.T) {
 	}
 	if _, err := (feedMessageParties{c: &container{}}).PartiesOfMessageReports(t.Context(), nil); !errors.Is(err, problem.ErrUnavailable) {
 		t.Fatalf("without messaging = %v", err)
+	}
+}
+
+// TestWire_ClubInquiriesClosedByDefault (BE-289):
+// MESSAGING_CLUB_INQUIRIES_ENABLED is false unless set, and then the
+// inquiries are unknown to the rest of Koro; set, messaging builds with
+// events and directory and knows them.
+func TestWire_ClubInquiriesClosedByDefault(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		c := newTestContainer(t)
+		if c.infra.cfg.Messaging.ClubInquiriesEnabled {
+			t.Fatal("the club inquiries are open by default; MESSAGING_CLUB_INQUIRIES_ENABLED must default to false")
+		}
+		c.infra.cfg.Messaging.ClubInquiriesEnabled = on
+		if err := c.build(); err != nil {
+			t.Fatal(err)
+		}
+		admin, ok := authztest.Get("company_admin")
+		if !ok {
+			t.Fatal("no company_admin")
+		}
+		got, err := c.messaging.svc.InquiriesEnabled(t.Context(), admin.Actor, authztest.ID("company_a"))
+		if err != nil || got != on {
+			t.Fatalf("enabled = %v, %v; want %v", got, err, on)
+		}
 	}
 }

@@ -522,9 +522,10 @@ func TestAuthzMatrix_StatusOnlyDeclaration(t *testing.T) {
 		}
 	}
 
-	// The real matrix declares the GET audit list and the event export list
-	// (its download_count grows with every download read; BE-082), and only
-	// them so far; the org and admin audit searches are POST reads (BE-128)
+	// The real matrix declares the GET audit list, the event export list
+	// (its download_count grows with every download read; BE-082) and the
+	// reads of the club inquiries (the host's first look turns an inquiry
+	// from sent to seen on both sides; BE-289), and only them so far; the org and admin audit searches are POST reads (BE-128)
 	// whose GET lists are gone (BE-133).
 	m, probs := loadMatrix(os.DirFS("testdata/authz"), realMatrixOptions().modules)
 	if len(probs) > 0 {
@@ -537,7 +538,8 @@ func TestAuthzMatrix_StatusOnlyDeclaration(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if want := []string{"listEventExports", "listMySecurityEvents"}; !slices.Equal(got, want) {
+	if want := []string{"getReceivedClubInquiry", "getSentClubInquiry", "listEventExports", "listMySecurityEvents",
+		"listReceivedClubInquiries", "listSentClubInquiries"}; !slices.Equal(got, want) {
 		t.Errorf("operations with compare: status = %v, want %v", got, want)
 	}
 	env := &matrixEnv{opts: realMatrixOptions(), m: m}

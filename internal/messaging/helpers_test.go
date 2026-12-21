@@ -1,6 +1,7 @@
 package messaging_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -282,6 +283,34 @@ func (o *orgsFake) HasRole(_ context.Context, org, user uuid.UUID, roles ...auth
 	defer o.mu.Unlock()
 	r, ok := o.members[org][user]
 	return ok && slices.Contains(roles, r), nil
+}
+
+func (o *orgsFake) ActiveRoleHolders(_ context.Context, ids []uuid.UUID, role authz.MemberRole) (map[uuid.UUID][]uuid.UUID, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := map[uuid.UUID][]uuid.UUID{}
+	for _, org := range ids {
+		for id, r := range o.members[org] {
+			if r == role {
+				out[org] = append(out[org], id)
+			}
+		}
+		slices.SortFunc(out[org], func(a, b uuid.UUID) int { return cmp.Compare(a.String(), b.String()) })
+	}
+	return out, nil
+}
+
+// PublicLogoURLs: every known org has a public logo.
+func (o *orgsFake) PublicLogoURLs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := map[uuid.UUID]string{}
+	for _, id := range ids {
+		if s, ok := o.orgs[id]; ok {
+			out[id] = "https://media.example.test/" + s.Slug + ".webp"
+		}
+	}
+	return out, nil
 }
 
 func (o *orgsFake) status(id uuid.UUID, st orgs.Status) {

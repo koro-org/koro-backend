@@ -18,6 +18,7 @@ import (
 	"koro/internal/directory"
 	"koro/internal/events"
 	"koro/internal/identity"
+	"koro/internal/messaging"
 	"koro/internal/notify"
 	"koro/internal/orders"
 	"koro/internal/orgs"
@@ -346,6 +347,30 @@ func (f *fakeOrders) GetOrder(_ context.Context, a authz.Actor, id uuid.UUID) (o
 	return orders.OrderView{Order: o, Lines: slices.Clone(f.lines[id])}, nil
 }
 
+// fakeInquiries is messaging's InquiryFacts: the company's inquiries;
+// closed is the feature's gate (nothing is known behind it).
+type fakeInquiries struct {
+	mu     sync.Mutex
+	rows   map[uuid.UUID]messaging.InquiryFacts
+	closed bool
+}
+
+func (f *fakeInquiries) put(q messaging.InquiryFacts) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[q.ID] = q
+}
+
+func (f *fakeInquiries) InquiryFacts(_ context.Context, id uuid.UUID) (messaging.InquiryFacts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	q, ok := f.rows[id]
+	if !ok || f.closed {
+		return messaging.InquiryFacts{}, messaging.ErrNotFound
+	}
+	return q, nil
+}
+
 // fakeSender records the notices, deduplicated like notify.
 type fakeSender struct {
 	mu   sync.Mutex
@@ -395,6 +420,8 @@ type env struct {
 	audit  *audittest.Recorder
 	mod    pipeline.Module
 	svc    pipeline.Service
+
+	inquiries *fakeInquiries
 }
 
 func newEnv(t *testing.T) *env {
@@ -411,7 +438,7 @@ func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxMan
 		orgs:   &fakeOrgs{rows: map[uuid.UUID]orgs.OrgSummary{}, members: map[uuid.UUID]map[uuid.UUID]authz.MemberRole{}},
 		shop:   &fakeCommerce{sponsored: map[uuid.UUID]bool{}, offered: map[uuid.UUID]bool{}},
 		orders: &fakeOrders{rows: map[uuid.UUID]orders.Order{}, lines: map[uuid.UUID][]orders.Line{}},
-		sender: &fakeSender{keys: map[string]bool{}},
+		sender: &fakeSender{keys: map[string]bool{}}, inquiries: &fakeInquiries{rows: map[uuid.UUID]messaging.InquiryFacts{}},
 	}
 	e.events.orgs = e.orgs
 	for id, kind := range map[uuid.UUID]orgs.Kind{
@@ -446,7 +473,7 @@ func newEnvWith(t *testing.T, clk *clock.Fake, store pipeline.Store, tx db.TxMan
 	mod, err := pipeline.New(pipeline.Deps{
 		Store: store, Tx: tx, Audit: e.audit, Idempotency: idem, Clock: clk, Log: obs.Discard(),
 		Events: e.events, Orgs: e.orgs, Clubs: fakeClubs{}, Users: fakeUsers{}, Purchases: e.shop, Offerings: e.shop,
-		Orders: e.orders, Sender: e.sender,
+		Orders: e.orders, Sender: e.sender, Inquiries: e.inquiries,
 	})
 	if err != nil {
 		t.Fatal(err)

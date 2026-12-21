@@ -23,3 +23,6 @@ func (m Module) ExpireDue(ctx context.Context) error { return m.svc.ExpireDue(ct
 func (m Module) HandleMessageSent(ctx context.Context, e domainevent.Envelope) error {
 	return m.svc.handleMessageSent(ctx, e)
 }
+
+// ExpireInquiries runs messaging.expire_club_inquiries (tests).
+func (m Module) ExpireInquiries(ctx context.Context) error { return m.svc.ExpireInquiries(ctx) }

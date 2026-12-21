@@ -1,6 +1,7 @@
 package authz_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"uuid"
@@ -290,4 +291,76 @@ func TestMessagingPolicy_MessageReportReadOnTheReport(t *testing.T) {
 	// A company member without a platform role does not reach the report.
 	wantErr(t, authz.Can(ctx, persona(t, "company_admin"), authz.MessagingMessageReportRead, report("open")),
 		authz.ErrForbidden, false)
+}
+
+// clubInquiry is the Resource of an inquiry on side's path of org (03 §5.9;
+// H-27): the organization of the path, no owner, Attrs status and side.
+func clubInquiry(org, side string) authz.Resource {
+	id := authztest.ID(org)
+	return authz.Resource{Type: authz.TypeClubInquiry, ID: uuid.NewV7(), OrgID: &id,
+		Attrs: map[string]string{authz.AttrStatus: "sent", authz.AttrInquirySide: side}}
+}
+
+// TestMessagingPolicy_ClubInquiries (BE-289) pins the two surfaces of an
+// inquiry: the company's recruiter and admin, the club's admin and the
+// university's representative and career staff (no k-cs) S on their own
+// path; a club's plain member and every platform role 403 (no
+// break-glass), everyone else, the other side included, 404. An actor
+// never acts on the other side's path of its own organization.
+func TestMessagingPolicy_ClubInquiries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	company := []authz.Action{authz.MessagingClubInquiryCreate, authz.MessagingClubInquiryListSent, authz.MessagingClubInquiryWithdraw}
+	host := []authz.Action{authz.MessagingClubInquiryListReceived, authz.MessagingClubInquiryRespond}
+	both := []authz.Action{authz.MessagingClubInquiryRead, authz.MessagingClubInquiryMessageSend}
+	staff := []string{"anonymous", "moderator", "support", "dpo", "platform_admin", "finance_admin", "talent_auditor"}
+	for _, tc := range []struct {
+		org, side string
+		acts      []authz.Action
+		allowed   []string
+		seen      []string // members of the org without the role
+	}{
+		{"company_a", "company", append(slices.Clone(company), both...), []string{"company_member", "company_admin"}, nil},
+		{"company_b", "company", append(slices.Clone(company), both...), []string{"other_company_member"}, nil},
+		{"club_a", "host", append(slices.Clone(host), both...), []string{"club_admin"}, []string{"club_member"}},
+		{"uni_a", "host", append(slices.Clone(host), both...), []string{"university_rep"}, nil},
+		{"club_a", "company", append(slices.Clone(company), both...), nil, []string{"club_admin", "club_member"}},
+		{"company_a", "host", append(slices.Clone(host), both...), nil, []string{"company_member", "company_admin"}},
+		{"company_a", "", []authz.Action{authz.MessagingClubInquiryStatusRead}, []string{"company_member", "company_admin"}, nil},
+		{"club_a", "", []authz.Action{authz.MessagingClubInquiryStatusRead}, []string{"club_admin"}, []string{"club_member"}},
+		{"uni_a", "", []authz.Action{authz.MessagingClubInquiryStatusRead}, []string{"university_rep"}, nil},
+		{"company_a", "", both, nil, []string{"company_member", "company_admin"}}, // no side, no grant
+	} {
+		for _, act := range tc.acts {
+			for _, p := range authztest.Personas() {
+				var want error = authz.ErrNotFound
+				switch {
+				case slices.Contains(tc.allowed, p.Name):
+					want = nil
+				case slices.Contains(tc.seen, p.Name), slices.Contains(staff, p.Name):
+					want = authz.ErrForbidden
+				}
+				if err := authz.Can(ctx, p.Actor, act, clubInquiry(tc.org, tc.side)); !errors.Is(err, want) {
+					t.Errorf("%s: %s on %s (%s side) = %v, want %v", act, p.Name, tc.org, tc.side, err, want)
+				}
+			}
+		}
+	}
+	career := authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), StudentStatus: authz.StudentNone,
+		Memberships: []authz.Membership{{OrgID: authztest.ID("uni_a"), OrgKind: authz.OrgUniversity, Role: authz.MemberCareerStaff}}}
+	for _, act := range append(slices.Clone(host), both...) {
+		wantErr(t, authz.Can(ctx, career, act, clubInquiry("uni_a", "host")), nil, false)
+	}
+	// k-mfa: the company's admin and the university's representative.
+	for name, r := range map[string]authz.Resource{"company_admin": clubInquiry("company_a", "company"),
+		"university_rep": clubInquiry("uni_a", "host")} {
+		a := persona(t, name)
+		a.MFAVerified = false
+		wantErr(t, authz.Can(ctx, a, authz.MessagingClubInquiryRead, r), authz.ErrMFARequired, false)
+	}
+	// The expiry is the system's alone.
+	wantErr(t, authz.Can(ctx, authz.SystemActor("messaging.expire_club_inquiries"), authz.MessagingClubInquiryExpire, authz.Resource{}), nil, false)
+	if err := authz.Can(ctx, persona(t, "platform_admin"), authz.MessagingClubInquiryExpire, authz.Resource{}); err == nil {
+		t.Error("a platform admin expired an inquiry")
+	}
 }

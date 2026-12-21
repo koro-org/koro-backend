@@ -8,7 +8,9 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/consent"
+	"koro/internal/directory"
 	"koro/internal/entitlements"
+	"koro/internal/events"
 	"koro/internal/feed"
 	"koro/internal/identity"
 	"koro/internal/notify"
@@ -146,6 +148,28 @@ type Orgs interface {
 	ActiveMemberIDs(ctx context.Context, orgID uuid.UUID) ([]uuid.UUID, error)
 	// HasRole reports whether userID holds one of roles in orgID (active).
 	HasRole(ctx context.Context, orgID, userID uuid.UUID, roles ...authz.MemberRole) (bool, error)
+	// ActiveRoleHolders returns the users who actively hold role in each of
+	// orgIDs (an org without one has no key): who answers a company's
+	// inquiry for a club or university (BE-289).
+	ActiveRoleHolders(ctx context.Context, orgIDs []uuid.UUID, role authz.MemberRole) (map[uuid.UUID][]uuid.UUID, error)
+	// PublicLogoURLs returns the permanent public logo of each of ids that
+	// shows one, never a sensitive club's (the parties of an inquiry,
+	// BE-289).
+	PublicLogoURLs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error)
+}
+
+// Events reads the event an inquiry is about (events, L8; BE-289).
+type Events interface {
+	// GetEvent is the caller's own read of an event (events.event.read): an
+	// event the caller may not read is the events module's 404.
+	GetEvent(ctx context.Context, a authz.Actor, id uuid.UUID) (events.EventView, error)
+}
+
+// Clubs reads the claim of the club an inquiry goes to (directory, L6;
+// BE-289).
+type Clubs interface {
+	// GetClub returns a club's catalog row or directory.ErrNotFound.
+	GetClub(ctx context.Context, orgID uuid.UUID) (directory.Club, error)
 }
 
 // Users is identity's address lookup (L4; 01 §4.6 Users.Contact): the

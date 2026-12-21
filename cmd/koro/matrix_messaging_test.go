@@ -17,6 +17,7 @@ import (
 	"koro/internal/discovery"
 	"koro/internal/feed"
 	"koro/internal/messaging"
+	"koro/internal/platform/config"
 )
 
 // matrixFixtures seeds fixtures/messaging.yaml (BE-056): a "request" is a
@@ -28,7 +29,9 @@ import (
 // reporter's content report of a message fixture of their conversation in
 // the feed's queue (open, or the resolved status given), with its kept copy
 // (the message alone). Fixtures run in name order: a message's
-// name sorts after its conversation's, a report's after its message's.
+// name sorts after its conversation's, a report's after its message's. An
+// "inquiry" (BE-289) is a company's inquiry to a host with its first
+// message.
 func (w *messagingWiring) matrixFixtures(fx *matrixFixtures) error {
 	ctx := context.Background()
 	for _, f := range fx.Of("messaging") {
@@ -49,11 +52,77 @@ func (w *messagingWiring) matrixFixtures(fx *matrixFixtures) error {
 			if err := w.matrixMessageReport(ctx, fx, f); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
+		case "inquiry":
+			if err := w.matrixInquiry(ctx, fx, f); err != nil {
+				return fmt.Errorf("fixture %s: %w", f.Name, err)
+			}
 		default:
 			return fmt.Errorf("fixture %s: unknown kind %q", f.Name, f.Kind)
 		}
 	}
 	return nil
+}
+
+// matrixConfig applies messaging_club_inquiries_enabled
+// (MESSAGING_CLUB_INQUIRIES_ENABLED, BE-289; default false in
+// messaging.yaml) before build.
+func (w *messagingWiring) matrixConfig(cfg *config.Modules, key string, v any) (bool, error) {
+	if key != "messaging_club_inquiries_enabled" {
+		return false, nil
+	}
+	on, ok := v.(bool)
+	if !ok {
+		return true, fmt.Errorf("messaging_club_inquiries_enabled must be a boolean, got %T", v)
+	}
+	cfg.Messaging.ClubInquiriesEnabled = on
+	return true, nil
+}
+
+// matrixInquiry writes the fixture's inquiry and its first message
+// (BE-289).
+func (w *messagingWiring) matrixInquiry(ctx context.Context, fx *matrixFixtures, f fixture) error {
+	id, err := fx.ID(f.Name)
+	if err != nil {
+		return err
+	}
+	company, err := fx.Ref(f, "company")
+	if err != nil {
+		return err
+	}
+	host, err := fx.Ref(f, "host")
+	if err != nil {
+		return err
+	}
+	sender, err := fx.Ref(f, "sender")
+	if err != nil {
+		return err
+	}
+	o, err := w.late.orgs.svc.Get(ctx, host)
+	if err != nil {
+		return err
+	}
+	st, _ := f.Fields["status"].(string)
+	now := w.late.infra.clock.Now().UTC()
+	q := messaging.Inquiry{ID: id, OrgID: company, HostOrgID: host, HostOrgKind: o.Kind, Topic: messaging.TopicSponsorship,
+		Subject: "Matris iş birliği talebi", Status: messaging.InquiryStatus(st), SenderUserID: &sender,
+		ExpiresAt: now.Add(messaging.InquiryTTL), CompanyUnanswered: 1, HostUnread: 1, LastActivityAt: now}
+	if q.Status == messaging.InquiryAccepted {
+		q.RespondedAt, q.CompanyUnanswered, q.HostUnread = &now, 0, 0
+	}
+	if _, ok := f.Fields["event"]; ok {
+		event, err := fx.Ref(f, "event")
+		if err != nil {
+			return err
+		}
+		title := "Matris etkinliği"
+		q.EventID, q.EventTitleSnapshot = &event, &title
+	}
+	if _, err := w.store.InsertInquiry(ctx, q, now.Add(time.Hour), messaging.MaxInquiriesPerDay); err != nil {
+		return err
+	}
+	_, err = w.store.InsertInquiryMessage(ctx, messaging.InquiryMessage{ID: authztest.ID(f.Name + "_message"), InquiryID: id,
+		SenderSide: messaging.InquiryCompany, SenderUserID: &sender, Body: "Matris talebinin ilk mesajı", CreatedAt: now})
+	return err
 }
 
 func (w *messagingWiring) matrixRequest(ctx context.Context, fx *matrixFixtures, f fixture) error {

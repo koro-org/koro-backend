@@ -29,9 +29,9 @@ const (
 const suspendedCompany = " While the company is suspended, 403 orgs.org_suspended: nothing is deleted, it opens " +
 	"again when the suspension ends."
 
-// Register adds the 29 messaging operations (04 §2.9: the 10 of the contact
-// requests, the 16 of the conversations, BE-162, and the 3 of the message
-// reports, BE-162b) to api. svc may be nil (`koro openapi`): handlers only
+// Register adds the 39 messaging operations (04 §2.9: the 10 of the contact
+// requests, the 16 of the conversations, BE-162, the 3 of the message
+// reports, BE-162b, and the 10 of the club inquiries, BE-289) to api. svc may be nil (`koro openapi`): handlers only
 // touch it when called. The conversations' WebSockets are RegisterLive's.
 func Register(api huma.API, svc Service) {
 	h := handler{svc: svc}
@@ -122,6 +122,7 @@ func Register(api huma.API, svc Service) {
 
 	registerConversations(api, h)
 	registerMessageReports(api, h)
+	registerInquiries(api, h)
 }
 
 type handler struct {

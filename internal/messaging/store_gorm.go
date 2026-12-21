@@ -25,6 +25,9 @@ const requestCols = `id, org_id, sender_user_id, student_user_id, via, opportuni
 var constraints = db.Constraints{
 	"contact_requests_pending_uq":           ErrRequestPending,
 	"contact_requests_org_id_org_kind_fkey": ErrNotFound,
+	"club_inquiries_open_event_uq":          ErrInquiryOpen,
+	"club_inquiries_open_host_uq":           ErrInquiryOpen,
+	"club_inquiries_org_id_org_kind_fkey":   ErrNotFound,
 }
 
 func wrap(op string, err error) error {

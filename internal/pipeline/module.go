@@ -214,6 +214,7 @@ type Deps struct {
 	Offerings Offerings // the calendar's offerings mark (BE-287)
 	Orders    Orders    // the links to Koro's orders and a record's orders (BE-288)
 	Sender    Sender    // the notices of the followed events and the morning reminder (BE-288)
+	Inquiries Inquiries // the links to the company's inquiries (BE-289)
 }
 
 func (d Deps) validate() error {
@@ -226,6 +227,7 @@ func (d Deps) validate() error {
 		{"Clock", d.Clock != nil}, {"Log", d.Log != nil}, {"Events", d.Events != nil}, {"Orgs", d.Orgs != nil},
 		{"Clubs", d.Clubs != nil}, {"Users", d.Users != nil}, {"Purchases", d.Purchases != nil},
 		{"Offerings", d.Offerings != nil}, {"Orders", d.Orders != nil}, {"Sender", d.Sender != nil},
+		{"Inquiries", d.Inquiries != nil},
 	} {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("pipeline.Deps.%s is missing", c.name))

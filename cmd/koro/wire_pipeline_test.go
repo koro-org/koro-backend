@@ -65,6 +65,8 @@ func TestWire_PipelineProvidesServicePrivacyAndRoutes(t *testing.T) {
 		domainevent.TopicEventScheduleChanged: pipeline.LinkEventRescheduledTaskName,
 		domainevent.TopicEventUpdated:         pipeline.RefreshEventTitleTaskName,
 		domainevent.TopicMembershipEnded:      pipeline.ReleaseAssigneeTaskName,
+		domainevent.TopicClubInquiryCreated:   pipeline.LinkInquirySentTaskName,
+		domainevent.TopicClubInquiryAnswered:  pipeline.LinkInquiryAnsweredTaskName,
 	} {
 		if !slices.ContainsFunc(c.infra.subs.For(topic), func(s outbox.Subscription) bool { return s.Name == name }) {
 			t.Fatalf("%s: subscription %s not registered", topic, name)

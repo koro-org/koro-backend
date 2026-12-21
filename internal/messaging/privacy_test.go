@@ -108,7 +108,7 @@ func TestSweep_ClosedAfter12Months(t *testing.T) {
 		t.Fatal("an unknown policy was swept")
 	}
 	if got := e.mod.Sweeper.PolicyCodes(); !slices.Equal(got, []string{messaging.PolicyContactRequestClosed,
-		messaging.PolicyConversationClosed}) {
+		messaging.PolicyConversationClosed, messaging.PolicyClubInquiryClosed}) {
 		t.Fatalf("policy codes = %v", got)
 	}
 }

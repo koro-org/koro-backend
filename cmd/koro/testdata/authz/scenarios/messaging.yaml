@@ -101,3 +101,35 @@ scenarios:
       - { persona: company_admin, operation: getSentContactRequest, expect: 200 }
       - { persona: company_member, operation: listOrgConversationMessages, expect: 200 }
       - { persona: company_member, operation: sendOrgConversationMessage, expect: 201 }
+  club_inquiry_flow:
+    note: >-
+      BE-289, the feature open: company_a writes to club_b (a second open inquiry to it is 409); another company and
+      another club do not find it (404); the club's admin opens it, may not write before it answers and accepts it; until
+      then the company sends at most 3 messages; an accepted inquiry is not withdrawn.
+    config: { messaging_club_inquiries_enabled: true }
+    steps:
+      - { persona: company_member, operation: createClubInquiry, expect: 201, save: { inquiry_new: club_inquiry_id } }
+      - { persona: company_admin, operation: createClubInquiry, expect: 409, code: messaging.inquiry_open }
+      - { persona: other_company_member, operation: getSentClubInquiry, path_params: { org_id: company_b, inquiry_id: inquiry_new },
+          expect: 404, code: not_found }
+      - { persona: club_admin, operation: getReceivedClubInquiry, path_params: { org_id: club_a, inquiry_id: inquiry_new },
+          expect: 404, code: not_found }
+      - { persona: other_club_admin, operation: getReceivedClubInquiry, path_params: { org_id: club_b, inquiry_id: inquiry_new }, expect: 200 }
+      - { persona: other_club_admin, operation: sendReceivedClubInquiryMessage,
+          path_params: { org_id: club_b, inquiry_id: inquiry_new }, expect: 409, code: messaging.invalid_state }
+      - { persona: company_member, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_new }, expect: 201 }
+      - { persona: company_admin, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_new }, expect: 201 }
+      - { persona: company_member, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_new }, expect: 409,
+          code: messaging.inquiry_awaiting_reply }
+      - { persona: other_club_admin, operation: respondClubInquiry, path_params: { org_id: club_b, inquiry_id: inquiry_new }, expect: 200 }
+      - { persona: company_member, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_new }, expect: 201 }
+      - { persona: other_club_admin, operation: sendReceivedClubInquiryMessage,
+          path_params: { org_id: club_b, inquiry_id: inquiry_new }, expect: 201 }
+      - { persona: company_admin, operation: withdrawClubInquiry, path_params: { inquiry_id: inquiry_new }, expect: 409,
+          code: messaging.invalid_state }
+  club_inquiry_closed_by_default:
+    note: BE-289, the default - the feature is closed for the company and the club alike; only the status answers
+    steps:
+      - { persona: company_admin, operation: createClubInquiry, expect: 404, code: not_found }
+      - { persona: club_admin, operation: listReceivedClubInquiries, expect: 404, code: not_found }
+      - { persona: company_admin, operation: getClubInquiryStatus, expect: 200 }

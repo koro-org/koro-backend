@@ -1,0 +1,205 @@
+package messaging_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"uuid"
+
+	"koro/internal/authz/authztest"
+	"koro/internal/messaging"
+	"koro/internal/platform/httpx"
+	"koro/internal/platform/httpx/httpxtest"
+	"koro/internal/platform/idempotency"
+	"koro/internal/platform/obs"
+)
+
+// inquiryHTTP serves messaging with the persona resolver and the
+// Idempotency-Key middleware (as cmd/koro does).
+type inquiryHTTP struct {
+	app    *httpx.App
+	bodies map[string][]string // persona → every answer it got
+}
+
+func newInquiryHTTP(t *testing.T, e *env) *inquiryHTTP {
+	t.Helper()
+	app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: authztest.NewResolver(append(authztest.Personas(), authztest.Helpers()...)...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.API.UseMiddleware(idempotency.Middleware(app.API))
+	messaging.Register(app.V1, e.svc)
+	return &inquiryHTTP{app: app, bodies: map[string][]string{}}
+}
+
+// do sends one request as persona and returns the answer.
+func (h *inquiryHTTP) do(t *testing.T, persona, method, path, body, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, "/api/v1/orgs/"+path, bytes.NewBufferString(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	if p, _ := authztest.Get(persona); p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	rec := httptest.NewRecorder()
+	h.app.Handler().ServeHTTP(rec, req)
+	h.bodies[persona] = append(h.bodies[persona], rec.Body.String())
+	return rec
+}
+
+// want is do checking the status and the answer against the operation's
+// schema in the served OpenAPI document.
+func (h *inquiryHTTP) want(t *testing.T, op, persona, method, path, body, key string, status int) map[string]any {
+	t.Helper()
+	rec := h.do(t, persona, method, path, body, key)
+	if rec.Code != status {
+		t.Fatalf("%s: %d %s, want %d", op, rec.Code, rec.Body, status)
+	}
+	httpxtest.WantConforms(t, h.app.API, op, rec.Code, rec.Body.Bytes())
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestHTTP_ClubInquiryContract (BE-289): the ten operations answer as the
+// OpenAPI document says, and nothing either side ever receives names a
+// person: no user ID and no name, neither of the other side nor of a
+// colleague; the parties are the organizations.
+func TestHTTP_ClubInquiryContract(t *testing.T) {
+	t.Parallel()
+	e := newInquiryEnv(t)
+	h := newInquiryHTTP(t, e.env)
+	co, club := e.companyA.String(), e.clubA.String()
+	for persona, org := range map[string]string{"company_member": co, "club_admin": club, "university_rep": e.uniA.String()} {
+		if s := h.want(t, "getClubInquiryStatus", persona, "GET", org+"/club-inquiry-status", "", "", 200); s["enabled"] != true {
+			t.Fatalf("status %v", s)
+		}
+	}
+	create := `{"event_id":"` + e.eventA.String() + `","topic":"sponsorship","subject":"` + inquirySubject + `","message":"` + inquiryText + `"}`
+	if rec := h.do(t, "company_member", "POST", co+"/club-inquiries", create, ""); rec.Code == http.StatusCreated {
+		t.Fatal("an inquiry without an Idempotency-Key")
+	}
+	q := h.want(t, "createClubInquiry", "company_member", "POST", co+"/club-inquiries", create, "inquiry-key-0001", 201)
+	id, _ := q["club_inquiry_id"].(string)
+	host, _ := q["host"].(map[string]any)
+	event, _ := q["event"].(map[string]any)
+	if host["org_id"] != club || host["name"] != "Kulüp A" || host["kind"] != "club" || event["title"] != "Kariyer Günü" ||
+		q["remaining_unanswered"] != float64(2) || q["status"] != "sent" {
+		t.Fatalf("created %v", q)
+	}
+	if rec := h.do(t, "company_admin", "POST", co+"/club-inquiries", create, "inquiry-key-0002"); rec.Code != 409 ||
+		!strings.Contains(rec.Body.String(), "messaging.inquiry_open") {
+		t.Fatalf("a second one: %d %s", rec.Code, rec.Body)
+	}
+	found := h.want(t, "listSentClubInquiries", "company_admin", "GET", co+"/club-inquiries?event_id="+e.eventA.String(), "", "", 200)
+	if items, _ := found["items"].([]any); len(items) != 1 {
+		t.Fatalf("the open inquiry by its event %v", found)
+	}
+	received := h.want(t, "listReceivedClubInquiries", "club_admin", "GET", club+"/received-inquiries?status=sent&limit=1", "", "", 200)
+	items, _ := received["items"].([]any)
+	first, _ := items[0].(map[string]any)
+	company, _ := first["company"].(map[string]any)
+	if _, has := first["remaining_unanswered"]; has || company["name"] != "Şirket A" || first["unread_count"] != float64(1) {
+		t.Fatalf("received %v", first)
+	}
+	in, out := club+"/received-inquiries/"+id, co+"/club-inquiries/"+id
+	h.want(t, "getReceivedClubInquiry", "club_admin", "GET", in, "", "", 200)
+	h.want(t, "respondClubInquiry", "club_admin", "POST", in+"/respond", `{"decision":"accepted","message":"Memnuniyetle"}`, "", 200)
+	h.want(t, "sendClubInquiryMessage", "company_admin", "POST", out+"/messages", `{"text":"Harika"}`, "", 201)
+	h.want(t, "sendReceivedClubInquiryMessage", "club_admin", "POST", in+"/messages", `{"text":"Görüşmek üzere"}`, "", 201)
+	th := h.want(t, "getSentClubInquiry", "company_member", "GET", out+"?limit=3", "", "", 200)
+	if next, _ := th["next_cursor"].(string); next == "" {
+		t.Fatal("no cursor to the first message")
+	} else if older := h.want(t, "getSentClubInquiry", "company_member", "GET", out+"?limit=3&cursor="+next, "", "", 200); len(older["messages"].([]any)) != 1 {
+		t.Fatalf("older messages %v", older)
+	}
+	h.want(t, "getReceivedClubInquiry", "club_admin", "GET", in, "", "", 200)
+	second := h.want(t, "createClubInquiry", "company_member", "POST", co+"/club-inquiries",
+		strings.Replace(create, `"event_id":"`+e.eventA.String(), `"host_org_id":"`+e.uniA.String(), 1), "inquiry-key-0003", 201)
+	if w := h.want(t, "withdrawClubInquiry", "company_member", "POST", co+"/club-inquiries/"+second["club_inquiry_id"].(string)+"/withdraw", "", "", 200); w["status"] != "withdrawn" {
+		t.Fatalf("withdrawn %v", w)
+	}
+	if rec := h.do(t, "other_company_member", "GET", e.companyB.String()+"/club-inquiries/"+id, "", ""); rec.Code != 404 {
+		t.Fatalf("another company's read: %d", rec.Code)
+	}
+
+	people := []string{"Ada", "@example.test"} // the fakes' names and addresses
+	for _, p := range append(authztest.Personas(), authztest.Helpers()...) {
+		if p.Actor.UserID != uuid.Nil() {
+			people = append(people, p.Actor.UserID.String())
+		}
+	}
+	for persona, bodies := range h.bodies {
+		for _, b := range bodies {
+			for _, p := range people {
+				if strings.Contains(b, p) {
+					t.Errorf("an answer to %s names a person (%s): %s", persona, p, b)
+				}
+			}
+		}
+	}
+}
+
+// TestHTTP_ClubInquiryDailyLimit: the 429 carries its code and Retry-After.
+func TestHTTP_ClubInquiryDailyLimit(t *testing.T) {
+	t.Parallel()
+	e := newInquiryEnv(t)
+	for range messaging.MaxInquiriesPerDay {
+		v := e.write(t, toHost(e.clubA))
+		if _, err := e.svc.WithdrawInquiry(t.Context(), actor(t, "company_member"), e.companyA, v.Inquiry.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newInquiryHTTP(t, e.env)
+	rec := h.do(t, "company_member", "POST", e.companyA.String()+"/club-inquiries",
+		`{"host_org_id":"`+e.clubA.String()+`","topic":"other","subject":"Merhaba","message":"`+inquiryText+`"}`, "inquiry-key-0004")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "43200" ||
+		!strings.Contains(rec.Body.String(), "messaging.inquiry_daily_limit") {
+		t.Fatalf("%d, Retry-After %q: %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+}
+
+// TestHTTP_ClubInquiryClosed: with the setting off every operation is the
+// same 404 problem, for the roles that would hold it and for a platform
+// admin alike, and the status answers enabled: false.
+func TestHTTP_ClubInquiryClosed(t *testing.T) {
+	t.Parallel()
+	e := newInquiryEnv(t, func(d *messaging.Deps) { d.ClubInquiries = false })
+	h := newInquiryHTTP(t, e.env)
+	co, club, id := e.companyA.String(), e.clubA.String(), uuid.NewV7().String()
+	for _, c := range []struct{ method, path, body, key string }{
+		{"POST", co + "/club-inquiries", `{"host_org_id":"` + club + `","topic":"other","subject":"Merhaba","message":"` + inquiryText + `"}`, "inquiry-key-0005"},
+		{"GET", co + "/club-inquiries", "", ""},
+		{"GET", co + "/club-inquiries/" + id, "", ""},
+		{"POST", co + "/club-inquiries/" + id + "/messages", `{"text":"Merhaba"}`, ""},
+		{"POST", co + "/club-inquiries/" + id + "/withdraw", "", ""},
+		{"GET", club + "/received-inquiries", "", ""},
+		{"GET", club + "/received-inquiries/" + id, "", ""},
+		{"POST", club + "/received-inquiries/" + id + "/respond", `{"decision":"accepted"}`, ""},
+		{"POST", club + "/received-inquiries/" + id + "/messages", `{"text":"Merhaba"}`, ""},
+	} {
+		for _, persona := range []string{"company_member", "company_admin", "club_admin", "club_member", "platform_admin", "student"} {
+			rec := h.do(t, persona, c.method, c.path, c.body, c.key)
+			if rec.Code != 404 || !strings.Contains(rec.Body.String(), `"code":"not_found"`) {
+				t.Errorf("%s %s by %s: %d %s, want 404", c.method, c.path, persona, rec.Code, rec.Body)
+			}
+		}
+	}
+	for persona, org := range map[string]string{"company_admin": co, "club_admin": club} {
+		if s := h.want(t, "getClubInquiryStatus", persona, "GET", org+"/club-inquiry-status", "", "", 200); s["enabled"] != false {
+			t.Errorf("status for %s %v", persona, s)
+		}
+	}
+	if n := len(e.outbox.events); n != 0 {
+		t.Errorf("%d events", n)
+	}
+}

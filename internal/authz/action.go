@@ -73,6 +73,7 @@ var systemActions = []Action{
 	OrdersLineAutoFulfill,
 	EntitlementsEntitlementExpire,
 	MessagingContactRequestExpire,
+	MessagingClubInquiryExpire,
 	OutreachDispatchRun,
 	FeedOrgSettingsAutoTrust,
 	NotifyMessageSend,
@@ -101,7 +102,7 @@ func HTTPActions() []Action {
 // ModuleActions returns the HTTP actions of one module (nil if unknown).
 func ModuleActions(module string) []Action { return slices.Clone(httpActionsByModule[module]) }
 
-// SystemActions returns the 21 actions SystemActor may perform (03 §3.7).
+// SystemActions returns the 22 actions SystemActor may perform (03 §3.7).
 func SystemActions() []Action { return slices.Clone(systemActions) }
 
 // Actions returns every known action (HTTP and system, each once), sorted.

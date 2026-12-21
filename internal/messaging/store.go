@@ -21,6 +21,7 @@ type Store interface {
 	blockStore         // contact_blocks
 	conversationStore  // conversations, conversation_messages, conversation_user_states (store_conversations.go)
 	messageReportStore // message_reports, message_report_messages (store_message_reports.go, BE-162b)
+	inquiryStore       // club_inquiries, club_inquiry_messages (store_inquiries.go, BE-289)
 	StatsStore         // the counts of a company's panel (stats.go, BE-163)
 }
 
@@ -38,6 +39,9 @@ func (s *service) conversations() conversationStore { return s.d.Store }
 
 // messageReports is the message report view of the store (BE-162b).
 func (s *service) messageReports() messageReportStore { return s.d.Store }
+
+// inquiries is the inquiry view of the store (BE-289).
+func (s *service) inquiries() inquiryStore { return s.d.Store }
 
 // requestStore is the contact_requests part of Store (02 §14.1).
 type requestStore interface {

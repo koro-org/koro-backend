@@ -50,9 +50,9 @@ type Event struct {
 	Metadata     map[string]any
 }
 
-// By returns e with the actor fields of a: a user's ID or a system job. A
-// platform staff member acting without an MFA-verified session because
-// AUTHZ_PLATFORM_MFA_REQUIRED is off gets MetaMFAWaived (BE-236).
+// By returns e with the actor fields of a: a user's ID or a system job. The
+// holder of an MFA role acting without an MFA-verified session because its
+// setting is off gets MetaMFAWaived (authz.MFAWaived; BE-236, BE-290).
 func (e Event) By(a authz.Actor) Event {
 	switch a.Kind {
 	case authz.KindUser:
@@ -88,8 +88,10 @@ const (
 	MetaReauth = "reauth"
 	// MetaTicketRef (text ≤ 100): the support ticket of a break-glass access.
 	MetaTicketRef = "ticket_ref"
-	// MetaMFAWaived (bool): platform staff acted without an MFA-verified
-	// session because AUTHZ_PLATFORM_MFA_REQUIRED is off (BE-236); set by By.
+	// MetaMFAWaived (bool): the holder of an MFA role acted without an
+	// MFA-verified session because AUTHZ_PLATFORM_MFA_REQUIRED (platform
+	// staff, BE-236) or AUTHZ_ORG_MFA_REQUIRED (university_rep,
+	// company_admin/owner, BE-290) is off; set by By.
 	MetaMFAWaived = "mfa_waived"
 )
 

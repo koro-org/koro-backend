@@ -52,3 +52,41 @@ func TestEventBy_MarksMFAWaived(t *testing.T) { //nolint:paralleltest // toggles
 		t.Fatalf("rows = %+v", rows)
 	}
 }
+
+// TestEventBy_MarksOrgMFAWaived (BE-290): AUTHZ_ORG_MFA_REQUIRED off marks
+// the records of a university_rep, company_admin or company_owner without
+// an MFA-verified session, and leaves platform staff to their own setting.
+func TestEventBy_MarksOrgMFAWaived(t *testing.T) { //nolint:paralleltest // toggles the process-wide setting (authz.SetOrgMFARequired)
+	holder := func(r authz.MemberRole) authz.Actor {
+		return authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), Memberships: []authz.Membership{{OrgID: uuid.NewV7(), Role: r}}}
+	}
+	marked := func(a authz.Actor) bool {
+		_, ok := (audit.Event{Action: "orgs.invitation.create", Outcome: audit.Success}).By(a).Metadata[audit.MetaMFAWaived]
+		return ok
+	}
+	roles := []authz.MemberRole{authz.MemberUniversityRep, authz.MemberCompanyAdmin, authz.MemberCompanyOwner}
+	for _, r := range roles {
+		if marked(holder(r)) {
+			t.Fatalf("%s marked while the setting is on", r)
+		}
+	}
+
+	authz.SetOrgMFARequired(false)
+	t.Cleanup(func() { authz.SetOrgMFARequired(true) })
+	for _, r := range roles {
+		if !marked(holder(r)) {
+			t.Fatalf("%s without MFA not marked", r)
+		}
+		verified := holder(r)
+		verified.MFAVerified = true
+		if marked(verified) {
+			t.Fatalf("%s with MFA marked", r)
+		}
+	}
+	staff := authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), PlatformRoles: []authz.PlatformRole{authz.PlatformAdmin}}
+	for _, a := range []authz.Actor{staff, holder(authz.MemberClubAdmin), holder(authz.MemberRecruiter)} {
+		if marked(a) {
+			t.Fatalf("By(%v) marked", a)
+		}
+	}
+}

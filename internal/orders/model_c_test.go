@@ -111,3 +111,29 @@ func TestModelC_ZeroFeeNeedsNoCollectionAccount(t *testing.T) {
 		t.Fatalf("zero-fee confirmation=%+v,%v", eff, err)
 	}
 }
+
+// TestModelC_OrgMFAOptional_DirectAccountsStayHidden (BE-290):
+// AUTHZ_ORG_MFA_REQUIRED off opens the payment page to a buyer's admin
+// without an MFA-verified session, but the payees' bank accounts keep their
+// own MFA rule (directVisible, BE-066), which is not a role path condition.
+func TestModelC_OrgMFAOptional_DirectAccountsStayHidden(t *testing.T) { //nolint:paralleltest // toggles the process-wide setting (authz.SetOrgMFARequired)
+	e := newEnv(t)
+	offer := e.offering(t, nil)
+	e.addPolicy(t, catalog.ScopeOffering, &offer, modelCPolicy)
+	o := e.place(t, line(offer, 1))[0].Order
+	e.acct = &orders.CollectionAccount{IBAN: "TR039999901234567890123456", HolderName: "Synthetic Koro"}
+	buyer := actor(t, "company_admin")
+	buyer.MFAVerified = false
+	_, err := e.svc.PaymentInstructions(ctxOf(t, buyer), buyer, o.ID)
+	problemtest.WantErr(t, err, authz.ErrMFARequired)
+
+	authz.SetOrgMFARequired(false)
+	t.Cleanup(func() { authz.SetOrgMFARequired(true) })
+	got, err := e.svc.PaymentInstructions(ctxOf(t, buyer), buyer, o.ID)
+	if err != nil || len(got.DirectPayments) != 0 {
+		t.Fatalf("instructions = %+v, %v; want no direct transfer", got, err)
+	}
+	if v, err := e.svc.GetOrder(ctxOf(t, buyer), buyer, o.ID); err != nil || v.DirectStatus != "" {
+		t.Fatalf("order = %+v, %v; want no direct status", v, err)
+	}
+}

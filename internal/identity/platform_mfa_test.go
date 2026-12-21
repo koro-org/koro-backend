@@ -2,6 +2,7 @@ package identity_test
 
 import (
 	"testing"
+	"time"
 	"uuid"
 
 	"koro/internal/audit"
@@ -64,4 +65,29 @@ func TestSMSMFA_PlatformMFAOptional(t *testing.T) { //nolint:paralleltest // tog
 	if err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
+}
+
+// TestOrgMFAOptional_AccountRulesStay (BE-290): AUTHZ_ORG_MFA_REQUIRED off
+// waives the role paths' MFA in authz only; the account rules of the org
+// MFA roles stay: TOTP cannot be turned off (k1), SMS is no second factor
+// (k-sms) and the session keeps the privileged lifetime (30 min idle).
+func TestOrgMFAOptional_AccountRulesStay(t *testing.T) { //nolint:paralleltest // toggles the process-wide setting (authz.SetOrgMFARequired)
+	authz.SetOrgMFARequired(false)
+	t.Cleanup(func() { authz.SetOrgMFARequired(true) })
+	e, f := smsEnv(t)
+	ctx := t.Context()
+	company := []authz.Membership{{OrgID: uuid.NewV7(), OrgKind: authz.OrgCompany, Role: authz.MemberCompanyOwner}}
+
+	u, a, secret, _ := e.mfaUser(t, "owner@example.com")
+	e.members[u.ID] = company
+	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)}), identity.ErrMFARequiredByRole)
+
+	u2 := e.activeUser(t, "owner2@example.com")
+	e.members[u2.ID] = company
+	res, a2 := e.login(t, "owner2@example.com", identity.ClientWeb)
+	if idle := res.Session.IdleExpiresAt.Sub(res.Session.CreatedAt); idle != 30*time.Minute {
+		t.Fatalf("idle lifetime = %s, want 30m", idle)
+	}
+	e.verifiedPhone(t, f, a2, testPhone)
+	problemtest.WantErr(t, e.svc.EnableSMSMFA(ctx, a2, pwProof), identity.ErrSMSMFANotAllowed)
 }

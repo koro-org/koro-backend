@@ -22,14 +22,18 @@ func SetPlatformMFARequired(required bool) { platformMFAOptional.Store(!required
 func PlatformMFARequired() bool { return !platformMFAOptional.Load() }
 
 // mfaMet reports whether the MFA condition of role path r holds for a: an
-// MFA-verified session, or a platform staff path while the setting is off.
+// MFA-verified session, a platform staff path while its setting is off, or
+// an org MFA path while AUTHZ_ORG_MFA_REQUIRED is off (org_mfa.go, BE-290).
 func mfaMet(a Actor, r Role) bool {
-	return a.MFAVerified || (staffPaths[r] && !PlatformMFARequired())
+	return a.MFAVerified || (staffPaths[r] && !PlatformMFARequired()) || (orgMFAPaths[r] && !OrgMFARequired())
 }
 
-// MFAWaived reports whether a acts as platform staff without an
-// MFA-verified session because the setting is off; the audit marks such
-// records (audit.MetaMFAWaived) so they stay reviewable.
+// MFAWaived reports whether a holds an MFA role without an MFA-verified
+// session while that role's setting is off: platform staff
+// (AUTHZ_PLATFORM_MFA_REQUIRED) or a university_rep, company_admin or
+// company_owner (AUTHZ_ORG_MFA_REQUIRED). The audit marks such records
+// (audit.MetaMFAWaived) so they stay reviewable.
 func MFAWaived(a Actor) bool {
-	return a.HasAnyPlatformRole() && !a.MFAVerified && !PlatformMFARequired()
+	return !a.MFAVerified &&
+		((a.HasAnyPlatformRole() && !PlatformMFARequired()) || (holdsOrgMFARole(a) && !OrgMFARequired()))
 }

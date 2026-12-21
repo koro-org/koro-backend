@@ -35,7 +35,7 @@ const utf8BOM = "\uFEFF"
 
 // ExportFile is the answer of exportPipelineItems.
 type ExportFile struct {
-	Name string // koro-takip-YYYY-MM-DD.csv (today, Europe/Istanbul)
+	Name string // koro-izlenenler-YYYY-MM-DD.csv (today, Europe/Istanbul)
 	Rows int
 	Body []byte
 }
@@ -106,7 +106,7 @@ func (s *service) Export(ctx context.Context, a authz.Actor, orgID uuid.UUID, q 
 	if err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error { return s.d.Audit.Log(ctx, ev) }); err != nil {
 		return ExportFile{}, err
 	}
-	return ExportFile{Name: "koro-takip-" + s.today().String() + ".csv", Rows: len(views), Body: body}, nil
+	return ExportFile{Name: "koro-izlenenler-" + s.today().String() + ".csv", Rows: len(views), Body: body}, nil
 }
 
 // assigneeCode is the assignee filter of q as an audit code.

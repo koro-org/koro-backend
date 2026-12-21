@@ -1,3 +1,5 @@
-<p style="margin:0 0 12px 0;">Yeni bir ilgili kişi başvurusu alındı.</p>
-<p style="margin:0 0 12px 0;">Başvuru no: <strong>{{index .Data "dsr_id"}}</strong><br>Tür: {{index .Data "type"}}<br>Kanal: {{index .Data "channel"}}<br>Yasal son tarih: <strong>{{index .Data "due_date"}}</strong></p>
-<p style="margin:0;">Başvurunun içeriği bu e-postaya konmaz; Koro yönetim panelindeki başvuru kuyruğundan inceleyin.</p>
+<p style="margin:0 0 12px 0;">Yeni bir KVKK talebi alındı.</p>
+<p style="margin:0 0 12px 0;">Talep no: <strong>{{index .Data "dsr_id"}}</strong><br>Tür: {{template "type_tr" (index .Data "type")}}<br>Kanal: {{template "channel_tr" (index .Data "channel")}}<br>Yasal son tarih: <strong>{{index .Data "due_date"}}</strong></p>
+<p style="margin:0;">Talebin içeriğini bu e-postaya koymuyoruz; Koro yönetim panelindeki KVKK taleplerinden incele.</p>
+{{- define "type_tr"}}{{$v := printf "%v" .}}{{if eq $v "access"}}Verilere erişim{{else if eq $v "export"}}Verilerin kopyası{{else if eq $v "rectification"}}Düzeltme{{else if eq $v "erasure"}}Silme (hesabın kapatılması){{else if eq $v "restriction"}}İşlemenin kısıtlanması{{else if eq $v "objection"}}İtiraz{{else if eq $v "profiling_access"}}Profil raporu (otomatik değerlendirme){{else if eq $v "profiling_objection"}}Otomatik değerlendirmeye itiraz{{else if eq $v "info"}}Bilgi talebi{{else}}{{$v}}{{end}}{{end}}
+{{- define "channel_tr"}}{{$v := printf "%v" .}}{{if eq $v "in_app"}}Uygulama içi{{else if eq $v "email"}}E-posta{{else if eq $v "post"}}Posta{{else if eq $v "kep"}}KEP{{else if eq $v "in_person"}}Elden{{else}}{{$v}}{{end}}{{end}}

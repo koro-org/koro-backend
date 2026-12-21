@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-252 (Q-111): the end of what org_suspended told.
 preference: security

@@ -280,7 +280,7 @@ func TestPipeline_ExportCSV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Name != "koro-takip-2026-12-21.csv" || f.Rows != 2 {
+	if f.Name != "koro-izlenenler-2026-12-21.csv" || f.Rows != 2 {
 		t.Fatalf("file = %s, %d rows", f.Name, f.Rows)
 	}
 	if bytes.Contains(f.Body, []byte("GİZLİ NOT")) {

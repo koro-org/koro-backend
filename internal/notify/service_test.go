@@ -31,7 +31,7 @@ func TestSender_DedupeKey_ReturnsPreviousDelivery(t *testing.T) {
 		t.Fatalf("e-mails sent = %d, want exactly 1", got)
 	}
 	d := mustGet(t, f.store, first)
-	if d.Status != notify.StatusSent || d.Attempts != 1 || d.Provider != "mem" || d.TemplateVersion != 1 {
+	if d.Status != notify.StatusSent || d.Attempts != 1 || d.Provider != "mem" || d.TemplateVersion != 2 {
 		t.Fatalf("delivery = %+v, want sent after 1 attempt via mem, template version 1", d)
 	}
 	if d.SentAt == nil || !d.SentAt.Equal(t0) || d.ProviderMessageID == "" {

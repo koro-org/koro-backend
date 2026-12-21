@@ -173,8 +173,9 @@ func TestWire_IdentityReadsDomainResolverHook(t *testing.T) {
 }
 
 // TestIdentityTemplates_EduRender: the student verification e-mails render
-// in both locales; every notice kind has its own sentence (no fallback) and
-// the reminder carries the days left.
+// in both locales with the link, the code and its validity; every notice
+// kind has its own sentence (no fallback) and the reminder carries the days
+// left.
 func TestIdentityTemplates_EduRender(t *testing.T) {
 	t.Parallel()
 	tpl, err := notify.EmbeddedTemplates()
@@ -182,10 +183,25 @@ func TestIdentityTemplates_EduRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, loc := range []string{"tr", "en"} {
-		r, err := tpl.Render("identity.edu_verify", loc, notify.RenderInput{Data: map[string]any{"name": "Ada",
-			"link": "https://x.test/auth/verify-edu#token=T", "token": "TOKEN123", "valid_minutes": "1440"}})
-		if err != nil || !strings.Contains(r.Text, "TOKEN123") || !strings.Contains(r.Text, "1440") {
-			t.Fatalf("edu_verify %s: %v %q", loc, err, r.Text)
+		// The link, the code and the validity are in both parts. A whole day
+		// is "24 saat" in Turkish (BE-294); what is left of it is in minutes.
+		for minutes, validity := range map[string]map[string]string{
+			"1440": {"tr": "24 saat", "en": "1440 minutes"},
+			"25":   {"tr": "25 dakika", "en": "25 minutes"},
+		} {
+			const link = "https://x.test/auth/verify-edu#token=T"
+			r, err := tpl.Render("identity.edu_verify", loc, notify.RenderInput{Data: map[string]any{"name": "Ada",
+				"link": link, "token": "TOKEN123", "valid_minutes": minutes}})
+			if err != nil {
+				t.Fatalf("edu_verify %s: %v", loc, err)
+			}
+			for part, body := range map[string]string{"text": r.Text, "html": r.HTML} {
+				for _, want := range []string{link, "TOKEN123", validity[loc]} {
+					if !strings.Contains(body, want) {
+						t.Errorf("edu_verify %s %s: no %q in %q", loc, part, want, body)
+					}
+				}
+			}
 		}
 		fallback, err := tpl.Render("identity.edu_notice", loc, notify.RenderInput{Data: map[string]any{"name": "Ada", "kind": "?", "link": "https://x.test"}})
 		if err != nil {

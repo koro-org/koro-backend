@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-226 (R-006 K-11): the posts of the Instagram account the club connected gave
 # new events; at most one a day, and an admin may switch it off. Fixed text, no

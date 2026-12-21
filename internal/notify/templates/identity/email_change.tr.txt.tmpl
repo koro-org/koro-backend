@@ -1,8 +1,8 @@
 Merhaba {{.Data.name}},
 
-Koro hesabınızın e-posta adresini bu adresle değiştirmek için onaylayın:
+Koro hesabının e-posta adresini bu adresle değiştirmek için bağlantıyı aç:
 {{index .Data "link"}}
 
-Bağlantı {{index .Data "valid_minutes"}} dakika geçerlidir. Uygulamada kod istenirse şunu girin: {{index .Data "token"}}
+Bağlantı {{if eq (printf "%v" (index .Data "valid_minutes")) "1440"}}24 saat{{else}}{{index .Data "valid_minutes"}} dakika{{end}} geçerlidir. Uygulamada kod istenirse şunu gir: {{index .Data "token"}}
 
-Bu isteği siz yapmadıysanız bu iletiyi yok sayın.
+Bu isteği sen yapmadıysan bu e-postayı dikkate alma.

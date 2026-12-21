@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-162 (Q-40): a new message in a conversation of an accepted contact
 # request, to the other side. In-app and push only (no e-mail: the app is

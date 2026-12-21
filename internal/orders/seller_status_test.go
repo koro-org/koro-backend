@@ -287,9 +287,9 @@ func TestLineDroppedNotice_ModelC_DirectPaymentWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	warn := map[string]map[string]string{
-		"orders.line_dropped_direct": {"tr": "Bu kalem için satıcıya doğrudan ödeme yaptıysanız iadeyi satıcıdan isteyin",
+		"orders.line_dropped_direct": {"tr": "Bu kalem için satıcıya doğrudan ödeme yaptıysan iadeyi satıcıdan iste",
 			"en": "If you already paid the seller directly for this line, ask the seller for the refund"},
-		"orders.sale_line_dropped_direct": {"tr": "Bu kalem için alıcıdan doğrudan ödeme aldıysanız iade edin",
+		"orders.sale_line_dropped_direct": {"tr": "Bu kalem için alıcıdan doğrudan ödeme aldıysan iade et",
 			"en": "If you received a direct payment from the buyer for this line, refund it"},
 	}
 	data := map[string]map[string]any{"orders.line_dropped_direct": buyerMail.Data, "orders.sale_line_dropped_direct": sellerMail.Data}

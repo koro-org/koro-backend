@@ -29,7 +29,7 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, tag, huma.Operation{
 		OperationID: "listPipelineItems", Method: http.MethodGet, Path: "/orgs/{org_id}/pipeline/items",
 		Summary: "List the company's follow-up records",
-		Description: "The company's own records of events and clubs (the board and the list of 'Takip'). Filters: stage " +
+		Description: "The company's own records of events and clubs (the board and the list of 'İzlenenler'). Filters: stage " +
 			"(repeatable), assignee (me: assigned to the caller; none: nobody's), host_org_id (one club or university), " +
 			"event_id (the record of one event), due (open records whose next step is due: overdue = before today, " +
 			"today = today or before, week = within seven days or before; Europe/Istanbul). sort: last_activity " +
@@ -130,7 +130,7 @@ func Register(api huma.API, svc Service) {
 			"(Turkish), dates as DD.MM.YYYY [HH:MM] in Europe/Istanbul; a cell that starts with =, +, -, @, tab or " +
 			"carriage return gets a leading apostrophe. Notes are never exported; people are shown as first name and " +
 			"last initial. At most 2000 records: a filter that matches more is 422 pipeline.export_too_large. The " +
-			"file name is koro-takip-YYYY-MM-DD.csv. Every export is audited with its row count and filters." + who,
+			"file name is koro-izlenenler-YYYY-MM-DD.csv. Every export is audited with its row count and filters." + who,
 		Responses: map[string]*huma.Response{"200": {
 			Description: "The CSV file",
 			Content:     map[string]*huma.MediaType{"text/csv": {Schema: &huma.Schema{Type: "string"}}},

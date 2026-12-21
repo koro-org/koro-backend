@@ -61,13 +61,13 @@ func smsCodeTTL(p SMSPurpose) time.Duration {
 // smsTexts are the messages (plain ASCII: Netgsm's OTP route takes no
 // Turkish characters), Turkish and English: code and validity in minutes.
 var smsTexts = map[SMSPurpose][2]string{
-	SMSPhoneVerify: {"Koro telefon dogrulama kodunuz: %s. Kod %d dakika gecerlidir; kimseyle paylasmayin.",
+	SMSPhoneVerify: {"Koro telefon dogrulama kodun: %s. Kod %d dakika gecerlidir; kimseyle paylasma.",
 		"Your Koro phone verification code: %s. Valid for %d minutes; do not share it."},
-	SMSLogin: {"Koro giris kodunuz: %s. Kod %d dakika gecerlidir; kimseyle paylasmayin.",
+	SMSLogin: {"Koro giris kodun: %s. Kod %d dakika gecerlidir; kimseyle paylasma.",
 		"Your Koro sign-in code: %s. Valid for %d minutes; do not share it."},
-	SMSPasswordReset: {"Koro parola sifirlama kodunuz: %s. Kod %d dakika gecerlidir. Siz istemediyseniz dikkate almayin.",
+	SMSPasswordReset: {"Koro parola sifirlama kodun: %s. Kod %d dakika gecerlidir. Sen istemediysen dikkate alma.",
 		"Your Koro password reset code: %s. Valid for %d minutes. Ignore it if you did not ask for it."},
-	SMSPhoneChange: {"Koro telefon degisikligi onay kodunuz: %s. Kod %d dakika gecerlidir. Siz istemediyseniz parolanizi degistirin.",
+	SMSPhoneChange: {"Koro telefon degisikligi onay kodun: %s. Kod %d dakika gecerlidir. Sen istemediysen parolani degistir.",
 		"Your Koro phone change code: %s. Valid for %d minutes. If this was not you, change your password."},
 }
 

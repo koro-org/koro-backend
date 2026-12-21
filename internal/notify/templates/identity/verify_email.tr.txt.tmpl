@@ -1,8 +1,8 @@
 Merhaba {{.Data.name}},
 
-Koro hesabınızı etkinleştirmek için e-posta adresinizi doğrulayın:
+Koro hesabını etkinleştirmek için e-posta adresini doğrula:
 {{index .Data "link"}}
 
-Bağlantı {{index .Data "valid_minutes"}} dakika geçerlidir. Uygulamada kod istenirse şunu girin: {{index .Data "token"}}
+Bağlantı {{if eq (printf "%v" (index .Data "valid_minutes")) "1440"}}24 saat{{else}}{{index .Data "valid_minutes"}} dakika{{end}} geçerlidir. Uygulamada kod istenirse şunu gir: {{index .Data "token"}}
 
-Bu kaydı siz yapmadıysanız bu iletiyi yok sayabilirsiniz.
+Bu kaydı sen yapmadıysan bu e-postayı dikkate alma.

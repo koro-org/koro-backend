@@ -1,5 +1,7 @@
-30 günlük yasal süresine 7 gün veya daha az kalan ya da süresi geçmiş başvurular:
+30 günlük yasal yanıt süresinin dolmasına 7 gün ya da daha az kalan veya süresi geçmiş talepler:
 
-{{range (index .Data "items")}}- {{index . "dsr_id"}} · {{index . "type"}} · {{index . "status"}} · son tarih {{index . "due_date"}} ({{index . "days_left"}} gün)
+{{range (index .Data "items")}}- {{index . "dsr_id"}} · {{template "type_tr" (index . "type")}} · {{template "status_tr" (index . "status")}} · son tarih {{index . "due_date"}} ({{index . "days_left"}} gün)
 {{end}}
-Yanıtlanmamış başvurular KVKK md. 13 süresini aşmamalıdır.
+Talepler, KVKK md. 13'teki süre dolmadan yanıtlanmalıdır.
+{{- define "type_tr"}}{{$v := printf "%v" .}}{{if eq $v "access"}}Verilere erişim{{else if eq $v "export"}}Verilerin kopyası{{else if eq $v "rectification"}}Düzeltme{{else if eq $v "erasure"}}Silme (hesabın kapatılması){{else if eq $v "restriction"}}İşlemenin kısıtlanması{{else if eq $v "objection"}}İtiraz{{else if eq $v "profiling_access"}}Profil raporu (otomatik değerlendirme){{else if eq $v "profiling_objection"}}Otomatik değerlendirmeye itiraz{{else if eq $v "info"}}Bilgi talebi{{else}}{{$v}}{{end}}{{end}}
+{{- define "status_tr"}}{{$v := printf "%v" .}}{{if eq $v "received"}}Alındı{{else if eq $v "identity_check"}}Kimlik doğrulanıyor{{else if eq $v "in_progress"}}İşlemde{{else if eq $v "awaiting_second_approval"}}İkinci onay bekliyor{{else}}{{$v}}{{end}}{{end}}

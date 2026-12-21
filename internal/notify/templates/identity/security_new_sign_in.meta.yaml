@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-209 (Q-64): the new sign-in alert (identity.new_sign_in_detected →
 # identity.send_new_sign_in_alert). The e-mail names the device family, the

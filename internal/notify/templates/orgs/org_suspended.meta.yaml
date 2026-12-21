@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-252 (Q-111): the e-mail carries the reason the platform admin wrote for
 # the org (read from the org when the task runs, never from the event, never

@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-226: the club's Instagram connection ended without the club's doing. In-app
 # only, one per admin and break; fixed text: the account is not named.

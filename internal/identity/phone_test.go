@@ -132,7 +132,7 @@ func TestPhone_VerifyWithSMSCode(t *testing.T) {
 	}
 	e.sendSMS(t)
 	code := lastSMSCode(t, f, testPhone)
-	if m, _ := f.Last(testPhone); !strings.HasPrefix(m.Text, "Koro telefon dogrulama kodunuz: ") || len(m.Text) > sms.MaxText {
+	if m, _ := f.Last(testPhone); !strings.HasPrefix(m.Text, "Koro telefon dogrulama kodun: ") || len(m.Text) > sms.MaxText {
 		t.Fatalf("SMS text %q", m.Text)
 	}
 	wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1_000_000)

@@ -761,7 +761,7 @@ func (h handler) instructions(ctx context.Context, in *OrderPath) (*instructions
 	return &instructionsOutput{Body: PaymentInstructionsDTO{
 		DirectPayments: directPaymentDTOs(v.DirectPayments), ReferenceCode: v.ReferenceCode, AmountDueAmount: v.AmountDue, Currency: v.Currency, IBAN: v.IBAN,
 		HolderName: v.HolderName, BankName: v.BankName, ExpiresAt: v.ExpiresAt.UTC(),
-		InstructionsTR: "Havale açıklamasına yalnız referans kodunu yazın: " + v.ReferenceCode,
+		InstructionsTR: "Havale açıklamasına yalnız referans kodunu yaz: " + v.ReferenceCode,
 	}}, nil
 }
 

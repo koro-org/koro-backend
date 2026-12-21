@@ -15,9 +15,9 @@
 </td></tr>
 <tr><td style="padding:16px 32px 24px 32px;border-top:1px solid #e4e4e7;font-size:12px;line-height:1.5;color:#52525b;">
 {{if eq .Category "commercial" -}}
-Bu ileti, {{.AppName}} tarafından, verdiğiniz onaya dayanarak gönderilen bir <strong>ticari elektronik iletidir</strong>. İleti almak istemiyorsanız <a href="{{.UnsubscribeURL}}" style="color:#52525b;">buradan çıkabilirsiniz</a>.
+Bu ileti, verdiğin onaya dayanarak {{.AppName}} tarafından gönderilen bir <strong>ticari elektronik iletidir</strong>. Bu iletileri almak istemiyorsan <a href="{{.UnsubscribeURL}}" style="color:#52525b;">buradan çıkabilirsin</a>.
 {{- else -}}
-Bu e-posta, {{.AppName}} hesabınız ve talep ettiğiniz işlemlerle ilgili bir bilgilendirme iletisidir; ticari elektronik ileti değildir.
+Bu e-posta, {{.AppName}} hesabı ve yapılan işlemlerle ilgili bir bilgilendirme iletisidir; ticari elektronik ileti değildir.
 {{- end}}
 </td></tr>
 </table>

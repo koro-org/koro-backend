@@ -1,11 +1,13 @@
 Merhaba {{index .Data "name"}},
 
-Bir ticaret politikası {{if eq (index .Data "change") "closed"}}kapatıldı{{else}}oluşturuldu{{end}}. Yeni siparişler bu politikaya göre hesaplanır; geçmiş siparişler kendi kopyalarını korur.
+Bir ticaret politikası {{if eq (index .Data "change") "closed"}}kapatıldı{{else}}oluşturuldu{{end}}. Yeni siparişler güncel politikalara göre hesaplanır; mevcut siparişlerin koşulları değişmez.
 
-Kapsam: {{index .Data "scope"}}
+Kapsam: {{template "scope_tr" .}}
 Model: {{index .Data "model_code"}}
-Komisyon: %{{index .Data "commission_rate"}} ({{index .Data "commission_payer"}})
+Komisyon: %{{index .Data "commission_rate"}} ({{template "payer_tr" .}})
 Geçerlilik başlangıcı: {{index .Data "valid_from"}}{{if index .Data "valid_to"}}
 Geçerlilik sonu: {{index .Data "valid_to"}}{{end}}
 
-Bu değişikliği beklemiyorsanız hemen inceleyin; politika satırları değiştirilemez, yalnızca kapatılabilir.
+Bu değişikliği beklemiyorsan hemen incele. Politika sonradan değiştirilemez, yalnız kapatılabilir.
+{{- define "scope_tr"}}{{$v := printf "%v" (index .Data "scope")}}{{if eq $v "default"}}Varsayılan{{else if eq $v "seller_org"}}Satıcı kuruluş{{else if eq $v "service"}}Hizmet{{else if eq $v "offering"}}Paket{{else}}{{$v}}{{end}}{{end}}
+{{- define "payer_tr"}}{{$v := printf "%v" (index .Data "commission_payer")}}{{if eq $v "seller"}}satıcı öder{{else if eq $v "buyer"}}alıcı öder{{else}}{{$v}}{{end}}{{end}}

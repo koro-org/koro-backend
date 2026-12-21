@@ -182,7 +182,7 @@ func TestSMSLimits_PurposesKeepTheirOwnBuckets(t *testing.T) {
 		t.Fatalf("the sign-in code = %v", err)
 	}
 	e.sendSMS(t)
-	if m, ok := f.Last(testPhone); !ok || !strings.HasPrefix(m.Text, "Koro giris kodunuz: ") {
+	if m, ok := f.Last(testPhone); !ok || !strings.HasPrefix(m.Text, "Koro giris kodun: ") {
 		t.Fatalf("last SMS = %v, %v", m, ok)
 	}
 }

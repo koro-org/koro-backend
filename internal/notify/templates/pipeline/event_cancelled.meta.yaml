@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 preference: event_updates
 channels: [in_app]

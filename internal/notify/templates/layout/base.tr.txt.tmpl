@@ -2,7 +2,7 @@
 
 --
 {{if eq .Category "commercial" -}}
-Bu ileti, {{.AppName}} tarafından, verdiğiniz onaya dayanarak gönderilen bir ticari elektronik iletidir. İleti almak istemiyorsanız buradan çıkabilirsiniz: {{.UnsubscribeURL}}
+Bu ileti, verdiğin onaya dayanarak {{.AppName}} tarafından gönderilen bir ticari elektronik iletidir. Bu iletileri almak istemiyorsan buradan çıkabilirsin: {{.UnsubscribeURL}}
 {{- else -}}
-Bu e-posta, {{.AppName}} hesabınız ve talep ettiğiniz işlemlerle ilgili bir bilgilendirme iletisidir; ticari elektronik ileti değildir.
+Bu e-posta, {{.AppName}} hesabı ve yapılan işlemlerle ilgili bir bilgilendirme iletisidir; ticari elektronik ileti değildir.
 {{- end}}

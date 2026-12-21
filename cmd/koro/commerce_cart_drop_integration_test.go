@@ -45,7 +45,7 @@ func TestCommerce_Cart_UnpaidLineDropped_StaleTransferRefunded(t *testing.T) {
 	}
 	p.booth = lineOf[booth]
 	workshopLine := lineOf[workshop]
-	e.mail.wait(seed.CompanyEmail, "Siparişiniz alındı")
+	e.mail.wait(seed.CompanyEmail, "Siparişin alındı")
 
 	e.post("/offerings/"+workshop+"/cancel", e.clubToken, map[string]any{"cancel_reason": "Synthetic cancellation"}, http.StatusOK)
 	waitUntil(t, "unpaid cart line dropped by outbox", func() bool {
@@ -68,7 +68,7 @@ func TestCommerce_Cart_UnpaidLineDropped_StaleTransferRefunded(t *testing.T) {
 	if n := e.count(`SELECT quantity_sold FROM offerings WHERE id=$1`, workshop); n != 0 {
 		t.Fatalf("units of the cancelled workshop sold=%d", n)
 	}
-	mail := e.mail.wait(seed.CompanyEmail, "Sipariş tutarınız değişti")
+	mail := e.mail.wait(seed.CompanyEmail, "Sipariş tutarın değişti")
 	if !strings.Contains(mail.Text, p.no) || !strings.Contains(mail.Text, money.Decimal(12000)) {
 		t.Fatalf("line dropped e-mail without the reference code or the new amount: %s", mail.Text)
 	}

@@ -160,7 +160,7 @@ func (e *commerceEnv) proof(a *authenticator) map[string]any {
 func (e *commerceEnv) privileged(email string) (string, *authenticator) {
 	e.t.Helper()
 	e.c.do(http.MethodPost, "/api/v1/auth/password-resets", "", map[string]any{"email": email}, nil, http.StatusAccepted)
-	mail := e.mail.wait(email, "Koro parolanızı sıfırlayın")
+	mail := e.mail.wait(email, "Koro parolanı sıfırla")
 	match := linkToken.FindStringSubmatch(mail.Text)
 	if len(match) != 2 {
 		e.t.Fatal("password reset mail has no link token")
@@ -337,7 +337,7 @@ func (e *commerceEnv) place(mixed bool) commerceOrder {
 		e.t.Fatalf("instructions: %v", instructions)
 	}
 	// Wait before capturing: payment instructions only apply to an unpaid order.
-	mail := e.mail.wait(seed.CompanyEmail, "Siparişiniz alındı")
+	mail := e.mail.wait(seed.CompanyEmail, "Siparişin alındı")
 	if !strings.Contains(mail.Text, p.no) || !strings.Contains(mail.Text, commerceIBAN) {
 		e.t.Fatalf("instructions mail missing reference/IBAN: %s", mail.Subject)
 	}

@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-205 (Q-50): the in-app and push alert of the security notice kind
 # recovery_code_used (identity.send_security_notice; e-mail: identity.mfa_notice).

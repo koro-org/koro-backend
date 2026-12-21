@@ -1,8 +1,10 @@
-Yeni bir ilgili kişi başvurusu alındı.
+Yeni bir KVKK talebi alındı.
 
-Başvuru no: {{index .Data "dsr_id"}}
-Tür: {{index .Data "type"}}
-Kanal: {{index .Data "channel"}}
+Talep no: {{index .Data "dsr_id"}}
+Tür: {{template "type_tr" (index .Data "type")}}
+Kanal: {{template "channel_tr" (index .Data "channel")}}
 Yasal son tarih: {{index .Data "due_date"}}
 
-Başvurunun içeriği bu e-postaya konmaz; Koro yönetim panelindeki başvuru kuyruğundan inceleyin.
+Talebin içeriğini bu e-postaya koymuyoruz; Koro yönetim panelindeki KVKK taleplerinden incele.
+{{- define "type_tr"}}{{$v := printf "%v" .}}{{if eq $v "access"}}Verilere erişim{{else if eq $v "export"}}Verilerin kopyası{{else if eq $v "rectification"}}Düzeltme{{else if eq $v "erasure"}}Silme (hesabın kapatılması){{else if eq $v "restriction"}}İşlemenin kısıtlanması{{else if eq $v "objection"}}İtiraz{{else if eq $v "profiling_access"}}Profil raporu (otomatik değerlendirme){{else if eq $v "profiling_objection"}}Otomatik değerlendirmeye itiraz{{else if eq $v "info"}}Bilgi talebi{{else}}{{$v}}{{end}}{{end}}
+{{- define "channel_tr"}}{{$v := printf "%v" .}}{{if eq $v "in_app"}}Uygulama içi{{else if eq $v "email"}}E-posta{{else if eq $v "post"}}Posta{{else if eq $v "kep"}}KEP{{else if eq $v "in_person"}}Elden{{else}}{{$v}}{{end}}{{end}}

@@ -260,7 +260,7 @@ func TestTaxIDRejected_TemplateCarriesTheReason(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", loc, err)
 		}
-		if r.Version != 2 || !strings.Contains(r.Text, reason) || !strings.Contains(r.HTML, "VKN &lt;b&gt;unvanla&lt;/b&gt; eşleşmiyor") ||
+		if r.Version != 3 || !strings.Contains(r.Text, reason) || !strings.Contains(r.HTML, "VKN &lt;b&gt;unvanla&lt;/b&gt; eşleşmiyor") ||
 			strings.Contains(r.HTML, "<b>unvanla") || strings.Contains(r.Subject, "unvanla") {
 			t.Fatalf("%s: rendered %+v", loc, r)
 		}

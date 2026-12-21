@@ -1,8 +1,8 @@
 Merhaba {{.Data.name}},
 
-Koro hesabınızda öğrenciliğinizi bu üniversite adresiyle doğrulamak için onaylayın:
+Koro hesabında öğrenciliğini bu üniversite adresiyle doğrulamak için bağlantıyı aç:
 {{index .Data "link"}}
 
-Bağlantı {{index .Data "valid_minutes"}} dakika geçerlidir ve bir kez kullanılabilir. Uygulamada kod istenirse şunu girin: {{index .Data "token"}}
+Bağlantı {{if eq (printf "%v" (index .Data "valid_minutes")) "1440"}}24 saat{{else}}{{index .Data "valid_minutes"}} dakika{{end}} geçerlidir ve yalnız bir kez kullanılabilir. Uygulamada kod istenirse şunu gir: {{index .Data "token"}}
 
-Doğrulama bir yıl geçerlidir. Bu isteği siz yapmadıysanız bu iletiyi yok sayın.
+Doğrulama bir yıl geçerlidir. Bu isteği sen yapmadıysan bu e-postayı dikkate alma.

@@ -1,4 +1,4 @@
-version: 2
+version: 3
 category: transactional
 # T-336 (BE-089): in-app, push and e-mail; the user switches each channel
 # off separately (contact_requests, 02 §6.5). The e-mail is informational

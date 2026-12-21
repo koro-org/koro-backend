@@ -191,7 +191,7 @@ func TestHTTP_CalendarAndExportContract(t *testing.T) {
 
 	rec, _ = call(t, app, "company_member", http.MethodGet, base+"export?stage=interested&sort=next_step_on", nil, nil)
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/csv") ||
-		rec.Header().Get("Content-Disposition") != `attachment; filename="koro-takip-2026-12-21.csv"` ||
+		rec.Header().Get("Content-Disposition") != `attachment; filename="koro-izlenenler-2026-12-21.csv"` ||
 		rec.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(rec.Body.String(), "\uFEFFEtkinlik;") ||
 		!strings.Contains(rec.Body.String(), "Kariyer Günü") {
 		t.Fatalf("export = %d %v %q", rec.Code, rec.Header(), rec.Body)

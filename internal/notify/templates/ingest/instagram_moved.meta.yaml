@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-226: the account the club had connected was connected to another club by its
 # owner: the events collected from it for this club were deleted. In-app only,

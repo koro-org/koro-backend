@@ -1,7 +1,7 @@
 // Package pipeline is the company's follow-up of club and university
 // events and of the clubs themselves (BE-286; design
 // sirket-takvim-takip-2026-12-21 §3–§5, slice 1): a follow-up record
-// ("takip kaydı") with a stage, an assignee, a next step and its day,
+// ("izleme kaydı") with a stage, an assignee, a next step and its day,
 // notes of four kinds (a plain note, a call, an e-mail, a meeting: contact
 // made outside Koro) and the history of who changed what and when. It is
 // the company's internal record: the club never sees it, nor learns that

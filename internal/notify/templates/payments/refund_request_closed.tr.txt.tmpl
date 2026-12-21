@@ -1,6 +1,6 @@
 Merhaba {{index .Data "name"}},
 
-{{if eq (index .Data "change") "accepted"}}Satışınıza ait iade talebi kabul edildi; iade finans onayından sonra alıcıya gönderilecek ve satış payınıza yansıyacak.{{else if eq (index .Data "change") "rejected"}}Satışınıza ait iade talebi reddedildi.{{else}}Satışınıza ait iade talebi alıcı tarafından geri çekildi.{{end}}
+{{if eq (index .Data "change") "accepted"}}Satışına ait iade talebi kabul edildi. İade, finans onayından sonra alıcıya gönderilecek ve satış payına yansıyacak.{{else if eq (index .Data "change") "rejected"}}Satışına ait iade talebi reddedildi.{{else}}Alıcı, satışına ait iade talebini geri çekti.{{end}}
 
 Sipariş: {{index .Data "order_no"}}
 Kalem: {{index .Data "line_title"}}

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/problem"
 )
@@ -126,7 +127,7 @@ func (s *service) prepare(m Message) (content, error) {
 // deliver performs one attempt for a claimed delivery and returns the result
 // to record plus the error for the caller.
 func (s *service) deliver(ctx context.Context, m Message, c content, d Delivery) (Result, error) {
-	skip, pushChannels, err := s.gate(ctx, m, c.meta, d)
+	skip, pushChannels, err := s.gate(ctx, m, c.meta)
 	if err != nil {
 		return failure("", err)
 	}
@@ -176,9 +177,11 @@ const inAppProvider = "in_app"
 //
 // Consent and preferences are disjoint: commercial messages ignore the
 // preferences, transactional ones never ask for consent.
-func (s *service) gate(ctx context.Context, m Message, meta TemplateMeta, d Delivery) (Status, []Channel, error) {
+func (s *service) gate(ctx context.Context, m Message, meta TemplateMeta) (Status, []Channel, error) {
 	if m.Channel == ChannelEmail {
-		suppressed, err := s.d.Store.IsSuppressed(ctx, d.RecipientIndex)
+		// By the address, not by the delivery's index: a retry may carry one of
+		// a key that is no longer in use.
+		suppressed, err := s.d.Store.IsSuppressed(ctx, s.indexOf(m.ToEmail).All()...)
 		if err != nil {
 			return "", nil, err
 		}
@@ -251,11 +254,11 @@ func (s *service) recipientIndex(m Message) []byte {
 	if m.Channel != ChannelEmail {
 		return nil
 	}
-	return s.indexOf(m.ToEmail)
+	return s.indexOf(m.ToEmail).Sum
 }
 
 // indexOf is the blind index of an address (02 §6.1, §6.2).
-func (s *service) indexOf(email string) []byte {
+func (s *service) indexOf(email string) crypto.Index {
 	return s.d.Recipients.Index(strings.ToLower(strings.TrimSpace(email)))
 }
 

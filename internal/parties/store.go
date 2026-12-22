@@ -28,6 +28,10 @@ type Store interface {
 	// ErrTaxIDTaken when an active party of the same kind has the VKN or
 	// TCKN blind index; ErrPlatformExists for a second platform party.
 	InsertParty(ctx context.Context, p LegalParty) (LegalParty, error)
+	// ClaimTCKN holds a national ID (its blind indexes under every key,
+	// crypto.Index.All) for the rest of the transaction: 409 ErrTaxIDTaken when
+	// an active party of the kind other than partyID has one of them.
+	ClaimTCKN(ctx context.Context, kind Kind, partyID uuid.UUID, indexes [][]byte) error
 	// InsertPlatformIfAbsent writes p (kind platform) unless a platform
 	// party exists; it returns the stored platform party and whether it was
 	// written now (ON CONFLICT DO NOTHING: the transaction stays usable).

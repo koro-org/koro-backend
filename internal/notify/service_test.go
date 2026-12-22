@@ -13,6 +13,7 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/notify"
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
 	"koro/internal/platform/obs"
 	"koro/internal/platform/problem"
@@ -446,7 +447,9 @@ func TestSender_PushNoopByDefault_InAppWritesTheInbox(t *testing.T) {
 
 type fixedIndexer struct{}
 
-func (fixedIndexer) Index(email string) []byte { return []byte("idx:" + email) }
+func (fixedIndexer) Index(email string) crypto.Index {
+	return crypto.Index{Sum: []byte("idx:" + email)}
+}
 
 func TestSender_RecipientIndexReceivesNormalisedAddressAndNothingElseIsStored(t *testing.T) {
 	t.Parallel()

@@ -228,12 +228,19 @@ func (s *MemStore) DeleteEndedInstagramConnections(ctx context.Context, before t
 }
 
 // PutInstagramWithdrawal implements Store.
-func (s *MemStore) PutInstagramWithdrawal(_ context.Context, w InstagramWithdrawal) error {
+func (s *MemStore) PutInstagramWithdrawal(_ context.Context, w InstagramWithdrawal, others ...[]byte) error {
 	if len(w.AccountKey) != 32 || w.CreatedAt.IsZero() {
 		return errCheck
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, o := range others {
+		if old, ok := s.instagram.withdrawals[string(o)]; ok {
+			delete(s.instagram.withdrawals, string(o))
+			old.AccountKey, old.KeyID = w.AccountKey, w.KeyID
+			s.instagram.withdrawals[string(w.AccountKey)] = old
+		}
+	}
 	if old, ok := s.instagram.withdrawals[string(w.AccountKey)]; ok {
 		old.Final = old.Final || w.Final
 		w = old
@@ -243,21 +250,24 @@ func (s *MemStore) PutInstagramWithdrawal(_ context.Context, w InstagramWithdraw
 }
 
 // InstagramWithdrawal implements Store.
-func (s *MemStore) InstagramWithdrawal(_ context.Context, key []byte) (InstagramWithdrawal, error) {
+func (s *MemStore) InstagramWithdrawal(_ context.Context, keys ...[]byte) (InstagramWithdrawal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w, ok := s.instagram.withdrawals[string(key)]
-	if !ok {
-		return w, errNotFound
+	for _, k := range keys {
+		if w, ok := s.instagram.withdrawals[string(k)]; ok {
+			return w, nil
+		}
 	}
-	return w, nil
+	return InstagramWithdrawal{}, errNotFound
 }
 
 // DeleteInstagramWithdrawal implements Store.
-func (s *MemStore) DeleteInstagramWithdrawal(_ context.Context, key []byte) error {
+func (s *MemStore) DeleteInstagramWithdrawal(_ context.Context, keys ...[]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.instagram.withdrawals, string(key))
+	for _, k := range keys {
+		delete(s.instagram.withdrawals, string(k))
+	}
 	return nil
 }
 

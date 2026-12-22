@@ -260,6 +260,30 @@ func storeInstagramContract(t *testing.T, mk func(t *testing.T) (ingest.Store, w
 		if err := st.PutInstagramWithdrawal(ctx, ingest.InstagramWithdrawal{AccountKey: []byte("robotik"), CreatedAt: t0}); err == nil {
 			t.Error("a name was stored as a key")
 		}
+		// The same account under two blind index keys (BE-313): one record, which
+		// moves to the key in use and stays final.
+		old, now, x2 := fp("old "+next()), fp("new "+next()), "x2"
+		if err := st.PutInstagramWithdrawal(ctx, ingest.InstagramWithdrawal{AccountKey: old, Final: true, CreatedAt: t0}); err != nil {
+			t.Fatal(err)
+		}
+		if w, err := st.InstagramWithdrawal(ctx, now, old); err != nil || !bytes.Equal(w.AccountKey, old) || w.KeyID != nil {
+			t.Errorf("by both keys = %+v %v", w, err)
+		}
+		if err := st.PutInstagramWithdrawal(ctx, ingest.InstagramWithdrawal{AccountKey: now, KeyID: &x2, CreatedAt: t0.Add(time.Hour)}, old); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.InstagramWithdrawal(ctx, old); !errors.Is(err, ingest.ErrNoRow) {
+			t.Errorf("the record under the old key = %v, want none", err)
+		}
+		if w, err := st.InstagramWithdrawal(ctx, now); err != nil || !w.Final || w.KeyID == nil || *w.KeyID != x2 || !w.CreatedAt.Equal(t0) {
+			t.Errorf("moved = %+v %v", w, err)
+		}
+		if err := st.DeleteInstagramWithdrawal(ctx, old, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.InstagramWithdrawal(ctx, now, old); !errors.Is(err, ingest.ErrNoRow) {
+			t.Errorf("lifted by both keys = %v", err)
+		}
 
 		id, code := "17841400000000042", hex.EncodeToString(fp("code " + next())[:16])
 		d := ingest.InstagramDeletionRequest{Code: code, AccountID: &id, SignedAt: t0, ReceivedAt: t0}

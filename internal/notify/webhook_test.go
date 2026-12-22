@@ -67,15 +67,15 @@ type webhookFixture struct {
 	q  *queue.Mem
 }
 
-func newWebhookFixture(t *testing.T) webhookFixture {
+func newWebhookFixture(t *testing.T, mod ...func(*notify.Deps)) webhookFixture {
 	t.Helper()
 	q := queue.NewMem()
 	var in *inbox.Inbox
-	f := newFixture(t, func(d *notify.Deps) {
+	f := newFixture(t, append([]func(*notify.Deps){func(d *notify.Deps) {
 		in = inbox.New(inbox.Deps{Store: inbox.NewMemStore(), Tx: db.NopTx{}, Queue: q, Clock: d.Clock, Log: obs.Discard()})
 		d.Inbox = in
 		d.Webhooks = notify.WebhookConfig{ResendSecret: resendSecret, SESTopicARNs: []string{testTopicARN}, SNSCerts: &fakeCerts{}}
-	})
+	}}, mod...)...)
 	if err := in.Register(f.mod.Webhook); err != nil {
 		t.Fatal(err)
 	}

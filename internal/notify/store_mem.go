@@ -167,34 +167,41 @@ func (s *memStore) DeleteDeliveriesOf(_ context.Context, userID uuid.UUID) (int,
 
 // ---------------------------------------------------------------- suppressions
 
-func (s *memStore) Suppress(_ context.Context, sup Suppression) (bool, error) {
+func (s *memStore) Suppress(_ context.Context, sup Suppression, others ...[]byte) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := string(sup.EmailIndex)
 	if _, ok := s.suppressions[k]; ok {
 		return false, nil
 	}
+	for _, o := range others {
+		if old, ok := s.suppressions[string(o)]; ok {
+			delete(s.suppressions, string(o))
+			old.EmailIndex, old.KeyID = slices.Clone(sup.EmailIndex), sup.KeyID
+			s.suppressions[k] = old
+			return false, nil
+		}
+	}
 	sup.EmailIndex = slices.Clone(sup.EmailIndex)
 	s.suppressions[k] = sup
 	return true, nil
 }
 
-func (s *memStore) IsSuppressed(_ context.Context, idx []byte) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.suppressions[string(idx)]
-	return ok, nil
+func (s *memStore) IsSuppressed(ctx context.Context, indexes ...[]byte) (bool, error) {
+	_, err := s.GetSuppression(ctx, indexes...)
+	return err == nil, nil
 }
 
-func (s *memStore) GetSuppression(_ context.Context, idx []byte) (Suppression, error) {
+func (s *memStore) GetSuppression(_ context.Context, indexes ...[]byte) (Suppression, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sup, ok := s.suppressions[string(idx)]
-	if !ok {
-		return Suppression{}, ErrSuppressionNotFound
+	for _, idx := range indexes {
+		if sup, ok := s.suppressions[string(idx)]; ok {
+			sup.EmailIndex = slices.Clone(sup.EmailIndex)
+			return sup, nil
+		}
 	}
-	sup.EmailIndex = slices.Clone(sup.EmailIndex)
-	return sup, nil
+	return Suppression{}, ErrSuppressionNotFound
 }
 
 func (s *memStore) ListSuppressions(_ context.Context, after *SuppressionPosition, limit int) ([]Suppression, error) {

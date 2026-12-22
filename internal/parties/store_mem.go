@@ -122,6 +122,8 @@ func checkParty(p LegalParty) error {
 		return errCheck
 	case individual != (p.TCKNEnc != nil), individual != (p.TCKNBidx != nil): // legal_parties_tckn_chk
 		return errCheck
+	case p.TCKNBidxKey != nil && p.TCKNBidx == nil: // legal_parties_tckn_bidx_key_chk
+		return errCheck
 	case p.Status == StatusVerified && !individual && p.TaxNo == nil: // legal_parties_verified_tax_no_chk
 		return errCheck
 	case (p.Status == StatusVerified) != (p.VerifiedAt != nil), (p.Status == StatusVerified) != (p.VerifiedBy != nil):
@@ -155,6 +157,20 @@ func (s *MemStore) uniqueParty(p LegalParty) error {
 func cloneParty(p LegalParty) LegalParty {
 	p.TCKNEnc, p.TCKNBidx = bytes.Clone(p.TCKNEnc), bytes.Clone(p.TCKNBidx)
 	return p
+}
+
+// ClaimTCKN implements Store. The lock of the real store has no counterpart
+// here: the tests of two writers at once run on PostgreSQL.
+func (s *MemStore) ClaimTCKN(_ context.Context, kind Kind, partyID uuid.UUID, indexes [][]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.parties {
+		if o.ID != partyID && o.Kind == kind && o.Status != StatusInactive && o.TCKNBidx != nil &&
+			slices.ContainsFunc(indexes, func(x []byte) bool { return bytes.Equal(x, o.TCKNBidx) }) {
+			return ErrTaxIDTaken
+		}
+	}
+	return nil
 }
 
 // InsertParty implements Store.

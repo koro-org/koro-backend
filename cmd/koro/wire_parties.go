@@ -27,7 +27,7 @@ import (
 //	sealer   nil → the shared envelope c.keys.envelope() (an individual's
 //	         TCKN, legal_parties.tckn_enc); without a key the TCKN path
 //	         fails closed (503) and nothing is stored in clear
-//	indexer  nil → crypto.Indexer over CRYPTO_BLIND_INDEX_KEY
+//	indexer  nil → crypto.Indexer over the blind index keys (sharedIndexer)
 //	         (legal_parties.tckn_bidx); without a key the TCKN path is 503
 //	roles    nil → identity's store (c.identity.store when the tests preset
 //	         it, identity.NewGormStore otherwise): the finance admins in
@@ -110,7 +110,7 @@ func (w *partiesWiring) build(c *container) error {
 		}
 	}
 	if d.Indexer == nil {
-		x, err := sharedIndexer(c.infra.platform.Crypto.BlindIndexKey)
+		x, err := sharedIndexer(c.infra.platform.Crypto)
 		if err != nil {
 			return fmt.Errorf("parties: %w", err)
 		}

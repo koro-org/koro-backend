@@ -146,7 +146,8 @@ const (
 // blind index) that must not receive e-mail. Its API ID is the hex of the
 // index (SuppressionID).
 type Suppression struct {
-	EmailIndex []byte // 32 bytes
+	EmailIndex []byte  // 32 bytes
+	KeyID      *string // the key of EmailIndex (crypto.Index.KeyID)
 	Reason     SuppressionReason
 	Source     SuppressionSource
 	CreatedAt  time.Time

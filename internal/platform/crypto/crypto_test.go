@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,22 +162,29 @@ func TestCrypto_BlindIndex_Deterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := x.BlindIndex("identity.email", []byte("ayse@example.test"))
-	b := x.BlindIndex("identity.email", []byte("ayse@example.test"))
+	first := x.BlindIndex("identity.email", []byte("ayse@example.test"))
+	a, b := first.Sum, x.BlindIndex("identity.email", []byte("ayse@example.test")).Sum
+	if first.KeyID != nil || first.Others != nil || x.Rotating() {
+		t.Fatalf("one key gives %+v, want an index that names no key and has no other", first)
+	}
+	// What the indexes in the databases were made with (worked out apart).
+	if got := hex.EncodeToString(a); got != "b3e8b0de24989112745cea4cebf12d8e98fbab06e2732ce423e37f64af67afe9" {
+		t.Fatalf("BlindIndex = %s: the stored indexes would not be found any more", got)
+	}
 	if len(a) != 32 || !hmac.Equal(a, b) {
 		t.Fatalf("BlindIndex is not deterministic: %x vs %x", a, b)
 	}
 	same, _ := crypto.NewIndexer(key(7))
-	if !hmac.Equal(a, same.BlindIndex("identity.email", []byte("ayse@example.test"))) {
+	if !hmac.Equal(a, same.BlindIndex("identity.email", []byte("ayse@example.test")).Sum) {
 		t.Fatal("BlindIndex differs across instances with the same key (restart would break lookups)")
 	}
 	distinct := [][]byte{
-		x.BlindIndex("identity.email", []byte("Ayse@example.test")),
-		x.BlindIndex("parties.email", []byte("ayse@example.test")),
-		x.BlindIndex("identity.email", nil),
+		x.BlindIndex("identity.email", []byte("Ayse@example.test")).Sum,
+		x.BlindIndex("parties.email", []byte("ayse@example.test")).Sum,
+		x.BlindIndex("identity.email", nil).Sum,
 	}
 	other, _ := crypto.NewIndexer(key(8))
-	distinct = append(distinct, other.BlindIndex("identity.email", []byte("ayse@example.test")))
+	distinct = append(distinct, other.BlindIndex("identity.email", []byte("ayse@example.test")).Sum)
 	for i, d := range distinct {
 		if hmac.Equal(a, d) {
 			t.Errorf("case %d collides with the original index", i)
@@ -191,6 +200,56 @@ func TestCrypto_BlindIndex_Deterministic(t *testing.T) {
 	}()
 	if _, err := crypto.NewIndexer(make([]byte, 31)); !errors.Is(err, crypto.ErrConfig) {
 		t.Fatalf("NewIndexer(31 bytes) error = %v", err)
+	}
+}
+
+// TestCrypto_BlindIndex_Rotation (BE-313): the active key writes and names
+// itself, the others only find what they wrote; which one is active does not
+// change the set a value is searched by.
+func TestCrypto_BlindIndex_Rotation(t *testing.T) {
+	t.Parallel()
+	const purpose = "identity.email"
+	v := []byte("ayse@example.test")
+	index := func(active string, keys ...crypto.Key) crypto.Index {
+		t.Helper()
+		x, err := crypto.NewRotatingIndexer(keys, active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.BlindIndex(purpose, v)
+	}
+	k1, k2 := crypto.Key{Secret: key(1)}, crypto.Key{ID: "x2", Secret: key(2)}
+	before, known, switched, done := index("", k1), index("", k1, k2), index("x2", k1, k2), index("x2", k2)
+	if !bytes.Equal(known.Sum, before.Sum) || known.KeyID != nil || !slices.EqualFunc(known.Others, [][]byte{done.Sum}, bytes.Equal) {
+		t.Errorf("with a second key known = %+v, want the first key's index and the second's to search", known)
+	}
+	if !bytes.Equal(switched.Sum, done.Sum) || switched.KeyID == nil || *switched.KeyID != "x2" ||
+		!slices.EqualFunc(switched.Others, [][]byte{before.Sum}, bytes.Equal) {
+		t.Errorf("with the second key active = %+v, want its index by name and the first's to search", switched)
+	}
+	if len(done.Others) != 0 || *done.KeyID != "x2" {
+		t.Errorf("with the first key gone = %+v", done)
+	}
+	if !switched.Has(before.Sum) || !known.Has(done.Sum) || done.Has(before.Sum) || done.Has(nil) {
+		t.Error("Has does not follow the configured keys")
+	}
+
+	for name, c := range map[string]struct {
+		keys   []crypto.Key
+		active string
+		want   string
+	}{
+		"no key":             {nil, "", "is the active one but is not configured"},
+		"active not listed":  {[]crypto.Key{k1, k2}, "x3", `"x3" is the active one`},
+		"active without key": {[]crypto.Key{k2}, "", "without an ID is the active one"},
+		"an ID twice":        {[]crypto.Key{k1, k2, {ID: "x2", Secret: key(3)}}, "x2", `"x2" is listed twice`},
+		"a key twice":        {[]crypto.Key{k1, {ID: "x2", Secret: key(1)}}, "x2", `"x2" has the value of another one`},
+		"short":              {[]crypto.Key{k1, {ID: "x2", Secret: key(2)[:31]}}, "", `"x2" must be at least 32 bytes`},
+		"a bad ID":           {[]crypto.Key{k1, {ID: "x 2", Secret: key(2)}}, "", "needs an ID"},
+	} {
+		if _, err := crypto.NewRotatingIndexer(c.keys, c.active); !errors.Is(err, crypto.ErrConfig) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
 	}
 }
 
@@ -293,6 +352,30 @@ func TestCrypto_MissingKEK_FailsFast(t *testing.T) {
 		t.Fatalf("CRYPTO_KEKS_FILE rejected: %v", err)
 	}
 	const secretB64 = "c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0MTI="
+	// Rotating the blind index key (BE-313): the second key beside the first,
+	// then as the active one, then alone (from a secret file).
+	indexFile := filepath.Join(dir, "crypto_blind_index_keys")
+	if err := os.WriteFile(indexFile, []byte("x2:"+secretB64+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		environ map[string]string
+		keys    int
+		active  string
+	}{
+		"one key":    {base(), 1, ""},
+		"both known": {base("CRYPTO_BLIND_INDEX_KEYS", "x2:"+secretB64), 2, ""},
+		"switched":   {base("CRYPTO_BLIND_INDEX_KEYS", "x2:"+secretB64, "CRYPTO_BLIND_INDEX_ACTIVE", "x2"), 2, "x2"},
+		"first gone": {base("CRYPTO_BLIND_INDEX_KEY", "<unset>", "CRYPTO_BLIND_INDEX_KEYS_FILE", indexFile, "CRYPTO_BLIND_INDEX_ACTIVE", "x2"), 1, "x2"},
+	} {
+		cfg, err := config.Load[cryptoOnly](c.environ)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if keys, active, err := cfg.Crypto.IndexKeys(); err != nil || len(keys) != c.keys || active != c.active {
+			t.Errorf("%s: %d keys, active %q, %v; want %d, %q", name, len(keys), active, err, c.keys, c.active)
+		}
+	}
 	tests := []struct {
 		name    string
 		environ map[string]string
@@ -306,6 +389,15 @@ func TestCrypto_MissingKEK_FailsFast(t *testing.T) {
 		{"bad base64", base("CRYPTO_KEKS", "k1:"+secretB64[:20]+"!!"), "CRYPTO_KEKS"},
 		{"placeholder in prod", base("APP_ENV", "prod"), "looks like a placeholder"},
 		{"blind index key short", base("CRYPTO_BLIND_INDEX_KEY", "c2hvcnQ="), "CRYPTO_BLIND_INDEX_KEY"},
+		{"blind index key unset", base("CRYPTO_BLIND_INDEX_KEY", "<unset>"), "CRYPTO_BLIND_INDEX_KEY is required unless"},
+		{"blind index list alone, none active", base("CRYPTO_BLIND_INDEX_KEY", "<unset>", "CRYPTO_BLIND_INDEX_KEYS", "x2:"+secretB64),
+			"CRYPTO_BLIND_INDEX_KEY is required unless"},
+		{"active blind index key not listed", base("CRYPTO_BLIND_INDEX_KEYS", "x2:"+secretB64, "CRYPTO_BLIND_INDEX_ACTIVE", "x3"),
+			`"x3" is the active one but is not configured`},
+		{"blind index key ID twice", base("CRYPTO_BLIND_INDEX_KEYS", "x2:"+secretB64+",x2:ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2ZGV2ZGU="),
+			`"x2" is listed twice`},
+		{"short named blind index key", base("CRYPTO_BLIND_INDEX_KEYS", "x2:c2hvcnQ="), `"x2" must be at least`},
+		{"blind index list without IDs", base("CRYPTO_BLIND_INDEX_KEYS", secretB64), "CRYPTO_BLIND_INDEX_KEYS"},
 		{"token keys missing", base("CRYPTO_TOKEN_KEYS", "<unset>"), "CRYPTO_TOKEN_KEYS"},
 		{"reserved OpenBao key id", base("CRYPTO_KEKS", "bao.k1:"+secretB64), "reserved prefix"},
 		{"prod requires OpenBao", base("APP_ENV", "prod"), "CRYPTO_OPENBAO_ADDR is required in prod"},

@@ -1120,7 +1120,7 @@ func TestInstagram_AWithdrawnAccountIsNotReadAgainByItself(t *testing.T) {
 	if _, err := e.svc.DisconnectInstagram(ctx, e.admin, e.club); err != nil {
 		t.Fatal(err)
 	}
-	key := testIndexer(t).BlindIndex("ingest.instagram_withdrawals.account_key", []byte("cekilen_kulup"))
+	key := testIndexer(t).BlindIndex(ingest.WithdrawalIndexPurpose, []byte("cekilen_kulup")).Sum
 	if w, err := e.store.InstagramWithdrawal(ctx, key); err != nil || w.Final || bytes.Contains(w.AccountKey, []byte("cekilen")) {
 		t.Fatalf("trace = %+v %v", w, err)
 	}

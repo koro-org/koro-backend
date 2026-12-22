@@ -174,6 +174,7 @@ type LegalParty struct {
 	TaxNo             *string    `gorm:"column:tax_no"` // VKN
 	TCKNEnc           []byte     `gorm:"column:tckn_enc" json:"-"`
 	TCKNBidx          []byte     `gorm:"column:tckn_bidx" json:"-"`
+	TCKNBidxKey       *string    `gorm:"column:tckn_bidx_key" json:"-"` // the key of TCKNBidx (crypto.Index.KeyID)
 	MersisNo          *string    `gorm:"column:mersis_no"`
 	Address           Address    `gorm:"column:address;type:jsonb"`
 	Email             *string    `gorm:"column:email"`
@@ -198,7 +199,7 @@ func (p LegalParty) HasTCKN() bool { return len(p.TCKNEnc) > 0 }
 // withoutSecrets returns p without the encrypted national ID and its blind
 // index (what other modules see).
 func (p LegalParty) withoutSecrets() LegalParty {
-	p.TCKNEnc, p.TCKNBidx = nil, nil
+	p.TCKNEnc, p.TCKNBidx, p.TCKNBidxKey = nil, nil, nil
 	return p
 }
 

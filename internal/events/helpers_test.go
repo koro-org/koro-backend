@@ -404,7 +404,10 @@ var embeddedTemplates = sync.OnceValues(notify.EmbeddedTemplates)
 // hashIndex is a blind index stand-in (notify.RecipientIndexer).
 type hashIndex struct{}
 
-func (hashIndex) Index(email string) []byte { h := sha256.Sum256([]byte(email)); return h[:] }
+func (hashIndex) Index(email string) crypto.Index {
+	h := sha256.Sum256([]byte(email))
+	return crypto.Index{Sum: h[:]}
+}
 
 // realMail is a notify service over an in-memory store and transport.
 func realMail(t *testing.T, clk *clock.Fake) (notify.Sender, *notify.MemTransport, notify.Store) {

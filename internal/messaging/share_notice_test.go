@@ -17,6 +17,7 @@ import (
 	"koro/internal/consent"
 	"koro/internal/messaging"
 	"koro/internal/notify"
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
@@ -336,9 +337,9 @@ func (p *pushRecorder) of(user uuid.UUID) []notify.PushMessage {
 // indexer is notify's recipient blind index for the tests.
 type indexer struct{}
 
-func (indexer) Index(email string) []byte {
+func (indexer) Index(email string) crypto.Index {
 	sum := sha256.Sum256([]byte(email))
-	return sum[:]
+	return crypto.Index{Sum: sum[:]}
 }
 
 // nopAudit is notify's audit port (its own records are not under test).

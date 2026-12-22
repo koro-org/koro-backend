@@ -12,6 +12,7 @@ import (
 	"koro/internal/files"
 	"koro/internal/notify"
 	"koro/internal/orgs"
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/ratelimit"
 )
 
@@ -331,7 +332,7 @@ type InstagramLogin interface {
 // account that was withdrawn is remembered without its name (BE-226;
 // withdrawalKey). nil → nothing can be connected.
 type Indexer interface {
-	BlindIndex(purpose string, v []byte) []byte
+	BlindIndex(purpose string, v []byte) crypto.Index
 }
 
 // Sealer is platform/crypto's Envelope (02 §0.4): the tokens of the connected

@@ -1,6 +1,9 @@
 package db
 
 import (
+	"context"
+	"encoding/hex"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -14,6 +17,26 @@ func LockIf(q *gorm.DB, lock bool) *gorm.DB {
 		return q.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate})
 	}
 	return q
+}
+
+// LockIndex holds the blind indexes of one value (crypto.Index.All) for the
+// rest of the transaction carried by ctx, so that of two writers of the same
+// value the second one sees the row of the first, whichever key each of them
+// writes with. It locks no row and creates none.
+//
+// cross-org: digests; no table is read.
+func LockIndex(ctx context.Context, orm *gorm.DB, sums [][]byte) error {
+	names := make([]string, len(sums))
+	for i, s := range sums {
+		names[i] = hex.EncodeToString(s)
+	}
+	slices.Sort(names) // one order for everybody: no deadlock
+	for _, n := range names {
+		if err := Conn(ctx, orm).Exec(`SELECT pg_advisory_xact_lock(hashtextextended( ?, 0))`, "blind_index:"+n).Error; err != nil {
+			return Translate(err)
+		}
+	}
+	return nil
 }
 
 // UTCPtr returns t in UTC (nil stays nil): timestamps leave the service and

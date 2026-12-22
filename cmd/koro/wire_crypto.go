@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"time"
 
+	"koro/internal/ingest"
+	"koro/internal/parties"
 	"koro/internal/platform/config"
 	"koro/internal/platform/crypto"
 	"koro/internal/platform/crypto/openbao"
+	"koro/internal/platform/crypto/reindex"
 	"koro/internal/platform/crypto/rewrap"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/queue"
@@ -105,21 +108,42 @@ func (k *cryptoKeys) envelope() (*crypto.Envelope, error) {
 	return k.env, nil
 }
 
-// sharedIndexer returns the Indexer over CRYPTO_BLIND_INDEX_KEY, nil without one
-// (wiring tests, `koro openapi`).
-func sharedIndexer(key config.Secret) (*crypto.Indexer, error) {
-	if key.IsZero() {
-		return nil, nil
-	}
-	k, err := crypto.ParseKey(key.Reveal())
+// sharedIndexer returns the Indexer over the blind index keys (config.Crypto
+// IndexKeys), nil without one (wiring tests, `koro openapi`).
+func sharedIndexer(cfg config.Crypto) (*crypto.Indexer, error) {
+	keys, active, err := cfg.IndexKeys()
 	if err != nil {
 		return nil, fmt.Errorf("blind index key: %w", err)
 	}
-	x, err := crypto.NewIndexer(k)
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	x, err := crypto.NewRotatingIndexer(keys, active)
 	if err != nil {
 		return nil, fmt.Errorf("blind index key: %w", err)
 	}
 	return x, nil
+}
+
+// blindIndexColumns are the blind indexes something searches, with the place
+// their clear values are read from when the key changes (crypto.reindex,
+// `koro keys status`; BE-313). notification_deliveries.recipient_bidx is not
+// one of them: nothing looks for it, and the rows leave with their retention.
+//
+// Two of them hold values Koro may have nowhere else: a suppressed address
+// without an account, and a withdrawn Instagram account that is no source any
+// more. Their rows stay under the key they were written with (package reindex).
+func blindIndexColumns() []reindex.Column {
+	return []reindex.Column{
+		{Name: "notify.email_suppressions.email_bidx", Table: "email_suppressions", Index: "email_bidx", KeyID: "email_bidx_key",
+			Purpose: blindIndexPurpose, Source: reindex.Source{Table: "users", Key: "id", Column: "email_normalized"}},
+		{Name: "parties.legal_parties.tckn_bidx", Table: "legal_parties", Index: "tckn_bidx", KeyID: "tckn_bidx_key",
+			Purpose: parties.TCKNIndexPurpose, Source: reindex.Source{Table: "legal_parties", Key: "id", Column: "tckn_enc",
+				SealPurpose: parties.TCKNSealPurposePrefix}},
+		{Name: "ingest.instagram_withdrawals.account_key", Table: "ingest_instagram_withdrawals", Index: "account_key",
+			KeyID: "account_key_id", Purpose: ingest.WithdrawalIndexPurpose,
+			Source: reindex.Source{Table: "ingest_sources", Key: "id", Column: "handle"}},
+	}
 }
 
 // addRewrap declares an envelope-encrypted column for crypto.rewrap. The
@@ -138,7 +162,8 @@ func (k *cryptoKeys) addRewrap(col rewrap.Column) error {
 }
 
 // tasks schedules crypto.rewrap (hourly, low) when an envelope and the
-// database exist, and crypto.renew_token (hourly, default) with OpenBao.
+// database exist, crypto.renew_token (hourly, default) with OpenBao, and
+// crypto.reindex (hourly, low) while there is more than one blind index key.
 func (k *cryptoKeys) tasks(c *container) {
 	if k.env == nil || c.infra.db == nil {
 		return
@@ -148,14 +173,34 @@ func (k *cryptoKeys) tasks(c *container) {
 		ORM: c.infra.db.ORM, Tx: c.infra.db.Tx, Envelope: k.env, Columns: k.columns, Clock: c.infra.clock, Log: log,
 	})
 	if err != nil { // columns were validated by addRewrap; keep a loud failure anyway
-		c.infra.jobs.Schedule(queue.Job{Name: rewrap.JobName, Cron: rewrap.Cron, Queue: queue.Low, Unique: time.Minute,
-			Handle: func(context.Context) error { return err }})
-		return
+		c.infra.jobs.Schedule(brokenJob(rewrap.JobName, rewrap.Cron, err))
+	} else {
+		c.infra.jobs.Schedule(j.QueueJob())
 	}
-	c.infra.jobs.Schedule(j.QueueJob())
 	if k.transit != nil {
 		c.infra.jobs.Schedule(renewTokenJob(k.transit, log))
 	}
+	x, err := sharedIndexer(c.infra.platform.Crypto)
+	if err == nil && (x == nil || !x.Rotating()) {
+		return
+	}
+	var r *reindex.Job
+	if err == nil {
+		r, err = reindex.New(reindex.Deps{ORM: c.infra.db.ORM, Indexer: x, Opener: k.env, Columns: blindIndexColumns(),
+			Clock: c.infra.clock, Log: log})
+	}
+	if err != nil {
+		c.infra.jobs.Schedule(brokenJob(reindex.JobName, reindex.Cron, err))
+		return
+	}
+	c.infra.jobs.Schedule(r.QueueJob())
+}
+
+// brokenJob takes the place of a job that could not be made: every run fails
+// with err.
+func brokenJob(name, cron string, err error) queue.Job {
+	return queue.Job{Name: name, Cron: cron, Queue: queue.Low, Unique: time.Minute,
+		Handle: func(context.Context) error { return err }}
 }
 
 // tokenRenewer is what crypto.renew_token needs from openbao.Transit.

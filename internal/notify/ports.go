@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/platform/crypto"
 )
 
 // Consumer-side ports (05 §2.1 ports.go): the narrow interfaces notify needs
@@ -82,8 +83,9 @@ type PushSender interface {
 // and email_suppressions.email_bidx. The composition root adapts
 // platform/crypto.Indexer. Required.
 type RecipientIndexer interface {
-	// Index receives the address trimmed and lower-cased and returns 32 bytes.
-	Index(email string) []byte
+	// Index receives the address trimmed and lower-cased. Its sums are 32
+	// bytes; Others are those of the keys being rotated in or out (BE-313).
+	Index(email string) crypto.Index
 }
 
 // AuditLogger is what notify needs from audit (01 §4.1): preference and push

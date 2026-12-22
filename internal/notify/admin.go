@@ -85,7 +85,7 @@ func (s *service) AdminListSuppressions(ctx context.Context, a authz.Actor, acce
 	var out SuppressionPage
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		if q.Email != "" {
-			sup, err := s.d.Store.GetSuppression(ctx, s.indexOf(q.Email))
+			sup, err := s.d.Store.GetSuppression(ctx, s.indexOf(q.Email).All()...)
 			switch {
 			case err == nil:
 				out.Items = []Suppression{sup}

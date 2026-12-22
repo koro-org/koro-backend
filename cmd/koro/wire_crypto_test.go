@@ -29,6 +29,7 @@ import (
 	"koro/internal/platform/iys/iystest"
 	"koro/internal/platform/iys/official"
 	"koro/internal/platform/obs"
+	"koro/internal/platform/textx"
 )
 
 const testKEKs = "pilot1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
@@ -135,7 +136,8 @@ func TestWire_CryptoKeys_NoKeyAndLocal(t *testing.T) {
 
 // The crypto jobs (01 §7 additions): crypto.rewrap hourly at :50 on the low
 // queue whenever an envelope and the database exist, crypto.renew_token
-// hourly at :07 with OpenBao only.
+// hourly at :07 with OpenBao only, crypto.reindex hourly at :35 on the low queue
+// while there is more than one blind index key (BE-313).
 func TestWire_CryptoJobs(t *testing.T) {
 	t.Parallel()
 	bao := openbaotest.NewFake(t, "koro-kek")
@@ -166,6 +168,43 @@ func TestWire_CryptoJobs(t *testing.T) {
 	}
 	if none := jobsOf(config.Crypto{}); len(none) != 0 {
 		t.Fatalf("jobs without keys = %q", none)
+	}
+	const first, second = "aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWQ=", "x2:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+	oneIndex := config.Crypto{KEKs: config.NewSecret(testKEKs), BlindIndexKey: config.NewSecret(first)}
+	if got := jobsOf(oneIndex); !slices.Equal(got, []string{"crypto.rewrap 50 * * * * low"}) {
+		t.Fatalf("jobs with one blind index key = %q", got)
+	}
+	twoIndexes := oneIndex
+	twoIndexes.BlindIndexKeys = config.NewSecret(second)
+	if got := jobsOf(twoIndexes); !slices.Equal(got, []string{"crypto.rewrap 50 * * * * low", "crypto.reindex 35 * * * * low"}) {
+		t.Fatalf("jobs with two blind index keys = %q", got)
+	}
+}
+
+// TestWire_BlindIndexColumns (BE-313): the job makes the index of a value as
+// the module that stores it does: an address as users.email_normalized has it
+// gives the index notify looks for.
+func TestWire_BlindIndexColumns(t *testing.T) {
+	t.Parallel()
+	x, err := sharedIndexer(config.Crypto{BlindIndexKey: config.NewSecret("aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWR4aWQ=")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	purposes := map[string]string{}
+	for _, c := range blindIndexColumns() {
+		if err := c.Validate(); err != nil {
+			t.Error(err)
+		}
+		purposes[c.Table] = c.Purpose
+	}
+	for _, email := range []string{"Ayse.Yilmaz@Example.test", " ayşe@example.test ", "AYŞE@EXAMPLE.TEST"} {
+		want := blindIndexer{x: x}.Index(strings.ToLower(strings.TrimSpace(email))).Sum // notify.indexOf
+		if got := x.BlindIndex(purposes["email_suppressions"], []byte(textx.NormalizeEmail(email))).Sum; !bytes.Equal(got, want) {
+			t.Errorf("%q: the job looks for another index than notify", email)
+		}
+	}
+	if x, err := sharedIndexer(config.Crypto{}); x != nil || err != nil {
+		t.Errorf("without a key = %v, %v; want none", x, err)
 	}
 }
 

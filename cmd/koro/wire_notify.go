@@ -34,7 +34,7 @@ import (
 //	consent    nil → c.consent.svc adapted to notify.ConsentChecker
 //	           (consent.Checker.FilterActive, 06 H-43 note); consent is L2
 //	           and built before notify
-//	indexer    nil → platform/crypto blind index (CRYPTO_BLIND_INDEX_KEY)
+//	indexer    nil → platform/crypto blind index (sharedIndexer)
 //	templates  nil → the templates embedded in the binary
 //	snsCerts   nil → the HTTPS fetcher of SNS signing certificates
 //	auditFeed  nil → audit's GORM store (Chained, HeadAt: read only), or the
@@ -92,7 +92,7 @@ const blindIndexPurpose = "notify.email"
 // blindIndexer adapts crypto.Indexer to notify.RecipientIndexer.
 type blindIndexer struct{ x *crypto.Indexer }
 
-func (b blindIndexer) Index(email string) []byte {
+func (b blindIndexer) Index(email string) crypto.Index {
 	return b.x.BlindIndex(blindIndexPurpose, []byte(textx.NormalizeEmail(email)))
 }
 
@@ -203,13 +203,12 @@ func (w *notifyWiring) build(c *container) error {
 	}
 	indexer := w.indexer
 	if indexer == nil {
-		key, err := crypto.ParseKey(c.infra.platform.Crypto.BlindIndexKey.Reveal())
+		x, err := sharedIndexer(c.infra.platform.Crypto)
 		if err != nil {
-			return fmt.Errorf("notify: blind index key: %w", err)
+			return fmt.Errorf("notify: %w", err)
 		}
-		x, err := crypto.NewIndexer(key)
-		if err != nil {
-			return fmt.Errorf("notify: blind index key: %w", err)
+		if x == nil {
+			return errors.New("notify: no blind index key (CRYPTO_BLIND_INDEX_KEY)")
 		}
 		indexer = blindIndexer{x: x}
 	}

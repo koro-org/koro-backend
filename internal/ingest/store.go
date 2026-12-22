@@ -380,12 +380,15 @@ type InstagramStore interface {
 	DeleteEndedInstagramConnections(ctx context.Context, before time.Time, limit int) (int, error)
 
 	// PutInstagramWithdrawal records that an account is not read by itself; a
-	// final one stays final.
-	PutInstagramWithdrawal(ctx context.Context, w InstagramWithdrawal) error
-	// InstagramWithdrawal returns the record of an account or errNotFound.
-	InstagramWithdrawal(ctx context.Context, key []byte) (InstagramWithdrawal, error)
+	// final one stays final. others are the account's keys under the other blind
+	// index keys (crypto.Index.Others): a record under one of them is the same
+	// one and moves to w's. With others the caller holds a transaction.
+	PutInstagramWithdrawal(ctx context.Context, w InstagramWithdrawal, others ...[]byte) error
+	// InstagramWithdrawal returns the record of an account by one of its keys
+	// or errNotFound.
+	InstagramWithdrawal(ctx context.Context, keys ...[]byte) (InstagramWithdrawal, error)
 	// DeleteInstagramWithdrawal lifts it (no error when there is none).
-	DeleteInstagramWithdrawal(ctx context.Context, key []byte) error
+	DeleteInstagramWithdrawal(ctx context.Context, keys ...[]byte) error
 
 	// InsertInstagramDeletion records a data deletion request.
 	InsertInstagramDeletion(ctx context.Context, d InstagramDeletionRequest) error

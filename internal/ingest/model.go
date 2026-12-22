@@ -679,6 +679,8 @@ func (c InstagramConnection) end(why EndedReason, now time.Time) InstagramConnec
 // (withdrawalKey).
 type InstagramWithdrawal struct {
 	AccountKey []byte `gorm:"column:account_key;primaryKey"`
+	// KeyID is the key of AccountKey (crypto.Index.KeyID).
+	KeyID *string `gorm:"column:account_key_id"`
 	// Final: the account's owner had its data deleted: only a new consent lifts
 	// it. Else a platform admin who enables the page does too.
 	Final     bool      `gorm:"column:final"`

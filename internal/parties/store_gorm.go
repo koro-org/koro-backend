@@ -69,6 +69,25 @@ func (s gormStore) InsertParty(ctx context.Context, p LegalParty) (LegalParty, e
 	return s.GetParty(ctx, p.ID)
 }
 
+// ClaimTCKN implements Store with a transaction-scoped advisory lock.
+//
+// cross-org: the national ID is unique across orgs (legal_parties_tckn_uq).
+func (s gormStore) ClaimTCKN(ctx context.Context, kind Kind, partyID uuid.UUID, indexes [][]byte) error {
+	if err := db.LockIndex(ctx, s.orm, indexes); err != nil {
+		return fmt.Errorf("parties: claim national ID: %w", err)
+	}
+	var taken bool
+	err := db.Conn(ctx, s.orm).Raw(`SELECT EXISTS (SELECT 1 FROM legal_parties
+		WHERE kind = ? AND tckn_bidx IN ? AND status <> 'inactive' AND id <> ?)`, kind, indexes, partyID).Scan(&taken).Error
+	if err != nil {
+		return fmt.Errorf("parties: claim national ID: %w", db.Translate(err))
+	}
+	if taken {
+		return ErrTaxIDTaken
+	}
+	return nil
+}
+
 // InsertPlatformIfAbsent implements Store: ON CONFLICT DO NOTHING on
 // legal_parties_platform_uq keeps the transaction usable when the row
 // exists.
@@ -126,14 +145,15 @@ func (s gormStore) UpdateParty(ctx context.Context, p LegalParty) (LegalParty, e
 	var rows []LegalParty
 	err := db.Conn(ctx, s.orm).Raw(`UPDATE legal_parties SET
 		legal_type = @legal_type, title = @title, tax_office = @tax_office, tax_no = @tax_no,
-		tckn_enc = @tckn_enc, tckn_bidx = @tckn_bidx, mersis_no = @mersis_no, address = @address,
+		tckn_enc = @tckn_enc, tckn_bidx = @tckn_bidx, tckn_bidx_key = @tckn_bidx_key,
+		mersis_no = @mersis_no, address = @address,
 		email = @email, phone = @phone, vat_status = @vat_status, e_invoice_alias = @e_invoice_alias,
 		e_invoice_checked_at = @e_invoice_checked_at, status = @status, verified_at = @verified_at,
 		verified_by = @verified_by
 		WHERE id = @id
 		RETURNING *`, map[string]any{
 		"id": p.ID, "legal_type": p.LegalType, "title": p.Title, "tax_office": p.TaxOffice, "tax_no": p.TaxNo,
-		"tckn_enc": p.TCKNEnc, "tckn_bidx": p.TCKNBidx, "mersis_no": p.MersisNo, "address": p.Address,
+		"tckn_enc": p.TCKNEnc, "tckn_bidx": p.TCKNBidx, "tckn_bidx_key": p.TCKNBidxKey, "mersis_no": p.MersisNo, "address": p.Address,
 		"email": p.Email, "phone": p.Phone, "vat_status": p.VATStatus, "e_invoice_alias": p.EInvoiceAlias,
 		"e_invoice_checked_at": p.EInvoiceCheckedAt, "status": p.Status, "verified_at": p.VerifiedAt,
 		"verified_by": p.VerifiedBy,

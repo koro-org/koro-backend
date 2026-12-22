@@ -392,9 +392,10 @@ func (s *service) processWebhook(ctx context.Context, e inbox.Event) error {
 	suppressed, updated := 0, 0
 	if out.suppress != "" {
 		for _, r := range out.recipients {
+			idx := s.indexOf(r)
 			added, err := s.d.Store.Suppress(ctx, Suppression{
-				EmailIndex: s.indexOf(r), Reason: out.suppress, Source: SourceProviderWebhook, CreatedAt: now,
-			})
+				EmailIndex: idx.Sum, KeyID: idx.KeyID, Reason: out.suppress, Source: SourceProviderWebhook, CreatedAt: now,
+			}, idx.Others...)
 			if err != nil {
 				return err
 			}

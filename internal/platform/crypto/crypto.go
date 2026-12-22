@@ -7,7 +7,9 @@
 //     values to the active key (Envelope.Rewrap: opened and sealed again in
 //     memory, since the data AAD binds the header).
 //   - Indexer.BlindIndex: deterministic HMAC-SHA256 of a normalized value for
-//     equality search on encrypted columns (`*_bidx bytea`).
+//     equality search on encrypted columns (`*_bidx bytea`). While its keys
+//     rotate it also gives the indexes under the other keys, and the
+//     crypto.reindex job (subpackage reindex) moves the rows (BE-313).
 //   - Deriver.DerivedToken: HMAC-SHA256 tokens bound to a key id (QR codes;
 //     02 §0.2 "HMAC(k, registration_id ‖ version)").
 //
@@ -41,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -487,31 +490,117 @@ func dataAAD(purpose string, header []byte) []byte {
 // ---------------------------------------------------------------------------
 // Blind index
 
-// Indexer computes blind indexes. Its key cannot rotate without
-// recomputing every stored index, so it is a single key.
+// Index is the blind index of one value. A row stores Sum and KeyID; a search
+// looks for All, and so does a uniqueness check: while two keys are in use the
+// value may be stored under either. A table's UNIQUE constraint sees one key
+// at a time, so a writer that has Others first locks All (LockIndex in
+// platform/db) and looks for them.
+type Index struct {
+	Sum []byte // under the active key, 32 bytes
+	// KeyID names the active key; nil: the key without an ID
+	// (CRYPTO_BLIND_INDEX_KEY), as in the rows written before keys had one.
+	KeyID  *string
+	Others [][]byte // under the other keys; none when there is one key
+}
+
+// All returns Sum and Others.
+func (i Index) All() [][]byte { return append([][]byte{i.Sum}, i.Others...) }
+
+// Has reports whether sum is this value's index, whichever key made it.
+func (i Index) Has(sum []byte) bool {
+	return slices.ContainsFunc(i.All(), func(s []byte) bool { return hmac.Equal(s, sum) })
+}
+
+// Indexer computes blind indexes: new ones with its active key, and those of
+// its other keys to find what they left (BE-313).
 type Indexer struct {
-	key []byte
+	active Key
+	others []Key
 }
 
-// NewIndexer returns an Indexer over a key of at least MinMACKeySize bytes.
+// NewIndexer returns an Indexer over one key of at least MinMACKeySize bytes,
+// which its indexes do not name.
 func NewIndexer(key []byte) (*Indexer, error) {
-	if len(key) < MinMACKeySize {
-		return nil, fmt.Errorf("%w: blind index key must be at least %d bytes", ErrConfig, MinMACKeySize)
-	}
-	return &Indexer{key: append([]byte(nil), key...)}, nil
+	return NewRotatingIndexer([]Key{{Secret: key}}, "")
 }
 
-// BlindIndex returns HMAC-SHA256 of v under the purpose's subkey (32 bytes).
-// Normalize v first (e.g. textx.NormalizeEmail): equal inputs give equal
+// NewRotatingIndexer returns an Indexer that writes with the key active names
+// and searches with every key. "" is the ID of the key the indexes do not name
+// (CRYPTO_BLIND_INDEX_KEY). Errors name the IDs, never a key.
+func NewRotatingIndexer(keys []Key, active string) (*Indexer, error) {
+	var (
+		x     Indexer
+		errs  []error
+		found bool
+	)
+	fail := func(id, what string) {
+		name := "the blind index key without an ID"
+		if id != "" {
+			name = fmt.Sprintf("blind index key %q", id)
+		}
+		errs = append(errs, fmt.Errorf("%w: %s %s", ErrConfig, name, what))
+	}
+	for i, k := range keys {
+		if k.ID != "" && !keyIDRe.MatchString(k.ID) {
+			fail(k.ID, "needs an ID of [A-Za-z0-9._-]{1,64}")
+		}
+		if len(k.Secret) < MinMACKeySize {
+			fail(k.ID, fmt.Sprintf("must be at least %d bytes", MinMACKeySize))
+		}
+		for _, q := range keys[:i] {
+			switch {
+			case q.ID == k.ID:
+				fail(k.ID, "is listed twice")
+			case hmac.Equal(q.Secret, k.Secret):
+				fail(k.ID, "has the value of another one")
+			}
+		}
+		own := Key{ID: k.ID, Secret: append([]byte(nil), k.Secret...)}
+		if k.ID == active {
+			x.active, found = own, true
+		} else {
+			x.others = append(x.others, own)
+		}
+	}
+	if !found {
+		fail(active, "is the active one but is not configured")
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return &x, nil
+}
+
+// ActiveKeyID is Index.KeyID of every new index.
+func (x *Indexer) ActiveKeyID() *string {
+	if x.active.ID == "" {
+		return nil
+	}
+	id := x.active.ID
+	return &id
+}
+
+// Rotating reports whether there is more than one key.
+func (x *Indexer) Rotating() bool { return len(x.others) > 0 }
+
+// BlindIndex returns the HMAC-SHA256 of v under the purpose's subkey of every
+// key. Normalize v first (e.g. textx.NormalizeEmail): equal inputs give equal
 // indexes. purpose is a code constant; an empty purpose is a programming
 // error and panics.
-func (x *Indexer) BlindIndex(purpose string, v []byte) []byte {
+func (x *Indexer) BlindIndex(purpose string, v []byte) Index {
 	if purpose == "" {
 		panic(ErrPurpose)
 	}
-	m := hmac.New(sha256.New, subkey(x.key, "koro/blind-index/v1", purpose))
-	m.Write(v)
-	return m.Sum(nil)
+	sum := func(k Key) []byte {
+		m := hmac.New(sha256.New, subkey(k.Secret, "koro/blind-index/v1", purpose))
+		m.Write(v)
+		return m.Sum(nil)
+	}
+	out := Index{Sum: sum(x.active), KeyID: x.ActiveKeyID()}
+	for _, k := range x.others {
+		out.Others = append(out.Others, sum(k))
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

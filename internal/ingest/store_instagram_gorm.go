@@ -186,10 +186,21 @@ func (s gormStore) DeleteEndedInstagramConnections(ctx context.Context, before t
 // PutInstagramWithdrawal implements Store.
 //
 // cross-org: a digest that names nobody.
-func (s gormStore) PutInstagramWithdrawal(ctx context.Context, w InstagramWithdrawal) error {
-	err := db.Conn(ctx, s.orm).Exec(`INSERT INTO ingest_instagram_withdrawals AS w (account_key, final, created_at)
-		VALUES ( ?, ?, ?) ON CONFLICT (account_key) DO UPDATE SET final = w.final OR excluded.final`,
-		w.AccountKey, w.Final, w.CreatedAt).Error
+func (s gormStore) PutInstagramWithdrawal(ctx context.Context, w InstagramWithdrawal, others ...[]byte) error {
+	if len(others) > 0 {
+		if err := db.LockIndex(ctx, s.orm, append([][]byte{w.AccountKey}, others...)); err != nil {
+			return wrap("lock instagram withdrawal", err)
+		}
+		err := db.Conn(ctx, s.orm).Exec(`UPDATE ingest_instagram_withdrawals SET account_key = ?, account_key_id = ?
+			WHERE account_key IN ? AND NOT EXISTS (SELECT 1 FROM ingest_instagram_withdrawals WHERE account_key = ?)`,
+			w.AccountKey, w.KeyID, others, w.AccountKey).Error
+		if err != nil {
+			return wrap("move instagram withdrawal", err)
+		}
+	}
+	err := db.Conn(ctx, s.orm).Exec(`INSERT INTO ingest_instagram_withdrawals AS w (account_key, account_key_id, final, created_at)
+		VALUES ( ?, ?, ?, ?) ON CONFLICT (account_key) DO UPDATE SET final = w.final OR excluded.final`,
+		w.AccountKey, w.KeyID, w.Final, w.CreatedAt).Error
 	if err != nil {
 		return wrap("put instagram withdrawal", err)
 	}
@@ -199,16 +210,16 @@ func (s gormStore) PutInstagramWithdrawal(ctx context.Context, w InstagramWithdr
 // InstagramWithdrawal implements Store.
 //
 // cross-org: a digest that names nobody.
-func (s gormStore) InstagramWithdrawal(ctx context.Context, key []byte) (InstagramWithdrawal, error) {
-	return take[InstagramWithdrawal]("instagram withdrawal", "account_key, final, created_at",
-		db.Conn(ctx, s.orm).Where("account_key = ?", key))
+func (s gormStore) InstagramWithdrawal(ctx context.Context, keys ...[]byte) (InstagramWithdrawal, error) {
+	return take[InstagramWithdrawal]("instagram withdrawal", "account_key, account_key_id, final, created_at",
+		db.Conn(ctx, s.orm).Where("account_key IN ?", keys).Order("final DESC"))
 }
 
 // DeleteInstagramWithdrawal implements Store.
 //
 // cross-org: a digest that names nobody.
-func (s gormStore) DeleteInstagramWithdrawal(ctx context.Context, key []byte) error {
-	if err := db.Conn(ctx, s.orm).Exec(`DELETE FROM ingest_instagram_withdrawals WHERE account_key = ?`, key).Error; err != nil {
+func (s gormStore) DeleteInstagramWithdrawal(ctx context.Context, keys ...[]byte) error {
+	if err := db.Conn(ctx, s.orm).Exec(`DELETE FROM ingest_instagram_withdrawals WHERE account_key IN ?`, keys).Error; err != nil {
 		return wrap("delete instagram withdrawal", err)
 	}
 	return nil

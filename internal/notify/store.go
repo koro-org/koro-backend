@@ -79,13 +79,17 @@ type Position struct {
 
 // SuppressionStore persists email_suppressions (02 §6.2).
 type SuppressionStore interface {
-	// Suppress stores s unless the index is already suppressed (the first
-	// reason wins). added reports a new row.
-	Suppress(ctx context.Context, s Suppression) (added bool, err error)
-	// IsSuppressed reports whether the index is suppressed.
-	IsSuppressed(ctx context.Context, emailIndex []byte) (bool, error)
-	// GetSuppression returns the suppression or ErrSuppressionNotFound.
-	GetSuppression(ctx context.Context, emailIndex []byte) (Suppression, error)
+	// Suppress stores s unless the address is already suppressed (the first
+	// reason wins). added reports a new row. others are the address's indexes
+	// under the other keys (crypto.Index.Others): a row under one of them is
+	// the same suppression and moves to s's key. With others the caller holds a
+	// transaction.
+	Suppress(ctx context.Context, s Suppression, others ...[]byte) (added bool, err error)
+	// IsSuppressed reports whether one of an address's indexes is suppressed.
+	IsSuppressed(ctx context.Context, emailIndexes ...[]byte) (bool, error)
+	// GetSuppression returns the suppression of an address by one of its
+	// indexes, or ErrSuppressionNotFound.
+	GetSuppression(ctx context.Context, emailIndexes ...[]byte) (Suppression, error)
 	// ListSuppressions returns up to limit suppressions in (created_at DESC,
 	// email_bidx DESC) order after the position (nil: first page).
 	ListSuppressions(ctx context.Context, after *SuppressionPosition, limit int) ([]Suppression, error)

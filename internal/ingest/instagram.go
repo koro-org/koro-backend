@@ -14,6 +14,7 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/directory"
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/token"
 )
@@ -96,8 +97,8 @@ const (
 	maxInstagramCode = 2048
 	// revokeTimeout bounds the one call that asks Meta to take a token back.
 	revokeTimeout = 5 * time.Second
-	// withdrawalPurpose is the blind index purpose of InstagramWithdrawal.
-	withdrawalPurpose = "ingest.instagram_withdrawals.account_key"
+	// WithdrawalIndexPurpose is the blind index purpose of InstagramWithdrawal.
+	WithdrawalIndexPurpose = "ingest.instagram_withdrawals.account_key"
 )
 
 // instagramOn reports whether accounts can be connected and read here.
@@ -537,7 +538,7 @@ func (s *service) openConnection(ctx context.Context, a authz.Actor, orgID uuid.
 		return err
 	}
 	// The owner is back: nothing holds the account any more.
-	if err := s.d.Store.DeleteInstagramWithdrawal(ctx, s.withdrawalKey(acc.Username)); err != nil {
+	if err := s.d.Store.DeleteInstagramWithdrawal(ctx, s.withdrawalKey(acc.Username).All()...); err != nil {
 		return err
 	}
 	return s.auditInstagram(ctx, a, authz.IngestInstagramConnect, src, map[string]any{"again": mine != nil,
@@ -697,8 +698,8 @@ func (s *service) endClaimed(ctx context.Context, clubID uuid.UUID, decided time
 
 // withdrawalKey is how a withdrawn account is remembered: its name's HMAC. Unlike
 // accountKey it cannot be found by trying names without the key.
-func (s *service) withdrawalKey(handle string) []byte {
-	return s.d.Indexer.BlindIndex(withdrawalPurpose, []byte(handle))
+func (s *service) withdrawalKey(handle string) crypto.Index {
+	return s.d.Indexer.BlindIndex(WithdrawalIndexPurpose, []byte(handle))
 }
 
 // withdraw records that an account is not read from its public page by itself; a
@@ -707,7 +708,9 @@ func (s *service) withdraw(ctx context.Context, handle string, final bool) error
 	if s.d.Indexer == nil || !namesAccount(PlatformInstagram, handle) {
 		return nil
 	}
-	return s.d.Store.PutInstagramWithdrawal(ctx, InstagramWithdrawal{AccountKey: s.withdrawalKey(handle), Final: final, CreatedAt: s.now()})
+	key := s.withdrawalKey(handle)
+	return s.d.Store.PutInstagramWithdrawal(ctx, InstagramWithdrawal{AccountKey: key.Sum, KeyID: key.KeyID, Final: final, CreatedAt: s.now()},
+		key.Others...)
 }
 
 // withdrawal returns an account's record or errNotFound.
@@ -715,7 +718,7 @@ func (s *service) withdrawal(ctx context.Context, handle string) (InstagramWithd
 	if s.d.Indexer == nil {
 		return InstagramWithdrawal{}, errNotFound // no account was ever connected
 	}
-	return s.d.Store.InstagramWithdrawal(ctx, s.withdrawalKey(handle))
+	return s.d.Store.InstagramWithdrawal(ctx, s.withdrawalKey(handle).All()...)
 }
 
 // liftWithdrawal is a platform admin's decision that a withdrawn account's public
@@ -730,7 +733,7 @@ func (s *service) liftWithdrawal(ctx context.Context, handle string) error {
 	case w.Final:
 		return ErrAccountWithdrawn
 	}
-	return s.d.Store.DeleteInstagramWithdrawal(ctx, w.AccountKey)
+	return s.d.Store.DeleteInstagramWithdrawal(ctx, s.withdrawalKey(handle).All()...)
 }
 
 // lockConnected locks the account of a connected source and then its sources, by

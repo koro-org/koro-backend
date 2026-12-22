@@ -13,6 +13,7 @@ import (
 	"koro/internal/audit"
 	"koro/internal/notify"
 	"koro/internal/platform/clock"
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
 	"koro/internal/platform/obs"
 )
@@ -78,9 +79,9 @@ type fixture struct {
 // prefix and the address).
 type testIndexer struct{}
 
-func (testIndexer) Index(email string) []byte {
+func (testIndexer) Index(email string) crypto.Index {
 	sum := sha256.Sum256([]byte("test-index:" + email))
-	return sum[:]
+	return crypto.Index{Sum: sum[:]}
 }
 
 // newFixture wires the real service with the in-memory store, the in-memory

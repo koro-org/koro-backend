@@ -1,11 +1,11 @@
 package parties
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"uuid"
 
+	"koro/internal/platform/crypto"
 	"koro/internal/platform/problem"
 )
 
@@ -185,15 +185,28 @@ func (s *service) checkKindRules(k Kind, t LegalType) error {
 // sealTCKN encrypts the national ID for the party id and returns the
 // ciphertext and its blind index (nothing is stored in clear: without a
 // sealer or indexer the request fails closed).
-func (s *service) sealTCKN(ctx context.Context, partyID uuid.UUID, tckn string) (enc, bidx []byte, err error) {
+func (s *service) sealTCKN(ctx context.Context, partyID uuid.UUID, tckn string) ([]byte, crypto.Index, error) {
 	if s.d.Sealer == nil || s.d.Indexer == nil {
-		return nil, nil, problem.ErrUnavailable
+		return nil, crypto.Index{}, problem.ErrUnavailable
 	}
-	enc, err = s.d.Sealer.Seal(ctx, TCKNSealPurposePrefix+partyID.String(), []byte(tckn))
+	enc, err := s.d.Sealer.Seal(ctx, TCKNSealPurposePrefix+partyID.String(), []byte(tckn))
 	if err != nil {
-		return nil, nil, problem.ErrUnavailable.Wrap(err)
+		return nil, crypto.Index{}, problem.ErrUnavailable.Wrap(err)
 	}
 	return enc, s.d.Indexer.BlindIndex(TCKNIndexPurpose, []byte(tckn)), nil
+}
+
+// setTCKN puts a sealed national ID into p. While the index key rotates,
+// legal_parties_tckn_uq alone does not see a party under the other key: the
+// store looks for it first (BE-313). It runs in the transaction that writes p.
+func (s *service) setTCKN(ctx context.Context, p *LegalParty, enc []byte, idx crypto.Index) error {
+	if len(idx.Others) > 0 {
+		if err := s.d.Store.ClaimTCKN(ctx, p.Kind, p.ID, idx.All()); err != nil {
+			return err
+		}
+	}
+	p.TCKNEnc, p.TCKNBidx, p.TCKNBidxKey = enc, idx.Sum, idx.KeyID
+	return nil
 }
 
 // tcknIndex is the blind index of a national ID, for idempotency hashes
@@ -206,7 +219,7 @@ func (s *service) tcknIndex(tckn string) (string, error) {
 	if s.d.Indexer == nil {
 		return "", problem.ErrUnavailable
 	}
-	return hex.EncodeToString(s.d.Indexer.BlindIndex(TCKNIndexPurpose, []byte(tckn))), nil
+	return hex.EncodeToString(s.d.Indexer.BlindIndex(TCKNIndexPurpose, []byte(tckn)).Sum), nil
 }
 
 // patchResult is what applyPatch changed.
@@ -296,12 +309,14 @@ func (s *service) applyPatch(ctx context.Context, cur LegalParty, p PartyPatch) 
 		if err != nil {
 			return patchResult{}, err
 		}
-		enc, bidx, err := s.sealTCKN(ctx, cur.ID, d)
+		enc, idx, err := s.sealTCKN(ctx, cur.ID, d)
 		if err != nil {
 			return patchResult{}, err
 		}
-		if !bytes.Equal(bidx, cur.TCKNBidx) {
-			next.TCKNEnc, next.TCKNBidx = enc, bidx
+		if !idx.Has(cur.TCKNBidx) {
+			if err := s.setTCKN(ctx, &next, enc, idx); err != nil {
+				return patchResult{}, err
+			}
 			changed = append(changed, "tckn")
 		}
 	}

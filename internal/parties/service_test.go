@@ -52,7 +52,7 @@ func TestLegalParty_TCKNNeverInDTO(t *testing.T) {
 			bytes.Contains(row.TCKNEnc, []byte(tcknA)), len(row.TCKNBidx))
 	}
 	_, idx := testKeys(t)
-	if !bytes.Equal(row.TCKNBidx, idx.BlindIndex(parties.TCKNIndexPurpose, []byte(tcknA))) {
+	if !bytes.Equal(row.TCKNBidx, idx.BlindIndex(parties.TCKNIndexPurpose, []byte(tcknA)).Sum) {
 		t.Fatal("blind index is not the index of the normalised national ID")
 	}
 

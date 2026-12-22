@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"koro/internal/platform/config"
-	"koro/internal/platform/passwd"
 )
 
 // TestKeys_Usage: `koro keys` knows status alone and needs the configuration
@@ -26,27 +25,26 @@ func TestKeys_Usage(t *testing.T) {
 	}
 }
 
-// TestKeys_PepperStatus: one line per configured pepper and per pepper a hash
-// still names, with counts and IDs alone.
-func TestKeys_PepperStatus(t *testing.T) {
+// TestKeys_Status: one line per configured key and per key a row still names.
+func TestKeys_Status(t *testing.T) {
 	t.Parallel()
-	const first, second = "status-test-pepper-one-0123456789abcdef", "status-test-pepper-two-0123456789abcdef"
-	both := []passwd.Pepper{{Secret: []byte(first)}, {ID: "p2", Secret: []byte(second)}}
+	both := []string{"", "p2"}
 	for name, c := range map[string]struct {
-		peppers []passwd.Pepper
-		active  string
-		counts  map[string]int
-		want    []string
+		configured []string
+		active     string
+		counts     map[string]int
+		want       []string
 	}{
-		"one pepper": {both[:1], "", map[string]int{"": 7}, []string{"(no ID) 7 active"}},
+		"one key": {both[:1], "", map[string]int{"": 7}, []string{"passwords (no ID) 7 active"}},
 		"rotating": {both, "p2", map[string]int{"": 3, "p2": 4},
-			[]string{"(no ID) 3 verifies only", "p2 4 active"}},
-		"done": {both, "p2", map[string]int{"p2": 7}, []string{"(no ID) 0 verifies only", "p2 7 active"}},
+			[]string{"passwords (no ID) 3 old", "passwords p2 4 active"}},
+		"done": {both, "p2", map[string]int{"p2": 7}, []string{"passwords (no ID) 0 old", "passwords p2 7 active"}},
 		"retired too early": {both[1:], "p2", map[string]int{"": 2, "p2": 5},
-			[]string{"(no ID) 2 not configured: these accounts must reset their password", "p2 5 active"}},
+			[]string{"passwords (no ID) 2 gone", "passwords p2 5 active"}},
 	} {
 		var out bytes.Buffer
-		if err := writePepperStatus(&out, c.peppers, c.active, c.counts); err != nil {
+		if err := writeKeyStatus(&out, []keyUse{{what: "passwords", configured: c.configured, active: c.active, counts: c.counts,
+			old: "old", gone: "gone"}}); err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")[1:] // without the header
@@ -55,9 +53,6 @@ func TestKeys_PepperStatus(t *testing.T) {
 		}
 		if got := strings.Join(lines, "\n"); got != strings.Join(c.want, "\n") {
 			t.Errorf("%s:\n%s\nwant\n%s", name, got, strings.Join(c.want, "\n"))
-		}
-		if strings.Contains(out.String(), "status-test-pepper") {
-			t.Errorf("%s: a pepper is printed", name)
 		}
 	}
 }

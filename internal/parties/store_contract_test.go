@@ -190,6 +190,39 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (parties.Store, wor
 		}
 	})
 
+	t.Run("a national ID under two blind index keys", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newStore(t)
+		ctx := t.Context()
+		old, now, x2 := bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32), "x2"
+		ind := party(parties.KindPayee, parties.LegalIndividual, nil, "")
+		ind.TCKNEnc, ind.TCKNBidx = []byte("sealed-5"), old
+		got := insert(t, s, ind)
+		if err := s.ClaimTCKN(ctx, parties.KindPayee, uuid.NewV7(), [][]byte{now, old}); !errors.Is(err, parties.ErrTaxIDTaken) {
+			t.Errorf("another party = %v, want taken", err)
+		}
+		for name, err := range map[string]error{
+			"the party itself": s.ClaimTCKN(ctx, parties.KindPayee, got.ID, [][]byte{now, old}),
+			"another kind":     s.ClaimTCKN(ctx, parties.KindBuyerCompany, uuid.NewV7(), [][]byte{now, old}),
+			"another person":   s.ClaimTCKN(ctx, parties.KindPayee, uuid.NewV7(), [][]byte{now, bytes.Repeat([]byte{5}, 32)}),
+		} {
+			if err != nil {
+				t.Errorf("%s = %v", name, err)
+			}
+		}
+		got.TCKNBidx, got.TCKNBidxKey = now, &x2
+		if upd, err := s.UpdateParty(ctx, got); err != nil || !bytes.Equal(upd.TCKNBidx, now) || upd.TCKNBidxKey == nil || *upd.TCKNBidxKey != x2 {
+			t.Fatalf("moved = %+v %v", upd, err)
+		}
+		got.Status = parties.StatusInactive
+		if _, err := s.UpdateParty(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTCKN(ctx, parties.KindPayee, uuid.NewV7(), [][]byte{now, old}); err != nil {
+			t.Errorf("the national ID of an inactive party = %v", err)
+		}
+	})
+
 	t.Run("platform party", func(t *testing.T) {
 		t.Parallel()
 		s, _ := newStore(t)

@@ -364,6 +364,42 @@ func runStoreContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		}
 	})
 
+	t.Run("suppressions under two blind index keys", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		ctx := t.Context()
+		old, now, x2 := index("old key"), index("new key"), "x2"
+		if _, err := w.s.Suppress(ctx, notify.Suppression{EmailIndex: old, Reason: notify.SuppressComplaint, Source: notify.SourceProviderWebhook, CreatedAt: t0}); err != nil {
+			t.Fatal(err)
+		}
+		if yes, err := w.s.IsSuppressed(ctx, now, old); err != nil || !yes {
+			t.Fatalf("IsSuppressed by both = (%v, %v)", yes, err)
+		}
+		if got, err := w.s.GetSuppression(ctx, now, old); err != nil || !bytes.Equal(got.EmailIndex, old) || got.KeyID != nil {
+			t.Fatalf("GetSuppression by both = (%+v, %v)", got, err)
+		}
+		if yes, _ := w.s.IsSuppressed(ctx); yes {
+			t.Fatal("no index is suppressed")
+		}
+		// The same address again under the new key: one row, moved, as it was.
+		again := notify.Suppression{EmailIndex: now, KeyID: &x2, Reason: notify.SuppressHardBounce, Source: notify.SourceProviderWebhook, CreatedAt: t0.Add(time.Hour)}
+		for range 2 {
+			if added, err := w.s.Suppress(ctx, again, old); err != nil || added {
+				t.Fatalf("Suppress under the new key = (%v, %v), want no new row", added, err)
+			}
+		}
+		rows, err := w.s.ListSuppressions(ctx, nil, 5)
+		if err != nil || len(rows) != 1 || !bytes.Equal(rows[0].EmailIndex, now) || rows[0].KeyID == nil || *rows[0].KeyID != x2 ||
+			rows[0].Reason != notify.SuppressComplaint || !rows[0].CreatedAt.Equal(t0) {
+			t.Fatalf("rows = (%+v, %v), want the first one under the new key", rows, err)
+		}
+		other := again
+		other.EmailIndex = index("another address, new key")
+		if added, err := w.s.Suppress(ctx, other, index("another address, old key")); err != nil || !added {
+			t.Fatalf("Suppress(another) = (%v, %v)", added, err)
+		}
+	})
+
 	t.Run("preferences", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)
@@ -716,7 +752,7 @@ func runRetentionContract(t *testing.T, newWorld func(t *testing.T) storeWorld) 
 }
 
 // index is a 32-byte blind index for the contract (the table CHECK).
-func index(email string) []byte { return testIndexer{}.Index(email) }
+func index(email string) []byte { return testIndexer{}.Index(email).Sum }
 
 func TestMemStore(t *testing.T) {
 	t.Parallel()

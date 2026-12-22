@@ -141,11 +141,13 @@ func (s *service) insert(ctx context.Context, a authz.Actor, orgID *uuid.UUID, p
 		by := a.UserID
 		p.CreatedBy = &by
 		if tckn != "" {
-			enc, bidx, err := s.sealTCKN(ctx, p.ID, tckn)
+			enc, idx, err := s.sealTCKN(ctx, p.ID, tckn)
 			if err != nil {
 				return uuid.Nil(), err
 			}
-			p.TCKNEnc, p.TCKNBidx = enc, bidx
+			if err := s.setTCKN(ctx, &p, enc, idx); err != nil {
+				return uuid.Nil(), err
+			}
 		}
 		stored, err := s.d.Store.InsertParty(ctx, p)
 		if err != nil {

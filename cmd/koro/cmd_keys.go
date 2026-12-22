@@ -11,8 +11,8 @@ import (
 	"koro/internal/identity"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/config"
+	"koro/internal/platform/crypto/reindex"
 	"koro/internal/platform/obs"
-	"koro/internal/platform/passwd"
 )
 
 // runKeys runs `koro keys status` (BE-313): how far a key rotation got. It
@@ -30,6 +30,10 @@ func runKeys(ctx context.Context, args []string, environ map[string]string, stdo
 	if err != nil {
 		return err
 	}
+	indexKeys, activeIndex, err := cfg.Platform.Crypto.IndexKeys()
+	if err != nil {
+		return err
+	}
 	log := obs.NewLogger(stdout, obs.LoggerOptions{Level: cfg.LogLevel, Format: cfg.LogFormat, Service: "koro-keys", Env: cfg.Env, Version: version})
 	database, err := openDB(ctx, cfg.Platform.DB, "koro-keys", clock.Real(), log)
 	if err != nil {
@@ -40,35 +44,64 @@ func runKeys(ctx context.Context, args []string, environ map[string]string, stdo
 	if err != nil {
 		return err
 	}
-	return writePepperStatus(stdout, peppers, cfg.Passwd.ActivePepper(), counts)
+	uses := []keyUse{{what: "passwords", active: cfg.Passwd.ActivePepper(), counts: counts,
+		old: pepperVerifies, gone: pepperRetired}}
+	for _, p := range peppers {
+		uses[0].configured = append(uses[0].configured, p.ID)
+	}
+	for _, c := range blindIndexColumns() {
+		if counts, err = reindex.Count(ctx, database.ORM, c); err != nil {
+			return err
+		}
+		u := keyUse{what: c.Name, active: activeIndex, counts: counts, old: indexSearches, gone: indexRetired}
+		for _, k := range indexKeys {
+			u.configured = append(u.configured, k.ID)
+		}
+		uses = append(uses, u)
+	}
+	return writeKeyStatus(stdout, uses)
 }
 
-// States of a pepper in `koro keys status`.
+// States of a key in `koro keys status`, beside "active" (new rows use it).
+// One that is not active can go once nothing is left on it.
 const (
-	pepperActive   = "active"        // new hashes use it
-	pepperVerifies = "verifies only" // retire it once no account is left on it
+	pepperVerifies = "verifies only"
 	pepperRetired  = "not configured: these accounts must reset their password"
+	indexSearches  = "searches only"
+	indexRetired   = "not configured: these rows are not found any more"
 )
 
-// writePepperStatus prints one line for every configured pepper and for every
-// one a stored hash names.
-func writePepperStatus(w io.Writer, peppers []passwd.Pepper, active string, counts map[string]int) error {
-	states := make(map[string]string, len(peppers)+len(counts))
-	for id := range counts {
-		states[id] = pepperRetired
-	}
-	for _, p := range peppers {
-		states[p.ID] = pepperVerifies
-	}
-	states[active] = pepperActive
+// keyUse is one thing that is made with a rotating key: the password hashes
+// (pepper) or a blind index column.
+type keyUse struct {
+	what       string
+	configured []string // key IDs, "" for the key without one
+	active     string
+	counts     map[string]int // rows by the key they name
+	old, gone  string         // the state of a configured key that is not active, and of one that is not configured
+}
+
+// writeKeyStatus prints one line for every configured key of every use and for
+// every one a row still names.
+func writeKeyStatus(w io.Writer, uses []keyUse) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "PASSWORD PEPPER\tACCOUNTS\tSTATE")
-	for _, id := range slices.Sorted(maps.Keys(states)) {
-		name := id
-		if name == "" {
-			name = "(no ID)"
+	_, _ = fmt.Fprintln(tw, "WHAT\tKEY\tROWS\tSTATE")
+	for _, u := range uses {
+		states := make(map[string]string, len(u.configured)+len(u.counts))
+		for id := range u.counts {
+			states[id] = u.gone
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\n", name, counts[id], states[id])
+		for _, id := range u.configured {
+			states[id] = u.old
+		}
+		states[u.active] = "active"
+		for _, id := range slices.Sorted(maps.Keys(states)) {
+			name := id
+			if name == "" {
+				name = "(no ID)"
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", u.what, name, u.counts[id], states[id])
+		}
 	}
 	return tw.Flush()
 }

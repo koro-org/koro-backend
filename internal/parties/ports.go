@@ -11,6 +11,7 @@ import (
 	"koro/internal/identity"
 	"koro/internal/notify"
 	"koro/internal/orgs"
+	"koro/internal/platform/crypto"
 )
 
 // AuditLogger is what parties needs from audit (L1): every write and every
@@ -70,7 +71,7 @@ type Sealer interface {
 // the uniqueness of legal_parties_tckn_uq without the clear value. It is
 // crypto.Indexer.
 type Indexer interface {
-	BlindIndex(purpose string, v []byte) []byte
+	BlindIndex(purpose string, v []byte) crypto.Index
 }
 
 // Reauthenticator verifies the re-authentication proof of the R

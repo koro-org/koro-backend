@@ -35,9 +35,17 @@ type Crypto struct {
 	// KEKs wrap the per-value data keys (32-byte keys). Required without
 	// OpenBao.
 	KEKs Secret `env:"CRYPTO_KEKS"`
-	// BlindIndexKey keys the *_bidx columns (base64, ≥ 32 bytes). It cannot
-	// rotate without recomputing every index.
-	BlindIndexKey Secret `env:"CRYPTO_BLIND_INDEX_KEY,required,notEmpty"`
+	// BlindIndexKey keys the blind indexes (base64, ≥ 32 bytes); it is the key
+	// of the rows that name none. Required unless CRYPTO_BLIND_INDEX_ACTIVE
+	// names one of CRYPTO_BLIND_INDEX_KEYS. A changed value finds nothing of
+	// what is stored: rotate instead (IndexKeys).
+	BlindIndexKey Secret `env:"CRYPTO_BLIND_INDEX_KEY"`
+	// BlindIndexKeys are the named keys, in the keyring format (here no entry
+	// is active by its place). IDs are stored in the rows and are no secret.
+	BlindIndexKeys Secret `env:"CRYPTO_BLIND_INDEX_KEYS"`
+	// BlindIndexActive is the ID in BlindIndexKeys new indexes are made with;
+	// empty: CRYPTO_BLIND_INDEX_KEY.
+	BlindIndexActive string `env:"CRYPTO_BLIND_INDEX_ACTIVE"`
 	// TokenKeys key derived tokens such as QR codes (≥ 32-byte keys).
 	TokenKeys Secret `env:"CRYPTO_TOKEN_KEYS,required,notEmpty"`
 
@@ -58,6 +66,38 @@ type Crypto struct {
 	// OpenBaoRequired: "true" refuses to start without OpenBao, "false"
 	// allows the local KEK; empty means true in prod, false elsewhere.
 	OpenBaoRequired string `env:"CRYPTO_OPENBAO_REQUIRED"`
+}
+
+// IndexKeys returns the blind index keys, CRYPTO_BLIND_INDEX_KEY (when set)
+// without an ID, and the ID of the active one, "" for that key.
+//
+// Rotating the key (BE-313):
+//
+//  1. CRYPTO_BLIND_INDEX_KEYS=x2:<new key> beside CRYPTO_BLIND_INDEX_KEY, on
+//     every api and worker: they search with both and still write the old one.
+//  2. CRYPTO_BLIND_INDEX_ACTIVE=x2 on every api and worker: new rows are
+//     written with x2 and the crypto.reindex job moves the older ones whose
+//     clear value Koro has. Undone by clearing the variable again (the job
+//     moves them back); CRYPTO_BLIND_INDEX_KEYS stays as long as a row names x2.
+//  3. `koro keys status` counts the rows left on each key. Without
+//     CRYPTO_BLIND_INDEX_KEY those still on it are not found any more.
+func (s Crypto) IndexKeys() ([]crypto.Key, string, error) {
+	var keys []crypto.Key
+	if !s.BlindIndexKey.IsZero() {
+		k, err := crypto.ParseKey(s.BlindIndexKey.Reveal())
+		if err != nil {
+			return nil, "", fmt.Errorf("CRYPTO_BLIND_INDEX_KEY: %w", err)
+		}
+		keys = append(keys, crypto.Key{Secret: k})
+	}
+	if strings.TrimSpace(s.BlindIndexKeys.Reveal()) != "" {
+		named, err := crypto.ParseKeyring(s.BlindIndexKeys.Reveal())
+		if err != nil {
+			return nil, "", fmt.Errorf("CRYPTO_BLIND_INDEX_KEYS: %w", err)
+		}
+		keys = append(keys, named...)
+	}
+	return keys, strings.TrimSpace(s.BlindIndexActive), nil
 }
 
 // OpenBaoEnabled reports whether new values are wrapped by OpenBao.
@@ -126,11 +166,16 @@ func (s *Crypto) validate(c Common) error {
 			"set CRYPTO_OPENBAO_REQUIRED=false to run on the local KEK", c.Env))
 	}
 
-	idx, err := crypto.ParseKey(s.BlindIndexKey.Reveal())
-	if err == nil {
-		_, err = crypto.NewIndexer(idx)
+	idx, active, err := s.IndexKeys()
+	switch {
+	case err != nil:
+		errs = append(errs, err)
+	case s.BlindIndexKey.IsZero() && active == "":
+		errs = append(errs, errors.New("CRYPTO_BLIND_INDEX_KEY is required unless CRYPTO_BLIND_INDEX_ACTIVE names one of CRYPTO_BLIND_INDEX_KEYS"))
+	default:
+		_, err = crypto.NewRotatingIndexer(idx, active)
+		check("CRYPTO_BLIND_INDEX_KEY, CRYPTO_BLIND_INDEX_KEYS and CRYPTO_BLIND_INDEX_ACTIVE", idx, err)
 	}
-	check("CRYPTO_BLIND_INDEX_KEY", []crypto.Key{{ID: "blind-index", Secret: idx}}, err)
 
 	tok, err := crypto.ParseKeyring(s.TokenKeys.Reveal())
 	if err == nil {

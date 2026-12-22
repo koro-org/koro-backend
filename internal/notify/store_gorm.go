@@ -206,6 +206,7 @@ func (s gormStore) DeleteDeliveriesOf(ctx context.Context, userID uuid.UUID) (in
 
 type suppressionRow struct {
 	EmailBidx []byte    `gorm:"column:email_bidx"`
+	KeyID     *string   `gorm:"column:email_bidx_key"`
 	Reason    string    `gorm:"column:reason"`
 	Source    string    `gorm:"column:source"`
 	CreatedAt time.Time `gorm:"column:created_at"`
@@ -213,17 +214,31 @@ type suppressionRow struct {
 
 // cross-org: row conversion / helper; no query of its own beyond its callers.
 func (r suppressionRow) suppression() Suppression {
-	return Suppression{EmailIndex: r.EmailBidx, Reason: SuppressionReason(r.Reason), Source: SuppressionSource(r.Source),
+	return Suppression{EmailIndex: r.EmailBidx, KeyID: r.KeyID, Reason: SuppressionReason(r.Reason), Source: SuppressionSource(r.Source),
 		CreatedAt: r.CreatedAt.UTC()}
 }
 
 // Suppress implements Store.
 //
 // cross-org: the suppression list is global (02 §6.2).
-func (s gormStore) Suppress(ctx context.Context, sup Suppression) (bool, error) {
-	res := db.Conn(ctx, s.orm).Exec(`INSERT INTO email_suppressions (email_bidx, reason, source, created_at)
-		VALUES ( ?, ?, ?, ? ) ON CONFLICT (email_bidx) DO NOTHING`,
-		sup.EmailIndex, string(sup.Reason), string(sup.Source), sup.CreatedAt)
+func (s gormStore) Suppress(ctx context.Context, sup Suppression, others ...[]byte) (bool, error) {
+	if len(others) > 0 {
+		if err := db.LockIndex(ctx, s.orm, append([][]byte{sup.EmailIndex}, others...)); err != nil {
+			return false, fmt.Errorf("notify: suppress: lock: %w", err)
+		}
+		res := db.Conn(ctx, s.orm).Exec(`UPDATE email_suppressions SET email_bidx = ?, email_bidx_key = ?
+			WHERE email_bidx IN ? AND NOT EXISTS (SELECT 1 FROM email_suppressions WHERE email_bidx = ?)`,
+			sup.EmailIndex, sup.KeyID, others, sup.EmailIndex)
+		if res.Error != nil {
+			return false, fmt.Errorf("notify: suppress: move: %w", db.Translate(res.Error))
+		}
+		if res.RowsAffected > 0 {
+			return false, nil
+		}
+	}
+	res := db.Conn(ctx, s.orm).Exec(`INSERT INTO email_suppressions (email_bidx, email_bidx_key, reason, source, created_at)
+		VALUES ( ?, ?, ?, ?, ? ) ON CONFLICT (email_bidx) DO NOTHING`,
+		sup.EmailIndex, sup.KeyID, string(sup.Reason), string(sup.Source), sup.CreatedAt)
 	if res.Error != nil {
 		return false, fmt.Errorf("notify: suppress: %w", db.Translate(res.Error))
 	}
@@ -233,12 +248,12 @@ func (s gormStore) Suppress(ctx context.Context, sup Suppression) (bool, error) 
 // IsSuppressed implements Store.
 //
 // cross-org: the suppression list is global (02 §6.2).
-func (s gormStore) IsSuppressed(ctx context.Context, idx []byte) (bool, error) {
-	if len(idx) == 0 {
+func (s gormStore) IsSuppressed(ctx context.Context, indexes ...[]byte) (bool, error) {
+	if len(indexes) == 0 {
 		return false, nil
 	}
 	var found bool
-	err := db.Conn(ctx, s.orm).Raw(`SELECT EXISTS (SELECT 1 FROM email_suppressions WHERE email_bidx = ?)`, idx).
+	err := db.Conn(ctx, s.orm).Raw(`SELECT EXISTS (SELECT 1 FROM email_suppressions WHERE email_bidx IN ?)`, indexes).
 		Scan(&found).Error
 	if err != nil {
 		return false, fmt.Errorf("notify: is suppressed: %w", err)
@@ -249,9 +264,13 @@ func (s gormStore) IsSuppressed(ctx context.Context, idx []byte) (bool, error) {
 // GetSuppression implements Store.
 //
 // cross-org: the suppression list is global (02 §6.2).
-func (s gormStore) GetSuppression(ctx context.Context, idx []byte) (Suppression, error) {
+func (s gormStore) GetSuppression(ctx context.Context, indexes ...[]byte) (Suppression, error) {
+	if len(indexes) == 0 {
+		return Suppression{}, ErrSuppressionNotFound
+	}
 	var r suppressionRow
-	err := db.Conn(ctx, s.orm).Raw(`SELECT email_bidx, reason, source, created_at FROM email_suppressions WHERE email_bidx = ?`, idx).
+	err := db.Conn(ctx, s.orm).Raw(`SELECT email_bidx, email_bidx_key, reason, source, created_at FROM email_suppressions
+		WHERE email_bidx IN ? ORDER BY created_at LIMIT 1`, indexes).
 		Take(&r).Error
 	if db.IsNotFound(err) {
 		return Suppression{}, ErrSuppressionNotFound
@@ -266,7 +285,7 @@ func (s gormStore) GetSuppression(ctx context.Context, idx []byte) (Suppression,
 //
 // cross-org: the suppression list is global (02 §6.2).
 func (s gormStore) ListSuppressions(ctx context.Context, after *SuppressionPosition, limit int) ([]Suppression, error) {
-	q := `SELECT email_bidx, reason, source, created_at FROM email_suppressions`
+	q := `SELECT email_bidx, email_bidx_key, reason, source, created_at FROM email_suppressions`
 	var args []any
 	if after != nil {
 		q += ` WHERE (created_at, email_bidx) < ( ?, ? )`

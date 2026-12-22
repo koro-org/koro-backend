@@ -39,7 +39,7 @@ import (
 //	instagram  nil → the INGEST_INSTAGRAM_PROVIDER adapter (instagramLogins; BE-226); meta
 //	           without its settings leaves it nil: no club can connect its account
 //	sealer     nil → the shared envelope (c.keys): the connected accounts' tokens
-//	indexer    nil → CRYPTO_BLIND_INDEX_KEY: the digests of the accounts withdrawn
+//	indexer    nil → the blind index keys (sharedIndexer): the digests of the accounts withdrawn
 //	videos     nil → the INGEST_YOUTUBE_PROVIDER adapter (videoFeeds; BE-262); data_api
 //	           without a key leaves it nil: channels are feeds that robots.txt refuses
 //
@@ -453,7 +453,7 @@ func (w *ingestWiring) build(c *container) error {
 		}
 	}
 	if d.Indexer == nil {
-		x, err := sharedIndexer(c.infra.platform.Crypto.BlindIndexKey)
+		x, err := sharedIndexer(c.infra.platform.Crypto)
 		if err != nil {
 			return fmt.Errorf("ingest: %w", err)
 		}

@@ -2,10 +2,11 @@ Hello {{index .Data "name"}},
 
 A commerce policy was {{if eq (index .Data "change") "closed"}}closed{{else}}created{{end}}. New orders are priced by it; past orders keep their own copy.
 
-Scope: {{index .Data "scope"}}
+Scope: {{template "scope_en" .}}
 Model: {{index .Data "model_code"}}
 Commission: {{index .Data "commission_rate"}}% ({{index .Data "commission_payer"}})
 Valid from: {{with index .Data "valid_from"}}{{datetime .}} (Türkiye time){{end}}{{with index .Data "valid_to"}}
 Valid to: {{datetime .}} (Türkiye time){{end}}
 
 If you did not expect this change, review it at once; policy rows never change, they can only be closed.
+{{- define "scope_en"}}{{$v := printf "%v" (index .Data "scope")}}{{if eq $v "default"}}Default (all sales){{else}}{{if eq $v "seller_org"}}Seller organization{{else if eq $v "service"}}Service{{else if eq $v "offering"}}Offering{{else}}{{$v}}{{end}}{{with index .Data "scope_name"}}: {{.}}{{else}} (name not found){{end}}{{end}}{{end}}

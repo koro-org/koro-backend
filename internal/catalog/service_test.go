@@ -545,6 +545,67 @@ func TestPolicyChange_MailShowsTurkiyeTime(t *testing.T) {
 	}
 }
 
+// TestPolicyChange_MailNamesTheScope (BE-308): the policy e-mail names what
+// the policy covers in both languages, never by its code or ID; a scope row
+// that is gone is said to have no name; a failed lookup is retried.
+func TestPolicyChange_MailNamesTheScope(t *testing.T) {
+	t.Parallel()
+	tpl, err := notify.EmbeddedTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t)
+	offering := e.offering(t, "club_admin", "club_a", nil).Offering.ID
+	notice := func(scope catalog.PolicyScope, id *uuid.UUID) error {
+		p := e.policy(t, scope, id, 1000, t0, nil)
+		return e.mod.Tasks()[0].Handle(t.Context(), []byte(`{"policy_id":"`+p.ID.String()+`","change":"created"}`))
+	}
+	for _, tt := range []struct {
+		scope  catalog.PolicyScope
+		id     *uuid.UUID
+		tr, en string
+	}{
+		{catalog.ScopeDefault, nil, "Varsayılan (bütün satışlar)", "Default (all sales)"},
+		{catalog.ScopeSellerOrg, ptr(org("club_a")), "Satıcı kuruluş: Org club_a", "Seller organization: Org club_a"},
+		{catalog.ScopeService, &e.booth, "Hizmet: Hizmet booth_stand", "Service: Hizmet booth_stand"},
+		{catalog.ScopeOffering, &offering, "Paket: Bahar Şenliği Stant Paketi", "Offering: Bahar Şenliği Stant Paketi"},
+		{catalog.ScopeSellerOrg, ptr(uuid.NewV7()), "Satıcı kuruluş (adı bulunamadı)", "Seller organization (name not found)"},
+		{catalog.ScopeService, ptr(uuid.NewV7()), "Hizmet (adı bulunamadı)", "Service (name not found)"},
+		{catalog.ScopeOffering, ptr(uuid.NewV7()), "Paket (adı bulunamadı)", "Offering (name not found)"},
+	} {
+		if err := notice(tt.scope, tt.id); err != nil {
+			t.Fatalf("%s: %v", tt.scope, err)
+		}
+		sent := e.sender.all()
+		mail := sent[len(sent)-1]
+		if mail.Channel != notify.ChannelEmail {
+			t.Fatalf("%s: last message = %+v, want the e-mail", tt.scope, mail)
+		}
+		for loc, want := range map[string]string{"tr": "Kapsam: " + tt.tr, "en": "Scope: " + tt.en} {
+			r, err := tpl.Render(mail.Template, loc, notify.RenderInput{Data: mail.Data})
+			if err != nil {
+				t.Fatalf("%s %s: %v", tt.scope, loc, err)
+			}
+			for body, end := range map[string]string{r.Text: "\n", r.HTML: "<br>"} {
+				if !strings.Contains(body, want+end) {
+					t.Errorf("%s %s: no %q in\n%s", tt.scope, loc, want, body)
+				}
+				if tt.id != nil && strings.Contains(body, tt.id.String()) {
+					t.Errorf("%s %s: the scope ID is in\n%s", tt.scope, loc, body)
+				}
+			}
+		}
+	}
+	before := len(e.sender.all())
+	e.orgs.err = errors.New("orgs is down")
+	if err := notice(catalog.ScopeSellerOrg, ptr(org("club_b"))); !errors.Is(err, e.orgs.err) {
+		t.Fatalf("failed name lookup: %v, want it returned for a retry", err)
+	}
+	if n := len(e.sender.all()); n != before {
+		t.Fatalf("a failed name lookup sent %d messages", n-before)
+	}
+}
+
 // TestEventCancelled_CancelsLinkedOfferings (01 §6.2): event.cancelled
 // cancels the offerings bound to the event (any status but cancelled), each
 // with offering.cancelled (O, reason event_cancelled); offerings of other

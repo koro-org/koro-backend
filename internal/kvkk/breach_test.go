@@ -101,6 +101,66 @@ func TestBreach_DeadlineIs72h(t *testing.T) {
 	problemtest.WantErr(t, err, authz.ErrForbidden)
 }
 
+// TestBreachMails_ShowTurkiyeTime (BE-308): both breach e-mails write their
+// times like every other e-mail, in Türkiye time and saying so.
+func TestBreachMails_ShowTurkiyeTime(t *testing.T) {
+	t.Parallel()
+	tpl, err := notify.EmbeddedTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t)
+	detected := time.Date(2027, 12, 31, 21, 30, 0, 0, time.UTC) // 00:30 on 1 Jan in Türkiye
+	e.clk.Set(detected)
+	e.newBreach(t, detected)
+	if err := e.deliverTopic(t, domainevent.TopicBreachRecorded); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Set(detected.Add(12 * time.Hour))
+	if err := e.job(t, kvkk.BreachTimerJobName).Handle(workerCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	for id, wants := range map[string]map[string][]string{
+		"kvkk.breach_recorded": {
+			"tr": {"Tespit: 01.01.2028 00:30 (Türkiye saati)",
+				"Veri sorumlusuna (Proje Sahibi) bildirim için son (24 saat): 02.01.2028 00:30 (Türkiye saati)",
+				"Kurul bildirimi için son (72 saat): 04.01.2028 00:30 (Türkiye saati)"},
+			"en": {"Detected: 01.01.2028 00:30 (Türkiye time)",
+				"Notice to the data controller due (24 hours): 02.01.2028 00:30 (Türkiye time)",
+				"Notification to the Board due (72 hours): 04.01.2028 00:30 (Türkiye time)"},
+		},
+		"kvkk.breach_deadline": {
+			"tr": {"Son tarih: 02.01.2028 00:30 (Türkiye saati) — 12 saat ya da daha az kaldı."},
+			"en": {"Due: 02.01.2028 00:30 (Türkiye time) — 12 hours or less left."},
+		},
+	} {
+		mails := 0
+		for _, m := range e.mail.of(id) {
+			if m.Channel != notify.ChannelEmail {
+				continue
+			}
+			mails++
+			for loc, want := range wants {
+				r, err := tpl.Render(id, loc, notify.RenderInput{Data: m.Data})
+				if err != nil {
+					t.Fatalf("%s %s: %v", id, loc, err)
+				}
+				html := strings.NewReplacer("<strong>", "", "</strong>", "").Replace(r.HTML)
+				for _, body := range []string{r.Text, html} {
+					for _, w := range want {
+						if !strings.Contains(body, w) {
+							t.Errorf("%s %s: no %q in\n%s", id, loc, w, body)
+						}
+					}
+				}
+			}
+		}
+		if mails != 1 {
+			t.Errorf("%s: %d e-mails, want 1", id, mails)
+		}
+	}
+}
+
 // TestBreach_UpdateRules: If-Match; detected_at only earlier (the deadline
 // follows); notification times written once; status forward only;
 // notified needs the Board time; closed is final.

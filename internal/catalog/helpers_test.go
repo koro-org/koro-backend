@@ -39,7 +39,10 @@ func org(name string) uuid.UUID { return authztest.ID(name) }
 func ptr[T any](v T) *T { return &v }
 
 // fakeOrgs is orgs.OrgDirectory over the matrix orgs (authztest.Orgs).
-type fakeOrgs struct{ m map[uuid.UUID]orgs.OrgSummary }
+type fakeOrgs struct {
+	m   map[uuid.UUID]orgs.OrgSummary
+	err error // returned by Get when set
+}
 
 func newFakeOrgs() *fakeOrgs {
 	f := &fakeOrgs{m: map[uuid.UUID]orgs.OrgSummary{}}
@@ -51,6 +54,9 @@ func newFakeOrgs() *fakeOrgs {
 }
 
 func (f *fakeOrgs) Get(_ context.Context, id uuid.UUID) (orgs.OrgSummary, error) {
+	if f.err != nil {
+		return orgs.OrgSummary{}, f.err
+	}
 	o, ok := f.m[id]
 	if !ok {
 		return orgs.OrgSummary{}, orgs.ErrNotFound

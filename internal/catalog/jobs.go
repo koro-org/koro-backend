@@ -13,6 +13,7 @@ import (
 	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/notify"
+	"koro/internal/orgs"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/queue"
@@ -227,7 +228,11 @@ func (s *service) handlePolicyChanged(ctx context.Context, payload []byte) error
 	to := slices.Compact(slices.SortedFunc(slices.Values(append(pads, fins...)), func(a, b uuid.UUID) int {
 		return compareUUID(a, b)
 	}))
-	data := policyMailData(p, n.Change)
+	scopeName, err := s.policyScopeName(ctx, p)
+	if err != nil {
+		return err
+	}
+	data := policyMailData(p, scopeName, n.Change)
 	key := tmplPolicyChanged + ":" + p.ID.String() + ":" + n.Change
 	var errs []error
 	for _, uid := range to {
@@ -266,15 +271,43 @@ func (s *service) handlePolicyChanged(ctx context.Context, payload []byte) error
 	return errors.Join(errs...)
 }
 
-// policyMailData is what the policy e-mail shows (configuration only); the
-// template writes the times in Türkiye time.
-func policyMailData(p CommercePolicy, change string) map[string]any {
-	scope := string(p.Scope)
-	if p.ScopeID != nil {
-		scope += " " + p.ScopeID.String()
+// policyScopeName returns the name of the seller org, service or offering a
+// policy covers; "" for the default policy and for a row that is gone (the
+// template says so: the notice still goes out).
+func (s *service) policyScopeName(ctx context.Context, p CommercePolicy) (string, error) {
+	if p.ScopeID == nil {
+		return "", nil
 	}
+	var name string
+	var err error
+	switch p.Scope {
+	case ScopeSellerOrg:
+		var o orgs.OrgSummary
+		o, err = s.d.Orgs.Get(ctx, *p.ScopeID)
+		name = o.Name
+	case ScopeService:
+		var v ServiceItem
+		v, err = s.d.Store.GetService(ctx, *p.ScopeID, false)
+		name = v.NameTR
+	case ScopeOffering:
+		var o Offering
+		o, err = s.d.Store.GetOffering(ctx, *p.ScopeID, false)
+		name = o.Title
+	}
+	switch {
+	case errors.Is(err, ErrNotFound) || isOrgNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("catalog: policy notice: %s name: %w", p.Scope, err)
+	}
+	return name, nil
+}
+
+// policyMailData is what the policy e-mail shows (configuration only); the
+// template names the scope and writes the times in Türkiye time.
+func policyMailData(p CommercePolicy, scopeName, change string) map[string]any {
 	out := map[string]any{
-		"change": change, "scope": scope, "model_code": string(p.ModelCode),
+		"change": change, "scope": string(p.Scope), "scope_name": scopeName, "model_code": string(p.ModelCode),
 		"commission_rate":  strconv.FormatFloat(float64(p.CommissionRateBP)/100, 'f', -1, 64),
 		"commission_payer": string(p.CommissionPayer), "valid_from": p.ValidFrom,
 		"valid_to": "",

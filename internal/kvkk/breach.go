@@ -15,7 +15,6 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/notify"
-	"koro/internal/platform/clock"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/page"
@@ -373,9 +372,6 @@ func (s *service) UpdateBreach(ctx context.Context, a authz.Actor, id uuid.UUID,
 
 // ---------------------------------------------------------------- alerts
 
-// alertTimeFormat is how deadlines appear in the DPO e-mails.
-func alertTime(t time.Time) string { return t.In(clock.Istanbul()).Format("2006-01-02 15:04") }
-
 // staff returns the in-app recipients of a breach alert: the platform
 // admins and the breach owner, each once.
 func (s *service) staff(ctx context.Context, b Breach) ([]uuid.UUID, error) {
@@ -396,8 +392,9 @@ func (s *service) staff(ctx context.Context, b Breach) ([]uuid.UUID, error) {
 	return out, nil
 }
 
-// alert sends one breach alert: the DPO mailbox (with the deadlines) and an
-// in-app notice to every staff recipient (opaque IDs only, 05 notify).
+// alert sends one breach alert: the DPO mailbox (with the deadlines, which
+// the template writes in Türkiye time) and an in-app notice to every staff
+// recipient (opaque IDs only, 05 notify).
 func (s *service) alert(ctx context.Context, b Breach, template, key string, data map[string]any) error {
 	data["breach_id"] = b.ID.String()
 	if s.d.DPOEmail == "" {
@@ -437,8 +434,8 @@ func (s *service) handleBreachRecorded(ctx context.Context, e domainevent.Envelo
 		return err
 	}
 	return s.alert(ctx, b, tmplBreachRecorded, "kvkk.breach_recorded:"+b.ID.String(), map[string]any{
-		"detected_at": alertTime(b.DetectedAt), "authority_deadline": alertTime(b.AuthorityDeadlineAt),
-		"controller_deadline": alertTime(b.ControllerDeadlineAt())})
+		"detected_at": b.DetectedAt, "authority_deadline": b.AuthorityDeadlineAt,
+		"controller_deadline": b.ControllerDeadlineAt()})
 }
 
 func (s *service) breachTimerJob() queue.Job {
@@ -497,7 +494,7 @@ func (s *service) breachTimer(ctx context.Context) (int, error) {
 			hours := int(mark / time.Hour)
 			key := "kvkk.breach_deadline:" + b.ID.String() + ":" + st.step + ":" + strconv.Itoa(hours)
 			if err := s.alert(ctx, b, tmplBreachDeadline, key, map[string]any{"step": st.step, "hours_left": hours,
-				"overdue": mark == 0, "deadline": alertTime(st.deadline)}); err != nil {
+				"overdue": mark == 0, "deadline": st.deadline}); err != nil {
 				return sent, err
 			}
 			sent++

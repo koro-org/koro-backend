@@ -16,7 +16,7 @@ type SecurityEventDTO struct {
 	OccurredAt      time.Time  `json:"occurred_at" doc:"When it happened; for sign-in attempts the newest attempt"`
 	IPPrefix        string     `json:"ip_prefix,omitempty" doc:"Network of the client (/24 or /48) of the caller's own requests; absent otherwise (staff accesses, sign-in attempts)"`
 	UserAgentFamily string     `json:"user_agent_family,omitempty" doc:"Browser or app family, e.g. Chrome, Koro app; absent like ip_prefix"`
-	Reason          string     `json:"reason,omitempty" doc:"Reason code of a refusal, e.g. invalid_credentials, locked, invalid_mfa_code, reauth_failed; for a break-glass item (break_glass) the justification the staff member gave, free text to show as is"`
+	Reason          string     `json:"reason,omitempty" doc:"Reason code of a refusal, e.g. invalid_credentials, locked, invalid_mfa_code, reauth_failed; session_replaced on a successful identity.session.delete_current: a new sign-in on the same client closed the session, the user did not sign out (absent for a sign-out); more codes may be added; for a break-glass item (break_glass) the justification the staff member gave, free text to show as is"`
 	BreakGlass      bool       `json:"break_glass,omitempty" doc:"A break-glass access to the caller's data by Koro support or platform admins; reason is then their justification (free text, not a code)"`
 	Attempts        int        `json:"attempts,omitempty" doc:"Number of refused sign-ins to the caller's account summarised by this item (anonymous or from another account): consecutive attempts with the same reason, each at most 15 minutes before the next"`
 	FirstOccurredAt *time.Time `json:"first_occurred_at,omitempty" doc:"Oldest attempt of a sign-in attempt item"`

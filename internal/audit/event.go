@@ -36,7 +36,8 @@ const (
 // Metadata holds IDs, kinds, counts and flags of the change: never a
 // password, token, key or special-category value (ErrSecretMetadata), and
 // never a field the reader may not see. Conventional keys: MetaBreakGlass,
-// MetaSensitive, MetaSubjectUserID, MetaReauth, MetaTicketRef, MetaMFAWaived.
+// MetaSensitive, MetaSubjectUserID, MetaReauth, MetaReplaced, MetaTicketRef,
+// MetaMFAWaived.
 type Event struct {
 	Action       string
 	Outcome      Outcome
@@ -86,6 +87,10 @@ const (
 	MetaSubjectUserID = "subject_user_id"
 	// MetaReauth ("password" | "totp"): the re-authentication kind (03 §6.2).
 	MetaReauth = "reauth"
+	// MetaReplaced (bool): identity.session.delete_current of a session that
+	// a sign-in closed because its request carried it (BE-302), not a
+	// sign-out; listMySecurityEvents shows ReasonSessionReplaced.
+	MetaReplaced = "replaced"
 	// MetaTicketRef (text ≤ 100): the support ticket of a break-glass access.
 	MetaTicketRef = "ticket_ref"
 	// MetaMFAWaived (bool): the holder of an MFA role acted without an

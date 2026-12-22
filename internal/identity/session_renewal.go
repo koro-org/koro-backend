@@ -112,7 +112,7 @@ func (s *service) replaceSession(ctx context.Context, caller authz.Actor, client
 		return err
 	}
 	return s.d.Audit.Log(ctx, event(authz.IdentitySessionDeleteCurrent, audit.Success, resourceSession, old.ID,
-		map[string]any{"replaced": true}).By(caller))
+		map[string]any{audit.MetaReplaced: true}).By(caller))
 }
 
 // RevokeMyOtherSessions implements Service (revokeMyOtherSessions, R): every

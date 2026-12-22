@@ -122,7 +122,8 @@ type SecurityEvent struct {
 	OccurredAt      time.Time
 	IPPrefix        string // /24 (IPv4) or /48 (IPv6)
 	UserAgentFamily string
-	// Reason is a reason code (invalid_credentials, locked, …), or for a
+	// Reason is a reason code (invalid_credentials, locked, …;
+	// ReasonSessionReplaced for a session a sign-in closed), or for a
 	// break-glass access (BreakGlass) the staff member's justification,
 	// free text (T-326, BE-091).
 	Reason          string

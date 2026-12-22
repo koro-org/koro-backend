@@ -18060,7 +18060,7 @@ components:
             - failure
           type: string
         reason:
-          description: Reason code of a refusal, e.g. invalid_credentials, locked, invalid_mfa_code, reauth_failed; for a break-glass item (break_glass) the justification the staff member gave, free text to show as is
+          description: "Reason code of a refusal, e.g. invalid_credentials, locked, invalid_mfa_code, reauth_failed; session_replaced on a successful identity.session.delete_current: a new sign-in on the same client closed the session, the user did not sign out (absent for a sign-out); more codes may be added; for a break-glass item (break_glass) the justification the staff member gave, free text to show as is"
           type: string
         user_agent_family:
           description: Browser or app family, e.g. Chrome, Koro app; absent like ip_prefix

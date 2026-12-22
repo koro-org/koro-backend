@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"testing"
 	"time"
 	"uuid"
@@ -353,5 +354,42 @@ func TestListMySecurityEvents_HTTPBreakGlassReason(t *testing.T) {
 	}
 	if _, has := own["break_glass"]; has || own["ip_prefix"] != "203.0.113.0/24" {
 		t.Fatalf("own item = %v, want no break_glass and the caller's network", own)
+	}
+}
+
+// BE-307: over HTTP a replaced session differs from a sign-out only by its
+// reason; no metadata of any item reaches the answer. The administrators'
+// list still shows the record as identity wrote it: no reason, its metadata.
+func TestListMySecurityEvents_HTTPReplacedSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	logSessionEnds(t, e, persona(t, "student"))
+	code, body := get(t, newHTTP(t, e), "student", "/api/v1/me/security-events", nil)
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %v", code, body)
+	}
+	got := items(t, body)
+	if len(got) != 5 {
+		t.Fatalf("items = %v", got)
+	}
+	for i, it := range got {
+		want := map[string]any{"action": it["action"], "outcome": "success", "occurred_at": it["occurred_at"]}
+		if i == 4 { // the oldest: the replaced session
+			want["reason"] = "session_replaced"
+		}
+		if !reflect.DeepEqual(it, want) {
+			t.Errorf("item %d = %v, want exactly %v", i, it, want)
+		}
+	}
+
+	pad := persona(t, "platform_admin")
+	p, err := e.svc.AdminList(t.Context(), pad, audit.AdminQuery{PageQuery: audit.PageQuery{Limit: 10}, From: t0.Add(-time.Hour), To: t0.Add(time.Hour),
+		Action: string(authz.IdentitySessionDeleteCurrent)})
+	if err != nil || len(p.Items) != 3 {
+		t.Fatalf("AdminList() = %+v, %v", p.Items, err)
+	}
+	var meta map[string]any
+	if v := p.Items[2]; v.Reason != "" || json.Unmarshal(v.Metadata, &meta) != nil || meta[audit.MetaReplaced] != true {
+		t.Fatalf("administrators' item = %+v, want no reason and the metadata", v)
 	}
 }

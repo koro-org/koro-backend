@@ -43,6 +43,13 @@ const (
 // of a break-glass access to the owner's data (BE-091).
 var reasonCodeRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+// ReasonSessionReplaced is the reason listMySecurityEvents shows for a
+// session that the owner's next sign-in on the same client closed (BE-307),
+// which would otherwise read as a sign-out they never made. It is derived
+// when the list is read: the record keeps its metadata and an empty reason,
+// so the other audit lists do not change and older records show it too.
+const ReasonSessionReplaced = "session_replaced"
+
 // ListOwn implements Service.
 func (s *service) ListOwn(ctx context.Context, a authz.Actor, q OwnQuery) (Page[SecurityEvent], error) {
 	uid := a.UserID
@@ -88,6 +95,9 @@ func securityEvent(r Record, user uuid.UUID) SecurityEvent {
 	switch {
 	case r.ActorUserID != nil && *r.ActorUserID == user: // the user's own request
 		ev.IPPrefix, ev.UserAgentFamily, ev.Reason = IPPrefix(r.IP), UserAgentFamily(r.UserAgent), reasonCode(r.Reason)
+		if sessionReplaced(r) {
+			ev.Reason = ReasonSessionReplaced
+		}
 	case signInAttempt(r, user): // a sign-in to the account, anonymous or from another account
 		ev.Reason, ev.Attempts, ev.FirstOccurredAt = reasonCode(r.Reason), 1, r.OccurredAt
 	case breakGlassAccess(r, user): // staff read the user's data
@@ -95,6 +105,19 @@ func securityEvent(r Record, user uuid.UUID) SecurityEvent {
 	}
 	// Anything else shows neither network facts nor a reason.
 	return ev
+}
+
+// sessionReplaced reports whether r is the end of a session that a sign-in
+// replaced (identity, BE-302). Other actions use the same metadata key for
+// other things.
+func sessionReplaced(r Record) bool {
+	if r.Action != string(authz.IdentitySessionDeleteCurrent) || r.Outcome != Success || len(r.Metadata) == 0 {
+		return false
+	}
+	var m struct {
+		Replaced bool `json:"replaced"` // MetaReplaced
+	}
+	return json.Unmarshal(r.Metadata, &m) == nil && m.Replaced
 }
 
 // breakGlassAccess reports whether r is a break-glass access to user's

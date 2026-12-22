@@ -315,3 +315,54 @@ func runBreakGlassJustification(t *testing.T, e *env) {
 		}
 	}
 }
+
+// BE-307: a session closed by the owner's next sign-in (BE-302) reads
+// differently from a sign-out and from closing the other sessions. Before,
+// it was an identity.session.delete_current like any sign-out.
+func TestListMySecurityEvents_ReplacedSessionIsNotASignOut(t *testing.T) {
+	t.Parallel()
+	runReplacedSession(t, newEnv(t, nil))
+}
+
+func runReplacedSession(t *testing.T, e *env) {
+	t.Helper()
+	me := persona(t, "student")
+	logSessionEnds(t, e, me)
+	var got []string // newest first
+	for _, ev := range ownEvents(t, e, me) {
+		got = append(got, fmt.Sprintf("%s/%s/%s", ev.Action, ev.Outcome, ev.Reason))
+	}
+	want := []string{
+		"identity.phone.change/success/",
+		"identity.session.revoke_others/success/",
+		"identity.session.delete_current/success/",
+		"identity.session.delete_current/success/",
+		"identity.session.delete_current/success/session_replaced",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("owner's security events\n got %v\nwant %v", got, want)
+	}
+}
+
+// logSessionEnds writes, oldest first, the records identity makes of a
+// replaced session, a sign-out and closing the other sessions, and two that
+// must not pass for the first: replaced = false, and the key on another action.
+func logSessionEnds(t *testing.T, e *env, me authz.Actor) {
+	t.Helper()
+	for _, x := range []struct {
+		action authz.Action
+		meta   map[string]any
+	}{
+		{authz.IdentitySessionDeleteCurrent, map[string]any{audit.MetaReplaced: true, audit.MetaMFAWaived: true}},
+		{authz.IdentitySessionDeleteCurrent, nil},
+		{authz.IdentitySessionDeleteCurrent, map[string]any{audit.MetaReplaced: false}},
+		{authz.IdentitySessionRevokeOthers, map[string]any{audit.MetaReauth: "password", "sessions_revoked": 2}},
+		{authz.IdentityPhoneChange, map[string]any{"phone_hint": "**12", "replaced": true}},
+	} {
+		if err := e.svc.Log(t.Context(), audit.Event{Action: string(x.action), Outcome: audit.Success, ResourceType: "session",
+			ResourceID: ptr(uuid.NewV7()), Metadata: x.meta}.By(me)); err != nil {
+			t.Fatal(err)
+		}
+		e.clk.Advance(time.Minute)
+	}
+}

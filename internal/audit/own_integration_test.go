@@ -32,6 +32,12 @@ func TestListMySecurityEvents_BreakGlassShowsJustification_Postgres(t *testing.T
 	runBreakGlassJustification(t, newPGEnv(t, nil).env)
 }
 
+// BE-307 on PostgreSQL: the reason derived from audit_events.metadata.
+func TestListMySecurityEvents_ReplacedSessionIsNotASignOut_Postgres(t *testing.T) {
+	t.Parallel()
+	runReplacedSession(t, newPGEnv(t, nil).env)
+}
+
 // TestListOwn_EveryKindReadsAnIndex_Postgres: with sequential scans
 // disabled the plan of ListOwn has none — each kind of security event is
 // read through an index (own events: audit_events_actor_idx, break-glass

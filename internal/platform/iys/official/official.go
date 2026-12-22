@@ -62,6 +62,7 @@ import (
 	"uuid"
 
 	"koro/internal/platform/clock"
+	"koro/internal/platform/httpclient"
 	"koro/internal/platform/iys"
 	"koro/internal/platform/obs"
 )
@@ -191,10 +192,7 @@ func New(c Config) (*Client, error) {
 		if timeout <= 0 {
 			timeout = 10 * time.Second
 		}
-		client = &http.Client{
-			Timeout:       timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+		client = httpclient.New(timeout, nil)
 	}
 	return &Client{c: c, base: base, brand: "/sps/" + c.IYSCode + "/brands/" + c.BrandCode, client: client}, nil
 }

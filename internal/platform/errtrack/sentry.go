@@ -10,6 +10,7 @@ import (
 
 	"github.com/getsentry/sentry-go"
 
+	"koro/internal/platform/httpclient"
 	"koro/internal/platform/obs"
 )
 
@@ -46,6 +47,7 @@ func NewSentry(o SentryOptions) (*Sentry, error) {
 		Release:     o.Release,
 		ServerName:  o.Service,
 		SampleRate:  o.SampleRate,
+		HTTPClient:  httpclient.New(0, nil), // the SDK's own client follows redirects with the key (BE-303)
 		// Automatic collection off: no user info, cookies, headers, bodies
 		// or query parameters, should an integration ever read a request.
 		DataCollection: &sentry.DataCollection{

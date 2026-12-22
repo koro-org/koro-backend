@@ -139,7 +139,7 @@ func NewParasutProvider(c ParasutConfig) (*ParasutProvider, error) {
 	}
 	switch {
 	case checkAPIURL(base) != nil:
-		return nil, errors.New("billing parasut: BILLING_PARASUT_BASE_URL must be an http(s) URL without credentials, query or fragment")
+		return nil, errors.New("billing parasut: BILLING_PARASUT_BASE_URL must be an https URL (http only on localhost) without credentials, query or fragment")
 	case c.Tokens == nil:
 		return nil, errors.New("billing parasut: a token source is required")
 	case c.RequestsPer10s < 0 || c.RequestsPer10s > 1000:

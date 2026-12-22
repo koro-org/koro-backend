@@ -50,6 +50,11 @@
 //   - TestArch_BatchLoopsUseDB: a job or retention sweep that works in
 //     batches, one transaction each, calls db.Batches instead of its own
 //     loop (BE-112; no file is exempt since BE-114).
+//   - TestArch_OutboundClients: an outbound HTTP client is built by
+//     platform/httpclient, which follows no redirect (a provider's key would
+//     go along); an SDK's client constructor is given one. clientExceptions
+//     lists the reasoned exceptions. An SDK not in sdkClients is not seen:
+//     add it with its adapter (ASVS 15.3.2; BE-303).
 //
 // A module's <module>test package (audit/audittest) may import its module.
 //

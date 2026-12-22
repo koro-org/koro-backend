@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"koro/internal/platform/httpclient"
 )
 
 // MetaInstagramConfig configures MetaInstagramLogin (INGEST_INSTAGRAM_*;
@@ -78,9 +80,7 @@ func NewMetaInstagramLogin(cfg MetaInstagramConfig) (*MetaInstagramLogin, error)
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second,
-			// The token would follow a redirect.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client = httpclient.New(8*time.Second, nil)
 	}
 	return &MetaInstagramLogin{cfg: cfg, http: providerHTTP{client: client, retries: 1, backoff: cfg.Backoff,
 		maxBody: 4 << 20}}, nil

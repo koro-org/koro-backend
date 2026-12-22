@@ -65,7 +65,11 @@ func NewS3(cfg Config) (*S3, error) {
 	awsCfg := aws.Config{
 		Region:      cfg.Region,
 		Credentials: credentials.NewStaticCredentialsProvider(cfg.AccessKey, cfg.SecretKey, ""),
-		HTTPClient:  awshttp.NewBuildableClient().WithTimeout(cfg.Timeout),
+		// The SDK's client, not platform/httpclient: S3 answers a request for
+		// a bucket of another region with a 307. It follows 307 and 308 only,
+		// without the signature on another host, and never sends an upload on
+		// (TestS3_RedirectsCarryNoCredentialAndNoObject; BE-303).
+		HTTPClient: awshttp.NewBuildableClient().WithTimeout(cfg.Timeout),
 		// R-002 §3i, 05 §14.7: no default CRC32 checksum header or trailer
 		// on requests, no mandatory checksum validation on responses.
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,

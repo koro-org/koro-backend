@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"koro/internal/platform/clock"
+	"koro/internal/platform/httpclient"
 	"koro/internal/platform/queue"
 )
 
@@ -51,13 +52,12 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 	if cfg.BaseURL == "" || cfg.Secret == "" || cfg.Clock == nil {
 		return nil, ErrNotConfigured
 	}
-	c := http.Client{Timeout: requestTimeout}
+	c := httpclient.New(requestTimeout, nil)
 	if cfg.Client != nil {
-		c = *cfg.Client // a copy: the redirect policy is ours
+		c = httpclient.NoRedirects(cfg.Client) // a copy: the redirect policy is ours
 	}
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Sender{
-		url: strings.TrimSuffix(cfg.BaseURL, "/") + Path, secret: []byte(cfg.Secret), clock: cfg.Clock, client: &c,
+		url: strings.TrimSuffix(cfg.BaseURL, "/") + Path, secret: []byte(cfg.Secret), clock: cfg.Clock, client: c,
 	}, nil
 }
 

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"koro/internal/platform/httpclient"
 )
 
 // XConfig configures XFeed (INGEST_X_*; BE-224).
@@ -83,7 +85,7 @@ func NewXFeed(cfg XConfig) (*XFeed, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = httpclient.New(30*time.Second, nil)
 	}
 	return &XFeed{cfg: cfg, http: providerHTTP{client: client, token: strings.TrimSpace(cfg.BearerToken),
 		retries: providerRetries, backoff: cfg.Backoff, maxBody: 4 << 20}}, nil

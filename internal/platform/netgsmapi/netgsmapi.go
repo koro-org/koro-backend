@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"koro/internal/platform/httpclient"
 	"koro/internal/platform/obs"
 )
 
@@ -92,10 +93,7 @@ func (a Account) Client() *http.Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	return &http.Client{
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return httpclient.New(timeout, nil)
 }
 
 // TransportError returns the text of a failed request without the URL

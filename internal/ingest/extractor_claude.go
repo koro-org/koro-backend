@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,12 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	"koro/internal/platform/httpclient"
 )
+
+// defaultClaudeTimeout bounds one attempt when ClaudeConfig.Timeout is 0.
+const defaultClaudeTimeout = 90 * time.Second
 
 // ClaudeConfig configures ClaudeExtractor (INGEST_ANTHROPIC_*).
 type ClaudeConfig struct {
@@ -23,7 +29,7 @@ type ClaudeConfig struct {
 	// BaseURL replaces the API origin (tests: a local server). Empty: the
 	// production API.
 	BaseURL string
-	// HTTPClient replaces the SDK's client (tests).
+	// HTTPClient replaces the client built from Timeout (tests).
 	HTTPClient *http.Client
 }
 
@@ -50,19 +56,21 @@ func NewClaudeExtractor(cfg ClaudeConfig) (*ClaudeExtractor, error) {
 	if cfg.MaxTokens <= 0 {
 		cfg.MaxTokens = 8000
 	}
+	client := cfg.HTTPClient
+	if client == nil {
+		client = httpclient.New(cmp.Or(cfg.Timeout, defaultClaudeTimeout), nil) // the SDK's own client follows redirects
+	}
 	opts := []option.RequestOption{
 		option.WithoutEnvironmentDefaults(),
 		option.WithAPIKey(cfg.APIKey),
 		option.WithMaxRetries(2),
+		option.WithHTTPClient(client),
 	}
 	if cfg.Timeout > 0 {
 		opts = append(opts, option.WithRequestTimeout(cfg.Timeout))
 	}
 	if cfg.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
-	}
-	if cfg.HTTPClient != nil {
-		opts = append(opts, option.WithHTTPClient(cfg.HTTPClient))
 	}
 	return &ClaudeExtractor{client: anthropic.NewClient(opts...), cfg: cfg}, nil
 }

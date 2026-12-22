@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"koro/internal/platform/httpclient"
 )
 
 // YouTubeDataConfig configures YouTubeDataFeed (INGEST_YOUTUBE_*; BE-262).
@@ -76,7 +78,7 @@ func NewYouTubeDataFeed(cfg YouTubeDataConfig) (*YouTubeDataFeed, error) {
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = httpclient.New(30*time.Second, nil)
 	}
 	return &YouTubeDataFeed{cfg: cfg, channels: map[string]channelInfo{},
 		http: providerHTTP{client: client, token: strings.TrimSpace(cfg.APIKey), keyHeader: "X-Goog-Api-Key",

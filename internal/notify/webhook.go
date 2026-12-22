@@ -26,6 +26,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/platform/clock"
+	"koro/internal/platform/httpclient"
 	"koro/internal/platform/inbox"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/queue"
@@ -293,12 +294,9 @@ const (
 // makes the certificate trustworthy.
 func NewSNSCertFetcher(clk clock.Clock) SNSCertFetcher {
 	return &httpCertFetcher{
-		clk: clk,
-		client: &http.Client{
-			Timeout:       certFetchTime,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		cache: map[string]cachedCert{},
+		clk:    clk,
+		client: httpclient.New(certFetchTime, nil),
+		cache:  map[string]cachedCert{},
 	}
 }
 

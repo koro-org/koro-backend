@@ -19,7 +19,9 @@ import (
 // in a URL, which ends up in logs and errors; withoutURL keeps it out of the
 // errors all the same), a bounded answer and a few retries on a rate
 // limit (429, Retry-After honoured up to maxRetryWait) and, for a GET, a 5xx
-// or a transport error, with a growing wait.
+// or a transport error, with a growing wait. client comes from
+// platform/httpclient: a redirect is an answer, never followed (the key header
+// would go along; BE-303).
 type providerHTTP struct {
 	client *http.Client
 	token  string

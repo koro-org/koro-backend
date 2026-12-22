@@ -18,6 +18,8 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
+
+	"koro/internal/platform/httpclient"
 )
 
 // DefaultSampleRatio is the share of root traces sampled (05 §11.3).
@@ -26,6 +28,7 @@ const DefaultSampleRatio = 0.1
 const (
 	metricsReadHeaderTimeout = 5 * time.Second
 	metricsWriteTimeout      = 30 * time.Second
+	exportTimeout            = 10 * time.Second // one OTLP request (the exporter's own default)
 )
 
 // TelemetryOptions configures OpenTelemetry tracing and the Prometheus
@@ -64,7 +67,8 @@ func SetupTelemetry(ctx context.Context, o TelemetryOptions) (*Telemetry, error)
 		t.log = Discard()
 	}
 	if o.OTLPEndpoint != "" {
-		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(tracesURL(o.OTLPEndpoint)))
+		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(tracesURL(o.OTLPEndpoint)),
+			otlptracehttp.WithHTTPClient(httpclient.New(exportTimeout, nil)))
 		if err != nil {
 			return nil, fmt.Errorf("obs: otlp exporter: %w", err)
 		}

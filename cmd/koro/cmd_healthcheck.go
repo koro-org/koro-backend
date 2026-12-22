@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"koro/internal/platform/config"
+	"koro/internal/platform/httpclient"
 )
 
 // runHealthcheck runs `koro healthcheck`, the Docker HEALTHCHECK of the
@@ -39,7 +40,7 @@ func runHealthcheck(ctx context.Context, args []string, environ map[string]strin
 	if err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
-	client := &http.Client{Timeout: *timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := httpclient.New(*timeout, nil)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("unhealthy: %w", err)

@@ -74,6 +74,7 @@ func TestBilling_Validation(t *testing.T) {
 		"no client ID":            billingParasut("prod", "BILLING_PARASUT_CLIENT_ID", " "),
 		"client without adapter":  {"APP_ENV": "dev", "BILLING_PARASUT_CLIENT_SECRET": "test-client-secret-not-real"},
 		"http in prod":            billingParasut("prod", "BILLING_PARASUT_BASE_URL", "http://api.parasut.com"),
+		"http token in staging":   billingParasut("staging", "BILLING_PARASUT_TOKEN_URL", "http://id.parasut.com/token"),
 		"credentials in token":    billingParasut("dev", "BILLING_PARASUT_TOKEN_URL", "https://u:p@id.parasut.com/token"),
 		"bad series":              billingParasut("prod", "BILLING_PARASUT_SERIES", "KR-1"),
 		"bad scenario":            billingParasut("prod", "BILLING_PARASUT_SCENARIO", "export"),

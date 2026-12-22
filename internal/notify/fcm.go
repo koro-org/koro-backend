@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"koro/internal/platform/clock"
+	"koro/internal/platform/httpclient"
 )
 
 // FCM defaults (Firebase Cloud Messaging HTTP v1).
@@ -132,11 +133,8 @@ func pushHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return &http.Client{
-		Timeout:       timeout,
-		Transport:     &http.Transport{ForceAttemptHTTP2: true, TLSHandshakeTimeout: timeout, ResponseHeaderTimeout: timeout, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 8},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return httpclient.New(timeout, &http.Transport{ForceAttemptHTTP2: true, TLSHandshakeTimeout: timeout,
+		ResponseHeaderTimeout: timeout, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 8})
 }
 
 func (*FCM) name() string { return "fcm" }

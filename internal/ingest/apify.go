@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"koro/internal/platform/httpclient"
 )
 
 // ApifyConfig configures an adapter that runs one actor of Apify
@@ -87,7 +89,7 @@ func newApifyActor(cfg ApifyConfig, defaultActor string) (apifyActor, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: cfg.Wait + 30*time.Second}
+		client = httpclient.New(cfg.Wait+30*time.Second, nil)
 	}
 	return apifyActor{cfg: cfg, http: providerHTTP{client: client, token: cfg.Token, retries: providerRetries,
 		backoff: cfg.Backoff}}, nil

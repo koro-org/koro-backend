@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"koro/internal/platform/httpclient"
 )
 
 // GraphDiscoveryConfig configures GraphDiscoveryFeed (INGEST_META_*;
@@ -85,7 +87,7 @@ func NewGraphDiscoveryFeed(cfg GraphDiscoveryConfig) (*GraphDiscoveryFeed, error
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = httpclient.New(30*time.Second, nil)
 	}
 	return &GraphDiscoveryFeed{cfg: cfg, http: providerHTTP{client: client, token: cfg.Token, retries: providerRetries,
 		backoff: cfg.Backoff, maxBody: 4 << 20}}, nil

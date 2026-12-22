@@ -44,6 +44,7 @@ import (
 
 	"koro/internal/platform/clock"
 	"koro/internal/platform/crypto"
+	"koro/internal/platform/httpclient"
 )
 
 // KeyIDPrefix starts every key id this wrapper writes into an envelope
@@ -172,11 +173,7 @@ func newClient(timeout time.Duration, caPEM []byte) (*http.Client, error) {
 		MaxIdleConnsPerHost:   16,
 		ForceAttemptHTTP2:     true,
 	}
-	return &http.Client{
-		Transport:     tr,
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, nil
+	return httpclient.New(timeout, tr), nil
 }
 
 // KeyName returns the Transit key name.

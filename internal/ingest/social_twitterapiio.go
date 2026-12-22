@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"koro/internal/platform/httpclient"
 )
 
 // TwitterAPIIOConfig configures TwitterAPIIOFeed (INGEST_TWITTERAPIIO_*;
@@ -65,7 +67,7 @@ func NewTwitterAPIIOFeed(cfg TwitterAPIIOConfig) (*TwitterAPIIOFeed, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = httpclient.New(30*time.Second, nil)
 	}
 	return &TwitterAPIIOFeed{cfg: cfg, http: providerHTTP{client: client, token: strings.TrimSpace(cfg.APIKey),
 		keyHeader: "X-API-Key", retries: providerRetries, backoff: cfg.Backoff, maxBody: 8 << 20}}, nil

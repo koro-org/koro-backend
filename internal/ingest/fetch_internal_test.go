@@ -101,6 +101,45 @@ func TestFetch_SSRFGuardRefusesNonPublicAddresses(t *testing.T) {
 	}
 }
 
+// TestFetch_RedirectHopDialGuard (BE-303): page and media reads carry no
+// credential and follow redirects, so the guard has to hold at every hop: a
+// public page redirecting to a name that resolves to a private address is
+// refused by the dialer, after the URL itself has passed.
+func TestFetch_RedirectHopDialGuard(t *testing.T) {
+	t.Parallel()
+	var inner atomic.Int32
+	private := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		inner.Add(1)
+		_, _ = w.Write([]byte("internal"))
+	}))
+	t.Cleanup(private.Close)
+	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "http://inner.example.org/", http.StatusFound)
+	}))
+	t.Cleanup(public.Close)
+	host := func(s *httptest.Server) string { u, _ := url.Parse(s.URL); return u.Host }
+	guard := guardedDialer()
+	f := newHTTPFetcher(testFetcherConfig(), func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "public.example.org:80" {
+			return (&net.Dialer{}).DialContext(ctx, network, host(public))
+		}
+		return guard(ctx, network, host(private)) // "resolves" to 127.0.0.1
+	})
+	// A redirect policy that does not read the target's robots.txt first
+	// (robots.txt itself), so that the hop reaches the dialer.
+	pol := fetchPolicy{maxRequests: 6, maxBytes: 1 << 10}
+	if _, err := f.get(t.Context(), FetchRequest{URL: "http://public.example.org/"}, pol); !errors.Is(err, ErrBlocked) {
+		t.Errorf("redirect to a private address = %v, want ErrBlocked", err)
+	}
+	if inner.Load() != 0 {
+		t.Errorf("the private server was asked %d times", inner.Load())
+	}
+}
+
 // TestFetch_RobotsConditionalGetAndLimits: robots.txt is read once per
 // host (a disallowed path is refused, a 404 robots allows, a 5xx refuses),
 // the User-Agent is the bot's, a matching ETag gives 304, a body over the

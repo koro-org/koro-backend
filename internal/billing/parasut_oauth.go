@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"koro/internal/platform/httpclient"
 	"koro/internal/platform/obs"
 )
 
@@ -148,18 +149,18 @@ func httpClient(given *http.Client, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = DefaultParasutTimeout
 	}
-	return &http.Client{
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return httpclient.New(timeout, nil)
 }
 
-// checkAPIURL accepts an http(s) URL without credentials, query or fragment.
+// checkAPIURL accepts an https URL without credentials, query or fragment;
+// http only to this machine (a local double), whatever the environment: the
+// client secret and the tokens go there (BE-303). config refuses http
+// altogether in staging and prod.
 func checkAPIURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" ||
+	if err != nil || !httpclient.Secure(u) || u.Host == "" || u.User != nil || u.RawQuery != "" ||
 		u.ForceQuery || u.Fragment != "" {
-		return errors.New("must be an http(s) URL without credentials, query or fragment")
+		return errors.New("must be an https URL (http only on localhost) without credentials, query or fragment")
 	}
 	return nil
 }

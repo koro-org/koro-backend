@@ -59,7 +59,8 @@
 //     the one the club would give if it had no such event: totals, list,
 //     next event and rates are over the same events in any range, and no
 //     field says that one was left out. The platform panel's figures of a
-//     range leave them out too.
+//     range leave them out too, and with them the events of sensitive
+//     clubs, whose own panel is 404 for staff (events.EventStats; BE-296).
 //   - Range: whole days in Europe/Istanbul, from and to inclusive, at most
 //     366 days; the default is the last 30 days (platform, company) or
 //     the last 12 calendar months (club, university: monthly growth). A

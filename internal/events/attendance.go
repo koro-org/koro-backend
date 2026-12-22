@@ -90,15 +90,18 @@ func (s *service) finalize(ctx context.Context, a authz.Actor, e Event, by *uuid
 	if err != nil {
 		return 0, err
 	}
-	noShows := n.Confirmed - n.CheckedIn
+	// The record has no figure of the event (BE-296): the attendance of a
+	// sensitive event is special category data (KVKK md. 6), and a figure
+	// missing from its record alone would be the sensitive flag, which never
+	// reaches the audit (03 §3.5).
 	if err := s.d.Audit.Log(ctx, auditEvent(a, authz.EventsAttendanceFinalize, eventAggType, e.ID, e.OrgID, "",
-		map[string]any{"by": kind, "no_show_count": noShows, "checked_in": n.CheckedIn})); err != nil {
+		map[string]any{"by": kind})); err != nil {
 		return 0, err
 	}
 	if err := s.emit(ctx, domainevent.AttendanceFinalized{EventID: e.ID, FinalizedBy: kind}, e.ID); err != nil {
 		return 0, err
 	}
-	return noShows, nil
+	return n.Confirmed - n.CheckedIn, nil
 }
 
 // handleAttendanceFinalized is events.mark_no_shows: the confirmed

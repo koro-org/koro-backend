@@ -9,21 +9,51 @@ import (
 	"koro/internal/platform/db"
 )
 
+// Organisers implements StatsStore: a scan of the events, like EventStats.
+//
+// cross-org: the organisers behind the platform panel's counts; only org
+// IDs leave.
+func (s gormStore) Organisers(ctx context.Context, from, to time.Time) ([]uuid.UUID, error) {
+	out, err := s.orgIDs(ctx, `SELECT DISTINCT org_id FROM events
+	  WHERE status <> 'draft' AND starts_at >= ? AND starts_at < ? ORDER BY org_id`, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("events: organisers: %w", err)
+	}
+	return out, nil
+}
+
+// orgIDs reads the org_id column of a query.
+//
+// cross-org: Organisers and ActiveOrgs, the platform panel's; only org IDs
+// leave.
+func (s gormStore) orgIDs(ctx context.Context, sql string, args ...any) ([]uuid.UUID, error) {
+	var rows []struct{ OrgID uuid.UUID }
+	if err := db.Conn(ctx, s.orm).Raw(sql, args...).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		out[i] = r.OrgID
+	}
+	return out, nil
+}
+
 // EventStats implements StatsStore.
 //
 // cross-org: the platform panel's counts of every event.
-func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (EventStats, error) {
-	conn := db.Conn(ctx, s.orm)
+func (s gormStore) EventStats(ctx context.Context, orgIDs []uuid.UUID, from, to, now time.Time) (EventStats, error) {
+	conn, open := db.Conn(ctx, s.orm), db.UUIDArray(orgIDs)
 	var counts struct {
 		Upcoming  int
 		Held      int
 		Cancelled int
 	}
 	if err := conn.Raw(`SELECT count(*) FILTER (WHERE status = 'published' AND starts_at > ?) AS upcoming,
-	        count(*) FILTER (WHERE status IN ('published','completed') AND NOT is_sensitive_category
+	        count(*) FILTER (WHERE status IN ('published','completed') AND NOT is_sensitive_category AND org_id = ANY( ?)
 	                           AND starts_at >= ? AND starts_at < ? AND starts_at <= ?) AS held,
-	        count(*) FILTER (WHERE status = 'cancelled' AND NOT is_sensitive_category AND starts_at >= ? AND starts_at < ?) AS cancelled
-	   FROM events`, now, from, to, now, from, to).Scan(&counts).Error; err != nil {
+	        count(*) FILTER (WHERE status = 'cancelled' AND NOT is_sensitive_category AND org_id = ANY( ?)
+	                           AND starts_at >= ? AND starts_at < ?) AS cancelled
+	   FROM events`, now, open, from, to, now, open, from, to).Scan(&counts).Error; err != nil {
 		return EventStats{}, fmt.Errorf("events: event stats: %w", err)
 	}
 	var part struct {
@@ -37,9 +67,9 @@ func (s gormStore) EventStats(ctx context.Context, from, to, now time.Time) (Eve
 	        count(*) FILTER (WHERE e.checkin_enabled AND r.status IN ('confirmed','checked_in','no_show')) AS attendance_registered,
 	        count(*) FILTER (WHERE e.checkin_enabled AND r.status = 'checked_in') AS attendance_checked_in
 	   FROM event_registrations r JOIN events e ON e.id = r.event_id
-	  WHERE e.status IN ('published','completed') AND NOT e.is_sensitive_category
+	  WHERE e.status IN ('published','completed') AND NOT e.is_sensitive_category AND e.org_id = ANY( ?)
 	    AND e.starts_at >= ? AND e.starts_at < ? AND e.starts_at <= ?`,
-		from, to, now).Scan(&part).Error; err != nil {
+		open, from, to, now).Scan(&part).Error; err != nil {
 		return EventStats{}, fmt.Errorf("events: participation stats: %w", err)
 	}
 	return EventStats{Upcoming: counts.Upcoming, Held: counts.Held, Cancelled: counts.Cancelled,
@@ -103,16 +133,11 @@ func (s gormStore) OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from,
 //
 // cross-org: the platform panel's active clubs; only org IDs leave.
 func (s gormStore) ActiveOrgs(ctx context.Context, from, to, now time.Time) ([]uuid.UUID, error) {
-	var rows []struct{ OrgID uuid.UUID }
-	err := db.Conn(ctx, s.orm).Raw(`SELECT DISTINCT org_id FROM events
+	out, err := s.orgIDs(ctx, `SELECT DISTINCT org_id FROM events
 	  WHERE status IN ('published','completed') AND NOT is_sensitive_category
-	    AND starts_at >= ? AND starts_at < ? AND starts_at <= ? ORDER BY org_id`, from, to, now).Scan(&rows).Error
+	    AND starts_at >= ? AND starts_at < ? AND starts_at <= ? ORDER BY org_id`, from, to, now)
 	if err != nil {
 		return nil, fmt.Errorf("events: active orgs: %w", err)
-	}
-	out := make([]uuid.UUID, len(rows))
-	for i, r := range rows {
-		out[i] = r.OrgID
 	}
 	return out, nil
 }

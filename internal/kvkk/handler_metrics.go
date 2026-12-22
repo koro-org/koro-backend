@@ -21,7 +21,8 @@ func registerMetrics(api huma.API, h handler) {
 		Description: "Flow metrics of the period [from, to] (Europe/Istanbul days, both inclusive; default the last 30 days " +
 			"up to today; at most 366 days, not after today) and stock metrics as of the read. Aggregates only: a count of " +
 			"people between 1 and 9 is null with suppressed = true (k ≥ 10), and a value built from it is null. The same SQL " +
-			"definitions feed the Metabase views analytics.product_metrics_monthly, _current and _daily. Operational counts " +
+			"definitions feed the Metabase views analytics.product_metrics_monthly, _current and _daily. Registrations and " +
+			"check-ins of events of a sensitive category or of a sensitive club are in none of the metrics (BE-296). Operational counts " +
 			"(users, organisations, content) are not here. active_students_weekly is the history of verified_active_students " +
 			"from its nightly snapshots, one point per week, whatever the period (BE-293).",
 	}, op.Meta{Action: string(authz.KvkkMetricsRead), Surface: op.SurfaceAdmin}, h.productMetrics)

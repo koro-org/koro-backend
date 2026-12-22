@@ -3,6 +3,7 @@ package events_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -804,6 +805,70 @@ func TestFinalize_Twice_409(t *testing.T) {
 		*got.AttendanceFinalizedBy != persona(t, "event_manager_a").UserID || got.Status != events.StatusPublished {
 		t.Fatalf("event = %+v, %v", got, err)
 	}
+}
+
+// TestFinalize_AuditCarriesNoFigure (BE-296; KVKK md. 6): the record of a
+// closed attendance says who closed it, never how many came or stayed away:
+// not for an event of a sensitive category or of a sensitive club, and the
+// record of any other event looks the same, so that it does not tell a
+// sensitive one apart (03 §3.5: the flag never reaches the audit record).
+// The organiser still gets the count in the answer.
+func TestFinalize_AuditCarriesNoFigure(t *testing.T) {
+	t.Parallel()
+	want := func(t *testing.T, e *env, id uuid.UUID, by string) {
+		t.Helper()
+		got := e.audit.Of(authz.EventsAttendanceFinalize)
+		if len(got) != 1 || *got[0].ResourceID != id || !maps.Equal(got[0].Metadata, map[string]any{"by": by}) {
+			t.Fatalf("audit = %+v, want one record of the event with by = %s only", got, by)
+		}
+	}
+	for _, tc := range []struct {
+		name, admin, org string
+		category         bool
+	}{
+		{"open event", "club_admin", "club_a", false},
+		{"sensitive category", "club_admin", "club_a", true},
+		{"sensitive club", "club_admin_sensitive", "club_sensitive", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, ctx := newEnv(t), t.Context()
+			ev := row(orgID(tc.org), persona(t, tc.admin).UserID, "Etkinlik", start)
+			ev.CheckinEnabled, ev.IsSensitiveCategory = true, tc.category
+			ev, ok, err := e.mem.InsertEvent(ctx, ev)
+			if err != nil || !ok {
+				t.Fatalf("InsertEvent: %v %v", ok, err)
+			}
+			for i := range 5 {
+				r := newReg(ev, newStudent().UserID, events.RegConfirmed)
+				if i < 2 {
+					r.Status, r.CheckedInAt = events.RegCheckedIn, &start
+				}
+				if _, err := e.mem.InsertRegistration(ctx, r); err != nil {
+					t.Fatalf("InsertRegistration: %v", err)
+				}
+			}
+			e.clk.Set(ev.EndsAt.Add(time.Hour))
+			if n, err := e.svc.FinalizeEventAttendance(ctx, persona(t, tc.admin), ev.ID); err != nil || n != 3 {
+				t.Fatalf("finalize = %d, %v; want 3 no-shows", n, err)
+			}
+			want(t, e, ev.ID, "user")
+		})
+	}
+	t.Run("closed by the system", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		ev := e.doorEvent(t, func(in *events.EventInput) { in.IsSensitiveCategory = true })
+		_, tk := e.ticketOf(t, newStudent(), ev.Event.ID)
+		e.ticketOf(t, newStudent(), ev.Event.ID)
+		e.clk.Set(doorStart)
+		if res := e.scan(t, persona(t, "event_staff"), ev.Event.ID, tk.Payload); res.Result != events.ResultOK {
+			t.Fatalf("scan = %+v", res)
+		}
+		e.clk.Set(ev.Event.EndsAt.Add(24 * time.Hour))
+		e.job(t, events.AutoFinalizeJobName)
+		want(t, e, ev.Event.ID, "system")
+	})
 }
 
 // TestFinalize_MarksNoShowInBatches: the attendance.finalized consumer

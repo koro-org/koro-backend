@@ -93,12 +93,14 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		t.Parallel()
 		s, w := newStore(t)
 		ctx := t.Context()
-		before, err := s.EventStats(ctx, from, to, now)
+		org, other := w.org(t), w.org(t)
+		orgs := []uuid.UUID{org}
+		before, err := s.EventStats(ctx, orgs, from, to, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		setup(t, s, w, w.org(t))
-		after, err := s.EventStats(ctx, from, to, now)
+		setup(t, s, w, org)
+		after, err := s.EventStats(ctx, orgs, from, to, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,6 +112,68 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		if want := (events.EventStats{Upcoming: 1, Held: 2, Cancelled: 1, Registered: 5, CheckedIn: 2,
 			Attendance: events.Attendance{Registered: 4, CheckedIn: 2}}); d != want {
 			t.Fatalf("event stats delta = %+v, want %+v", d, want)
+		}
+		// BE-296: the events of an org that is not asked for (the service
+		// leaves the sensitive clubs out) count in upcoming only; without
+		// any org the range has no figure.
+		setup(t, s, w, other)
+		withOther, err := s.EventStats(ctx, orgs, from, to, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if withOther.Upcoming != after.Upcoming+1 {
+			t.Fatalf("upcoming = %d, want %d", withOther.Upcoming, after.Upcoming+1)
+		}
+		withOther.Upcoming = after.Upcoming
+		if withOther != after {
+			t.Fatalf("event stats with another org's events = %+v, want %+v", withOther, after)
+		}
+		none, err := s.EventStats(ctx, nil, from, to, now)
+		if want := (events.EventStats{Upcoming: after.Upcoming + 1}); err != nil || none != want {
+			t.Fatalf("event stats of no org = %+v, %v; want %+v", none, err, want)
+		}
+	})
+
+	t.Run("organisers", func(t *testing.T) {
+		// BE-296: every org with an event of the range that left the draft
+		// state, once, by ID: a cancelled event alone counts, a draft or an
+		// event outside the range does not.
+		t.Parallel()
+		s, w := newStore(t)
+		ctx := t.Context()
+		by, in := w.user(t), time.Date(2026, 10, 7, 15, 0, 0, 0, time.UTC)
+		busy, cancelled, drafts, late := w.org(t), w.org(t), w.org(t), w.org(t)
+		for _, e := range []struct {
+			org uuid.UUID
+			st  events.Status
+			at  time.Time
+		}{{busy, events.StatusPublished, from}, {busy, events.StatusCompleted, in}, {cancelled, events.StatusCancelled, in},
+			{drafts, events.StatusDraft, in}, {late, events.StatusPublished, to}} {
+			ev := row(e.org, by, "Etkinlik", e.at)
+			ev.Status = e.st
+			switch e.st {
+			case events.StatusCancelled:
+				ev.CancelledAt = &t0
+			case events.StatusDraft:
+				ev.PublishedAt = nil
+			}
+			if _, ok, err := s.InsertEvent(ctx, ev); err != nil || !ok {
+				t.Fatalf("InsertEvent: %v %v", ok, err)
+			}
+		}
+		got, err := s.Organisers(ctx, from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.IsSortedFunc(got, uuid.UUID.Compare) {
+			t.Errorf("organisers are not by ID: %v", got)
+		}
+		n := map[uuid.UUID]int{}
+		for _, id := range got {
+			n[id]++
+		}
+		if n[busy] != 1 || n[cancelled] != 1 || n[drafts] != 0 || n[late] != 0 {
+			t.Fatalf("organisers = %v (busy %d, cancelled %d, drafts %d, late %d)", got, n[busy], n[cancelled], n[drafts], n[late])
 		}
 	})
 
@@ -160,7 +224,7 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		ctx := t.Context()
 		org, by := w.org(t), w.user(t)
 		setup(t, s, w, org)
-		before, err := s.EventStats(ctx, from, to, now)
+		before, err := s.EventStats(ctx, []uuid.UUID{org}, from, to, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +247,7 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		if _, err := s.InsertRegistration(ctx, newReg(past, w.user(t), events.RegConfirmed)); err != nil {
 			t.Fatal(err)
 		}
-		after, err := s.EventStats(ctx, from, to, now)
+		after, err := s.EventStats(ctx, []uuid.UUID{org}, from, to, now)
 		if err != nil {
 			t.Fatal(err)
 		}

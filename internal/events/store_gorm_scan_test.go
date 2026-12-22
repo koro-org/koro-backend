@@ -15,8 +15,11 @@ func TestStatsStore_GormScansItsRows(t *testing.T) {
 	t.Parallel()
 	s, ctx := events.NewGormStore(dbtest.OneRowORM(t)), t.Context()
 	from, to, orgs := t0, t0.Add(time.Hour), []uuid.UUID{uuid.NewV7()}
-	if _, err := s.EventStats(ctx, from, to, to); err != nil {
+	if _, err := s.EventStats(ctx, orgs, from, to, to); err != nil {
 		t.Errorf("EventStats: %v", err)
+	}
+	if rows, err := s.Organisers(ctx, from, to); err != nil || len(rows) != 1 {
+		t.Errorf("Organisers = %d rows, %v", len(rows), err)
 	}
 	if rows, err := s.OrgEventFigures(ctx, orgs, from, to, true, 10); err != nil || len(rows) != 1 {
 		t.Errorf("OrgEventFigures = %d rows, %v", len(rows), err)

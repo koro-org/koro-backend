@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 	"uuid"
 )
@@ -14,8 +15,9 @@ import (
 type Statistics interface {
 	// EventStats returns the platform's event figures: what is upcoming
 	// now and what took place or was cancelled among the events that
-	// start in [from, to). Events of a sensitive category are left out of
-	// the figures of the range, as in OrgEventTotals and ActiveOrgs.
+	// start in [from, to). Sensitive events, those of a sensitive category
+	// and those of a sensitive club, are left out of the figures of the
+	// range (their participation is special category data, KVKK md. 6).
 	EventStats(ctx context.Context, from, to time.Time) (EventStats, error)
 	// OrgEventFigures returns the events of orgIDs that start in
 	// [from, to) and left the draft state, with their participation
@@ -60,10 +62,11 @@ const MaxOrgEventFigures = 500
 // published or completed events that start in the range and have started
 // by the time of the read; Registered (registrations that kept their
 // place: confirmed, checked_in, no_show) and CheckedIn are theirs;
-// Attendance covers those of them that use check-in. Events of a sensitive
-// category count in Upcoming only (what the event list shows).
+// Attendance covers those of them that use check-in. Sensitive events (of a
+// sensitive category or club) count in Upcoming only: a number of events,
+// not of people.
 type EventStats struct {
-	Upcoming   int // published events that start after now, of any category
+	Upcoming   int // published events that start after now, sensitive or not
 	Held       int
 	Cancelled  int // cancelled events that were to start in the range
 	Registered int
@@ -76,9 +79,9 @@ type EventStats struct {
 // that use check-in (checkin_enabled). Nobody can be checked in at another
 // event, so its registrations say nothing about who came and are left out
 // (BE-291). kvkk's event_attendance_rate is the same rule in SQL
-// (koro_metrics_period, migration 000172) over every event of its period,
-// also one still to start and of any category (EventStats is narrower);
-// TestStats_AttendanceIsTheProductMetric compares the two.
+// (koro_metrics_period, migration 000225) over the same events as
+// EventStats, sensitive ones left out, and also over one of its period that
+// is still to start; TestStats_AttendanceIsTheProductMetric compares the two.
 type Attendance struct {
 	Registered int
 	CheckedIn  int
@@ -126,12 +129,17 @@ func heldBy(st Status, startsAt, now time.Time) bool {
 
 // StatsStore is the persistence of Statistics, part of Store.
 //
-// cross-org (EventStats, ActiveOrgs): platform-wide counts and org IDs; OrgEventFigures is keyed
+// cross-org (Organisers, EventStats, ActiveOrgs): platform-wide counts and org IDs; OrgEventFigures is keyed
 // by the org IDs the caller resolved for its own panel. No registrant
 // leaves.
 type StatsStore interface {
-	// EventStats returns the event figures at now.
-	EventStats(ctx context.Context, from, to, now time.Time) (EventStats, error)
+	// Organisers returns the orgs with an event, drafts aside, that starts
+	// in [from, to), by ID.
+	Organisers(ctx context.Context, from, to time.Time) ([]uuid.UUID, error)
+	// EventStats returns the event figures at now: upcoming of every org,
+	// the figures of the range of the events of orgIDs that are not of a
+	// sensitive category.
+	EventStats(ctx context.Context, orgIDs []uuid.UUID, from, to, now time.Time) (EventStats, error)
 	// OrgEventFigures returns up to limit events of orgIDs, latest start
 	// first; those of a sensitive category only with sensitive.
 	OrgEventFigures(ctx context.Context, orgIDs []uuid.UUID, from, to time.Time, sensitive bool, limit int) ([]EventFigures, error)
@@ -143,9 +151,20 @@ type StatsStore interface {
 
 var _ Statistics = (*service)(nil)
 
-// EventStats implements Statistics.
+// EventStats implements Statistics. Only directory knows which organisers
+// are sensitive clubs, so the store is given the others: an organiser that
+// turns up meanwhile is not counted rather than counted unchecked.
 func (s *service) EventStats(ctx context.Context, from, to time.Time) (EventStats, error) {
-	st, err := s.d.Store.EventStats(ctx, from, to, s.now())
+	orgIDs, err := s.d.Store.Organisers(ctx, from, to)
+	if err != nil {
+		return EventStats{}, fmt.Errorf("events: organisers: %w", err)
+	}
+	sensitive, err := s.sensitiveOrgs(ctx, orgIDs)
+	if err != nil {
+		return EventStats{}, fmt.Errorf("events: sensitive organisers: %w", err)
+	}
+	open := slices.DeleteFunc(orgIDs, func(id uuid.UUID) bool { return sensitive[id] })
+	st, err := s.d.Store.EventStats(ctx, open, from, to, s.now())
 	if err != nil {
 		return EventStats{}, fmt.Errorf("events: event stats: %w", err)
 	}

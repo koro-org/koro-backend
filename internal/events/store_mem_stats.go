@@ -8,8 +8,29 @@ import (
 	"uuid"
 )
 
+// Organisers implements StatsStore.
+func (s *MemStore) Organisers(_ context.Context, from, to time.Time) ([]uuid.UUID, error) {
+	return s.orgsOf(func(e Event) bool {
+		return e.Status != StatusDraft && !e.StartsAt.Before(from) && e.StartsAt.Before(to)
+	}), nil
+}
+
+// orgsOf returns the organisers of the events that match, by ID.
+func (s *MemStore) orgsOf(match func(Event) bool) []uuid.UUID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []uuid.UUID{}
+	for _, e := range s.events {
+		if match(e) && !slices.Contains(out, e.OrgID) {
+			out = append(out, e.OrgID)
+		}
+	}
+	slices.SortFunc(out, uuid.UUID.Compare)
+	return out
+}
+
 // EventStats implements StatsStore.
-func (s *MemStore) EventStats(_ context.Context, from, to, now time.Time) (EventStats, error) {
+func (s *MemStore) EventStats(_ context.Context, orgIDs []uuid.UUID, from, to, now time.Time) (EventStats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var st EventStats
@@ -21,7 +42,7 @@ func (s *MemStore) EventStats(_ context.Context, from, to, now time.Time) (Event
 			st.Upcoming++
 		}
 		switch {
-		case e.IsSensitiveCategory: // in none of the figures of the range
+		case e.IsSensitiveCategory, !slices.Contains(orgIDs, e.OrgID): // in none of the figures of the range
 		case inRange && heldBy(e.Status, e.StartsAt, now):
 			st.Held++
 			held[e.ID] = e.CheckinEnabled
@@ -119,15 +140,7 @@ func (s *MemStore) OrgEventTotals(_ context.Context, orgIDs []uuid.UUID, from, t
 
 // ActiveOrgs implements StatsStore.
 func (s *MemStore) ActiveOrgs(_ context.Context, from, to, now time.Time) ([]uuid.UUID, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := []uuid.UUID{}
-	for _, e := range s.events {
-		if heldBy(e.Status, e.StartsAt, now) && !e.IsSensitiveCategory && !e.StartsAt.Before(from) && e.StartsAt.Before(to) &&
-			!slices.Contains(out, e.OrgID) {
-			out = append(out, e.OrgID)
-		}
-	}
-	slices.SortFunc(out, uuid.UUID.Compare)
-	return out, nil
+	return s.orgsOf(func(e Event) bool {
+		return heldBy(e.Status, e.StartsAt, now) && !e.IsSensitiveCategory && !e.StartsAt.Before(from) && e.StartsAt.Before(to)
+	}), nil
 }

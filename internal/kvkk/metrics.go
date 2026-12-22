@@ -14,11 +14,13 @@ import (
 )
 
 // Product metrics (BE-164; SR §6, uyum denetimi #75). The definitions live
-// once, in SQL (migration 000172: public.koro_metrics_period and
-// public.koro_metrics_current): the admin API and the Metabase views
-// (analytics.product_metrics_*) read the same functions, so a number never
-// differs between the two. The output is aggregate only and a count of
-// people between 1 and 9 never leaves the database (k ≥ 10, 01 §1.4).
+// once, in SQL (migration 000172: public.koro_metrics_period, as replaced by
+// 000225, and public.koro_metrics_current): the admin API and the Metabase
+// views (analytics.product_metrics_*) read the same functions, so a number
+// never differs between the two. The output is aggregate only and a count of
+// people between 1 and 9 never leaves the database (k ≥ 10, 01 §1.4). The
+// flow metrics read no registration to an event of a sensitive category or
+// of a sensitive club (KVKK md. 6; 000225, BE-296).
 
 // MetricUnit is how a metric's value reads.
 type MetricUnit string

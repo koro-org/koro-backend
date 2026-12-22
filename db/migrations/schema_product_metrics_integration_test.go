@@ -3,6 +3,8 @@
 package migrations_test
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"uuid"
@@ -189,6 +191,101 @@ func TestProductMetrics_Definitions_KAnonymity(t *testing.T) {
 	}
 	if got := roRows(t, appRO(t, w), `SELECT count(*)::int FROM analytics.product_metrics_daily`); !slices.Equal(got, []string{"5"}) {
 		t.Errorf("product_metrics_daily rows = %v, want 5", got)
+	}
+}
+
+// TestProductMetrics_SensitiveEventsLeaveNoTrace (000225, BE-296; KVKK md.
+// 6, 03 Y2): in every period of a week, a single day and periods that
+// differ by one included, koro_metrics_period answers what it would answer
+// if the events of a sensitive category and of a sensitive club had never
+// been held: their check-ins and applications are in no metric, so no
+// value, and no difference between two of them, speaks of one.
+func TestProductMetrics_SensitiveEventsLeaveNoTrace(t *testing.T) {
+	t.Parallel()
+	w := newP1aWorld(t)
+	uni, _ := w.university()
+	creator, club, sensitiveClub := w.user(), w.club(uni), w.club(uni)
+	w.exec(`UPDATE clubs SET category = 'religious', is_sensitive = true, sensitive_reason = 'religion', sensitivity_set_at = now()
+		WHERE org_id = $1`, sensitiveClub)
+	today := roRows(t, appRO(t, w), `SELECT date_trunc('day', now())::text`)[0]
+	// day is noon of the day n days ago.
+	day := func(n int) string {
+		return fmt.Sprintf("timestamptz '%s' - interval '%d days' + interval '12 hours'", today, n)
+	}
+	at := func(n int, over map[string]string) map[string]string {
+		return cols(map[string]string{"starts_at": day(n), "ends_at": day(n) + " + interval '2 hours'", "published_at": day(n) + " - interval '5 days'"}, over)
+	}
+	sensitiveCategory := map[string]string{"is_sensitive_category": "true"}
+	scanned := map[string]string{"checkin_enabled": "true"}
+	// held is an event of org n days ago with its check-ins and no-shows.
+	held := func(org uuid.UUID, n, arrived, absent int, over ...map[string]string) {
+		e := w.event(org, creator, at(n, cols(append(over, scanned)...)))
+		for i := range arrived + absent {
+			reg := map[string]string{"status": "'no_show'", "created_at": day(n), "confirmed_at": day(n)}
+			if i < arrived {
+				reg = cols(reg, map[string]string{"status": "'checked_in'", "checked_in_at": day(n)})
+			}
+			w.registration(e, org, w.verifiedStudent(uni), reg)
+		}
+	}
+	// applied is an event with applications made n days ago.
+	applied := func(org uuid.UUID, n, count int, over ...map[string]string) {
+		e := w.event(org, creator, at(-1, cols(append(over, map[string]string{"registration_mode": "'manual'"})...)))
+		for range count {
+			w.registration(e, org, w.verifiedStudent(uni), map[string]string{"status": "'pending'", "confirmed_at": "NULL", "created_at": day(n)})
+		}
+	}
+	// periods answers every period of whole days among the last seven.
+	periods := func() map[string][]string {
+		out := map[string][]string{}
+		for from := 7; from > 0; from-- {
+			for to := from - 1; to >= 0; to-- {
+				out[fmt.Sprintf("[%d,%d)", from, to)] = metricRows(t, w, fmt.Sprintf(
+					`public.koro_metrics_period(timestamptz '%[1]s' - interval '%[2]d days', timestamptz '%[1]s' - interval '%[3]d days')`, today, from, to))
+			}
+		}
+		return out
+	}
+
+	// The open week: an event on days 5 and 3, applications on day 2 and a
+	// notice of the club, on day 1, that shares its sensitive event and
+	// reached 12 students.
+	held(club, 5, 12, 1)
+	held(club, 3, 11, 2)
+	applied(club, 2, 10)
+	shared := w.event(club, creator, at(-1, sensitiveCategory))
+	post, dispatch := w.post(club, "club", creator, map[string]string{"kind": "'event_share'", "event_id": lit(shared.String())}), uuid.NewV7()
+	w.exec(`INSERT INTO outreach_dispatches (id, org_id, post_id, audience_keys, audience_dim_count, channels, title_snapshot,
+		deep_link, commercial, status, sent_count, started_at, completed_at, created_by)
+		VALUES ($1, $2, $3, ARRAY['all'], 1, ARRAY['in_app'], 'Duyuru', '/posts/x', false, 'completed', 12, `+day(1)+`, now(), $4)`,
+		dispatch, club, post, creator)
+	var reached []uuid.UUID
+	for range 12 {
+		s := w.verifiedStudent(uni)
+		reached = append(reached, s)
+		w.exec(`INSERT INTO notification_deliveries (user_id, channel, category, template, template_version, dedupe_key, status)
+			VALUES ($1, 'in_app', 'transactional', 'outreach.dispatch', 1, $2, 'sent')`, s, "dispatch:"+dispatch.String()+":"+s.String()+":in_app")
+	}
+	want := periods()
+	if got := want["[5,4)"]; !slices.Contains(got, "event_attendance_rate|12|13|0.9231|false") || !slices.Contains(got, "engaged_verified_students|12|-|12|false") {
+		t.Fatalf("the open event's day = %q", got)
+	}
+
+	// A sensitive club's event next to the open one of day 5; day 4 has a
+	// single event, of a sensitive category; both kinds take applications
+	// on days 6 and 2; ten of the reached register for the shared event.
+	held(sensitiveClub, 5, 10, 3)
+	held(club, 4, 14, 2, sensitiveCategory)
+	applied(sensitiveClub, 6, 13)
+	applied(club, 2, 11, sensitiveCategory)
+	for _, s := range reached[:10] {
+		w.registration(shared, club, s, nil)
+	}
+	got := periods()
+	for _, p := range slices.Sorted(maps.Keys(want)) {
+		if !slices.Equal(got[p], want[p]) {
+			t.Errorf("%s:\n got %q\nwant %q", p, got[p], want[p])
+		}
 	}
 }
 

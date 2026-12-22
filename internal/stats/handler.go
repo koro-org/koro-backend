@@ -24,8 +24,8 @@ func Register(api huma.API, svc Service) {
 			"the review queues. The KVKK request and student document queues are counted only for a caller who may " +
 			"work that queue (kvkk.dsr.list; identity.edu_verification.list) and are null otherwise. " +
 			"The *_in_range figures cover the range (default: the last 30 days). clubs.active_in_range leaves " +
-			"sensitive clubs out (BE-293). Events of a sensitive category are only in events.upcoming, never in the " +
-			"figures of the range (BE-295)." + rangeNote,
+			"sensitive clubs out (BE-293). Events of a sensitive category and of sensitive clubs are only in " +
+			"events.upcoming, never in the figures of the range (BE-295, BE-296)." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsPlatformRead), Surface: op.SurfaceAdmin, QuerySyntax: rangeSyntax}, h.platform)
 
 	op.Register(api, "stats", huma.Operation{

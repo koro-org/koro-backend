@@ -49,7 +49,7 @@ func heldEvents(t *testing.T, f *fake, evs ...attendanceEvent) {
 	if f.figures, err = s.OrgEventFigures(ctx, []uuid.UUID{club}, now.AddDate(0, 0, -30), now, true, 50); err != nil {
 		t.Fatal(err)
 	}
-	if f.events, err = s.EventStats(ctx, now.AddDate(0, 0, -30), now, now); err != nil {
+	if f.events, err = s.EventStats(ctx, []uuid.UUID{club}, now.AddDate(0, 0, -30), now, now); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"koro/internal/platform/db"
 )
 
-// NewGormMetrics returns the PostgreSQL MetricsStore over the 000172
-// functions (koro_metrics_period, koro_metrics_current) and
+// NewGormMetrics returns the PostgreSQL MetricsStore over the SQL
+// functions of 000172 and 000225 (koro_metrics_period, koro_metrics_current) and
 // product_metrics_daily.
 func NewGormMetrics(orm *gorm.DB) MetricsStore { return gormMetrics{orm: orm} }
 

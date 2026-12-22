@@ -173,7 +173,13 @@ func (f *fake) OrgPostStats(context.Context, uuid.UUID, time.Time, time.Time) (f
 
 func (f *fake) EventStats(ctx context.Context, from, to time.Time) (events.EventStats, error) {
 	if f.evStore != nil {
-		return f.evStore.EventStats(ctx, from, to, now)
+		var open []uuid.UUID // the events module leaves the sensitive clubs out
+		for id, c := range f.clubs {
+			if !c.IsSensitive {
+				open = append(open, id)
+			}
+		}
+		return f.evStore.EventStats(ctx, open, from, to, now)
 	}
 	return f.events, nil
 }

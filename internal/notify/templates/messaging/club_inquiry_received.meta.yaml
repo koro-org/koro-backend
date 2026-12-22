@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-289: a company's inquiry to a club or university. In-app, push and
 # e-mail, each switched off separately under contact_requests (02 §6.5).

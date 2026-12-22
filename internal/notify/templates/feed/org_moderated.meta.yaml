@@ -1,4 +1,4 @@
-version: 2
+version: 3
 category: transactional
 preference: moderation
 channels: [in_app]

@@ -1,4 +1,4 @@
-version: 1
+version: 2
 category: transactional
 # BE-289: a new message in an inquiry of a company and a club or university,
 # to the other side. In-app and push only (the correspondence lives in the

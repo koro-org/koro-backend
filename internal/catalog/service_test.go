@@ -3,8 +3,10 @@ package catalog_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -486,6 +488,60 @@ func TestPolicyChange_RequiresReauth_NotifiesAllAdmins(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Fatalf("notified %d users, want the 4 admins", len(got))
+	}
+}
+
+// TestPolicyChange_MailShowsTurkiyeTime (BE-297): the policy e-mail writes
+// the validity in Türkiye time in both languages; an open-ended policy has
+// no end line.
+func TestPolicyChange_MailShowsTurkiyeTime(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	fin := actor(t, "finance_admin")
+	in := catalog.DefaultPolicy(1000)
+	from := time.Date(2027, 12, 31, 21, 30, 0, 0, time.UTC) // 00:30 on 1 Jan in Türkiye
+	in.ValidFrom = &from
+	p, err := e.svc.AdminCreatePolicy(ctxOf(t, fin), fin, in, proof())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AdminClosePolicy(ctxOf(t, fin), fin, p.ID, ptr(from.Add(24*time.Hour)), proof()); err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := notify.EmbeddedTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := e.queue.Tasks()
+	if err := e.mod.Tasks()[0].Handle(t.Context(), tasks[len(tasks)-1].Payload); err != nil {
+		t.Fatal(err)
+	}
+	var mail map[string]any
+	for _, m := range e.sender.all() {
+		if m.Channel == notify.ChannelEmail {
+			mail = m.Data
+		}
+	}
+	if mail == nil {
+		t.Fatal("no policy e-mail")
+	}
+	for loc, want := range map[string][2]string{
+		"tr": {"Geçerlilik başlangıcı: 01.01.2028 00:30 (Türkiye saati)", "Geçerlilik sonu: 02.01.2028 00:30 (Türkiye saati)"},
+		"en": {"Valid from: 01.01.2028 00:30 (Türkiye time)", "Valid to: 02.01.2028 00:30 (Türkiye time)"},
+	} {
+		for _, end := range []any{mail["valid_to"], ""} {
+			data := maps.Clone(mail)
+			data["valid_to"] = end
+			r, err := tpl.Render("catalog.commerce_policy_changed", loc, notify.RenderInput{Data: data})
+			if err != nil {
+				t.Fatalf("%s: %v", loc, err)
+			}
+			for _, body := range []string{r.Text, r.HTML} {
+				if !strings.Contains(body, want[0]) || strings.Contains(body, want[1]) != (end != "") {
+					t.Errorf("%s, end %v: want %q in\n%s", loc, end, want, body)
+				}
+			}
+		}
 	}
 }
 

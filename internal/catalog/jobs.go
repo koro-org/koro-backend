@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
-	"time"
 	"uuid"
 
 	"koro/internal/authz"
@@ -267,7 +266,8 @@ func (s *service) handlePolicyChanged(ctx context.Context, payload []byte) error
 	return errors.Join(errs...)
 }
 
-// policyMailData is what the policy e-mail shows (configuration only).
+// policyMailData is what the policy e-mail shows (configuration only); the
+// template writes the times in Türkiye time.
 func policyMailData(p CommercePolicy, change string) map[string]any {
 	scope := string(p.Scope)
 	if p.ScopeID != nil {
@@ -276,11 +276,11 @@ func policyMailData(p CommercePolicy, change string) map[string]any {
 	out := map[string]any{
 		"change": change, "scope": scope, "model_code": string(p.ModelCode),
 		"commission_rate":  strconv.FormatFloat(float64(p.CommissionRateBP)/100, 'f', -1, 64),
-		"commission_payer": string(p.CommissionPayer), "valid_from": p.ValidFrom.UTC().Format(time.RFC3339),
+		"commission_payer": string(p.CommissionPayer), "valid_from": p.ValidFrom,
 		"valid_to": "",
 	}
 	if p.ValidTo != nil {
-		out["valid_to"] = p.ValidTo.UTC().Format(time.RFC3339)
+		out["valid_to"] = *p.ValidTo
 	}
 	return out
 }

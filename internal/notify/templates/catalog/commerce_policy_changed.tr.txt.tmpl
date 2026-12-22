@@ -5,8 +5,8 @@ Bir ticaret politikası {{if eq (index .Data "change") "closed"}}kapatıldı{{el
 Kapsam: {{template "scope_tr" .}}
 Model: {{index .Data "model_code"}}
 Komisyon: %{{index .Data "commission_rate"}} ({{template "payer_tr" .}})
-Geçerlilik başlangıcı: {{index .Data "valid_from"}}{{if index .Data "valid_to"}}
-Geçerlilik sonu: {{index .Data "valid_to"}}{{end}}
+Geçerlilik başlangıcı: {{with index .Data "valid_from"}}{{datetime .}} (Türkiye saati){{end}}{{with index .Data "valid_to"}}
+Geçerlilik sonu: {{datetime .}} (Türkiye saati){{end}}
 
 Bu değişikliği beklemiyorsan hemen incele. Politika sonradan değiştirilemez, yalnız kapatılabilir.
 {{- define "scope_tr"}}{{$v := printf "%v" (index .Data "scope")}}{{if eq $v "default"}}Varsayılan{{else if eq $v "seller_org"}}Satıcı kuruluş{{else if eq $v "service"}}Hizmet{{else if eq $v "offering"}}Paket{{else}}{{$v}}{{end}}{{end}}

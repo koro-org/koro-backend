@@ -5,7 +5,7 @@ A commerce policy was {{if eq (index .Data "change") "closed"}}closed{{else}}cre
 Scope: {{index .Data "scope"}}
 Model: {{index .Data "model_code"}}
 Commission: {{index .Data "commission_rate"}}% ({{index .Data "commission_payer"}})
-Valid from: {{index .Data "valid_from"}}{{if index .Data "valid_to"}}
-Valid to: {{index .Data "valid_to"}}{{end}}
+Valid from: {{with index .Data "valid_from"}}{{datetime .}} (Türkiye time){{end}}{{with index .Data "valid_to"}}
+Valid to: {{datetime .}} (Türkiye time){{end}}
 
 If you did not expect this change, review it at once; policy rows never change, they can only be closed.

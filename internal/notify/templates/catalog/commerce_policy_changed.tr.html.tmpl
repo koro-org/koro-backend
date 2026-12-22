@@ -1,6 +1,6 @@
 <p style="margin:0 0 12px 0;">Merhaba {{index .Data "name"}},</p>
 <p style="margin:0 0 12px 0;">Bir ticaret politikası {{if eq (index .Data "change") "closed"}}kapatıldı{{else}}oluşturuldu{{end}}. Yeni siparişler güncel politikalara göre hesaplanır; mevcut siparişlerin koşulları değişmez.</p>
-<p style="margin:0 0 12px 0;">Kapsam: {{template "scope_tr" .}}<br>Model: {{index .Data "model_code"}}<br>Komisyon: %{{index .Data "commission_rate"}} ({{template "payer_tr" .}})<br>Geçerlilik başlangıcı: {{index .Data "valid_from"}}{{if index .Data "valid_to"}}<br>Geçerlilik sonu: {{index .Data "valid_to"}}{{end}}</p>
+<p style="margin:0 0 12px 0;">Kapsam: {{template "scope_tr" .}}<br>Model: {{index .Data "model_code"}}<br>Komisyon: %{{index .Data "commission_rate"}} ({{template "payer_tr" .}})<br>Geçerlilik başlangıcı: {{with index .Data "valid_from"}}{{datetime .}} (Türkiye saati){{end}}{{with index .Data "valid_to"}}<br>Geçerlilik sonu: {{datetime .}} (Türkiye saati){{end}}</p>
 <p style="margin:0;">Bu değişikliği beklemiyorsan hemen incele. Politika sonradan değiştirilemez, yalnız kapatılabilir.</p>
 {{- define "scope_tr"}}{{$v := printf "%v" (index .Data "scope")}}{{if eq $v "default"}}Varsayılan{{else if eq $v "seller_org"}}Satıcı kuruluş{{else if eq $v "service"}}Hizmet{{else if eq $v "offering"}}Paket{{else}}{{$v}}{{end}}{{end}}
 {{- define "payer_tr"}}{{$v := printf "%v" (index .Data "commission_payer")}}{{if eq $v "seller"}}satıcı öder{{else if eq $v "buyer"}}alıcı öder{{else}}{{$v}}{{end}}{{end}}

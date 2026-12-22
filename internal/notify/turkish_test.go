@@ -24,7 +24,7 @@ func TestTemplates_TurkishAddressesTheReaderInformally(t *testing.T) {
 	t.Parallel()
 	for p, f := range baseTemplates(t) {
 		id, _, ok := strings.Cut(p, ".tr.")
-		if !ok || formalTemplates[id] != "" || strings.HasPrefix(id, "messaging/club_inquiry") { // BE-292 owns these
+		if !ok || formalTemplates[id] != "" {
 			continue
 		}
 		if m := reFormal.FindString(reTag.ReplaceAllString(string(f.Data), " ")); m != "" {

@@ -17,6 +17,7 @@ import (
 	"koro/internal/authz"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/problem"
+	"koro/internal/platform/token"
 )
 
 // Two-step login of an MFA account (03 §6.4-1, 06 H-16): the password step
@@ -24,6 +25,10 @@ import (
 // and answers its ID. completeMfaLogin takes the challenge (GETDEL) and
 // opens the session with mfa_verified_at only after a TOTP or recovery
 // code. A half-authenticated session never exists.
+//
+// The ID of a challenge is a token (token.New), the credential of the second
+// step. A UUID is the ID of a challenge of the release before BE-310: it
+// stays valid until that challenge ends (ChallengeTTL at most).
 //
 // A challenge stands for the password that passed the first step, so it
 // ends with that password (BE-269): it carries a mark of it (credentialMark),
@@ -47,7 +52,7 @@ const (
 // MFALogin is the body of completeMfaLogin: exactly one of TOTPCode,
 // RecoveryCode and SMSCode (BE-172).
 type MFALogin struct {
-	ChallengeID  uuid.UUID
+	ChallengeID  string
 	TOTPCode     string
 	RecoveryCode string
 	SMSCode      string
@@ -84,23 +89,41 @@ type challenge struct {
 // account: the SHA-256 of both. The store holds neither the hash nor the
 // ID, so a mark tells nothing about the password and links no two
 // challenges.
-func credentialMark(id uuid.UUID, passwordHash string) string {
-	sum := sha256.Sum256(append(id[:], passwordHash...))
+func credentialMark(id, passwordHash string) string {
+	sum := sha256.Sum256(append(challengeIDBytes(id), passwordHash...))
 	return hex.EncodeToString(sum[:])
 }
 
 // standsFor reports whether the challenge id still stands for u: an active
 // account with the password of the challenge's first step.
-func (c challenge) standsFor(id uuid.UUID, u User) bool {
+func (c challenge) standsFor(id string, u User) bool {
 	return u.Status == StatusActive && u.PasswordHash != "" &&
 		subtle.ConstantTimeCompare([]byte(c.CredentialMark), []byte(credentialMark(id, u.PasswordHash))) == 1
 }
 
 // challengeKey is the store key of a challenge ID: its SHA-256, so the
 // store (Redis) never holds a usable challenge ID.
-func challengeKey(id uuid.UUID) string {
-	sum := sha256.Sum256(id[:])
+func challengeKey(id string) string {
+	sum := sha256.Sum256(challengeIDBytes(id))
 	return challengeKeyPrefix + hex.EncodeToString(sum[:])
+}
+
+// challengeIDBytes is what the key and the marks of a challenge ID hash: its
+// characters, or the 16 bytes of a UUID.
+func challengeIDBytes(id string) []byte {
+	if u, err := uuid.Parse(id); err == nil {
+		return u[:]
+	}
+	return []byte(id)
+}
+
+// wellFormedChallengeID reports whether id can name a challenge.
+func wellFormedChallengeID(id string) bool {
+	if token.WellFormed(id) {
+		return true
+	}
+	_, err := uuid.Parse(id)
+	return err == nil
 }
 
 func (s *service) challengesReady() error {
@@ -131,9 +154,10 @@ func (s *service) beginMFA(ctx context.Context, u User, f loginFactors, client C
 	if err != nil {
 		return LoginResult{}, err
 	}
-	// A random (v4) ID: the challenge is a short-lived bearer secret, so it
-	// must not be a time-ordered UUIDv7 (05 §9.1).
-	id := uuid.NewV4()
+	id, _, err := token.New()
+	if err != nil {
+		return LoginResult{}, err
+	}
 	c := challenge{UserID: u.ID, Client: client, DeviceLabel: label, ExpiresAt: s.now().Add(ChallengeTTL), CredentialMark: credentialMark(id, password)}
 	b, err := json.Marshal(c)
 	if err != nil {
@@ -216,7 +240,7 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 	case kind == factorRecoveryCode && f.TOTP:
 		ok, err = s.useRecoveryCode(ctx, u.ID, in.RecoveryCode)
 	case kind == factorSMS && f.SMS:
-		ok, err = s.useLoginSMSCode(ctx, u.ID, f.Phone, in.SMSCode)
+		ok, err = s.useLoginSMSCode(ctx, u.ID, in.ChallengeID, f.Phone, in.SMSCode)
 	default: // a factor the account does not have counts as a wrong code
 	}
 	if err != nil {
@@ -282,7 +306,7 @@ func (s *service) mfaLoginFailed(ctx context.Context, denied audit.Event, u User
 // password step would. Only fixtures use it (the authz matrix seeds a challenge it
 // can name in request bodies); production challenges come from
 // createSession with random IDs.
-func SeedChallenge(ctx context.Context, store ChallengeStore, id uuid.UUID, u User, client ClientKind, expiresAt, now time.Time) error {
+func SeedChallenge(ctx context.Context, store ChallengeStore, id string, u User, client ClientKind, expiresAt, now time.Time) error {
 	b, err := json.Marshal(challenge{UserID: u.ID, Client: client, ExpiresAt: expiresAt, CredentialMark: credentialMark(id, u.PasswordHash)})
 	if err != nil {
 		return err

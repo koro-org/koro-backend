@@ -129,6 +129,26 @@ func phoneContract(t *testing.T, s identity.Store) {
 	if err := s.InsertSMSCode(ctx, bad); err == nil {
 		t.Fatal("an unknown purpose was stored")
 	}
+	// What asked for a code (000229): kept as given, 32 bytes or none.
+	bound := change
+	bound.ID, bound.BoundTo = uuid.NewV7(), bytes.Repeat([]byte{9}, 32)
+	if err := s.InsertSMSCode(ctx, bound); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := s.OpenSMSCode(ctx, v.ID, identity.SMSPhoneChange); err != nil || !found || got.ID != bound.ID ||
+		!bytes.Equal(got.BoundTo, bound.BoundTo) {
+		t.Fatalf("OpenSMSCode(bound) = %+v, %v, %v", got, found, err)
+	}
+	if got, err := s.SMSCode(ctx, change.ID); err != nil || got.BoundTo != nil {
+		t.Fatalf("a code that is not bound = %+v, %v", got, err)
+	}
+	for _, short := range [][]byte{{}, make([]byte, 16)} {
+		bad := bound
+		bad.ID, bad.BoundTo = uuid.NewV7(), short
+		if err := s.InsertSMSCode(ctx, bad); err == nil {
+			t.Fatalf("a code bound to %d bytes was stored", len(short))
+		}
+	}
 	// Reset grants (BE-240, 000198/000199): found by the token's hash, consumed
 	// or not; a hash names one grant; a code of another purpose may carry the
 	// same bytes and is never taken for a grant.

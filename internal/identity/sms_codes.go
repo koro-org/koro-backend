@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"koro/internal/platform/obs"
 	"koro/internal/platform/queue"
 	"koro/internal/platform/sms"
+	"koro/internal/platform/token"
 )
 
 // One-time SMS codes (BE-172). A code is six digits derived (HMAC under
@@ -29,8 +31,9 @@ import (
 // sends it (identity.send_sms_code, mechanism A: the payload is the row
 // ID). A code is single use, expires (smsCodeTTL) and allows
 // maxSMSAttempts verifications; a new code of the same purpose closes the
-// open one. Numbers and codes never reach a log line, an audit record
-// (the masked number only: obs.MaskPhone) or an error.
+// open one. A code answers only where it was asked for (smsRef). Numbers and
+// codes never reach a log line, an audit record (the masked number only:
+// obs.MaskPhone) or an error.
 const (
 	// SendSMSCodeTaskName sends one SMS code (mechanism A, no topic).
 	SendSMSCodeTaskName = "identity.send_sms_code"
@@ -42,6 +45,7 @@ const (
 	smsCodeDigits        = 6
 	smsCodePurpo         = "identity.sms_code"
 	smsCodeMACPurpo      = "identity.sms_code_mac"
+	smsRefDomain         = "koro/identity/sms-ref/v1/"
 	phoneDigestPurpo     = "identity.rate_limit_phone"
 	maxSMSAttempts       = 5  // verifications of one code
 	maxSMSAttemptsStored = 10 // sms_codes_attempts_chk
@@ -57,6 +61,35 @@ func smsCodeTTL(p SMSPurpose) time.Duration {
 	}
 	return 10 * time.Minute // phone_verify, password_reset, phone_change
 }
+
+// smsRef names what asked for an SMS code (SMSCode.BoundTo): the code answers
+// there and nowhere else. It is a hash, so a row holds no challenge ID.
+//
+//   - sign-in (SMSLogin): the challenge (challengeRef);
+//   - a new number and a change of the phone factor (SMSPhoneVerify,
+//     SMSPhoneChange): the session of the request (sessionRef). It keeps its
+//     ID when its token is renewed;
+//   - password reset (SMSPasswordReset): nothing (noRef). The request and the
+//     confirmation are anonymous and share only the address.
+type smsRef []byte
+
+var noRef smsRef
+
+func newSMSRef(kind string, id []byte) smsRef {
+	h := sha256.New()
+	h.Write([]byte(smsRefDomain + kind + "/"))
+	h.Write(id)
+	return h.Sum(nil)
+}
+
+func challengeRef(id string) smsRef { return newSMSRef("challenge", challengeIDBytes(id)) }
+
+func sessionRef(a authz.Actor) smsRef { return newSMSRef("session", a.SessionID[:]) }
+
+// answers reports whether c may be used where ref names. A row without
+// BoundTo answers anywhere: a password reset code, or a code the release
+// before BE-310 sent.
+func (c SMSCode) answers(ref smsRef) bool { return c.BoundTo == nil || token.Equal(c.BoundTo, ref) }
 
 // smsTexts are the messages (plain ASCII: Netgsm's OTP route takes no
 // Turkish characters), Turkish and English: code and validity in minutes.
@@ -125,16 +158,17 @@ func normalizeSMSCode(raw string) (string, bool) {
 	return c, true
 }
 
-// issueSMSCode opens a new code of purpose for userID to number in the
-// transaction carried by ctx (the open codes of the purpose close) and
-// queues its sending after the commit. expiresAt zero: now + smsCodeTTL.
-func (s *service) issueSMSCode(ctx context.Context, userID uuid.UUID, purpose SMSPurpose, number string, expiresAt time.Time) (SMSCode, error) {
+// issueSMSCode opens a new code of purpose for userID to number, asked for by
+// ref, in the transaction carried by ctx (the open codes of the purpose
+// close) and queues its sending after the commit. expiresAt zero: now +
+// smsCodeTTL.
+func (s *service) issueSMSCode(ctx context.Context, userID uuid.UUID, purpose SMSPurpose, ref smsRef, number string, expiresAt time.Time) (SMSCode, error) {
 	now := s.now()
 	if expiresAt.IsZero() {
 		expiresAt = now.Add(smsCodeTTL(purpose))
 	}
 	c := SMSCode{ID: uuid.NewV7(), UserID: userID, Purpose: purpose, Number: number, KeyID: s.d.Deriver.ActiveKeyID(),
-		ExpiresAt: expiresAt, CreatedAt: now}
+		BoundTo: ref, ExpiresAt: expiresAt, CreatedAt: now}
 	code, err := s.deriveSMSCode(c.KeyID, c.ID)
 	if err != nil {
 		return SMSCode{}, err
@@ -153,18 +187,19 @@ func (s *service) issueSMSCode(ctx context.Context, userID uuid.UUID, purpose SM
 	return c, nil
 }
 
-// matchSMSCode checks raw against the open code of (userID, purpose): the
-// attempt is counted first (maxSMSAttempts per code, the right one
-// included), then the MAC is compared in constant time. ok=false for a
-// wrong, expired, used or exhausted code, or none; the caller consumes a
-// matching code in its transaction (ConsumeSMSCode).
-func (s *service) matchSMSCode(ctx context.Context, userID uuid.UUID, purpose SMSPurpose, raw string) (SMSCode, bool, error) {
+// matchSMSCode checks raw against the open code of (userID, purpose) that ref
+// asked for: the attempt is counted first (maxSMSAttempts per code, the right
+// one included), then the MAC is compared in constant time. ok=false for a
+// wrong, expired, used or exhausted code, or none. An open code that somebody
+// else asked for is none: it keeps its tries. The caller consumes a matching
+// code in its transaction (ConsumeSMSCode).
+func (s *service) matchSMSCode(ctx context.Context, userID uuid.UUID, purpose SMSPurpose, ref smsRef, raw string) (SMSCode, bool, error) {
 	code, ok := normalizeSMSCode(raw)
 	if !ok {
 		return SMSCode{}, false, nil
 	}
 	c, found, err := s.phones().OpenSMSCode(ctx, userID, purpose)
-	if err != nil || !found || !s.now().Before(c.ExpiresAt) || c.Attempts >= maxSMSAttempts {
+	if err != nil || !found || !c.answers(ref) || !s.now().Before(c.ExpiresAt) || c.Attempts >= maxSMSAttempts {
 		return SMSCode{}, false, err
 	}
 	n, err := s.phones().AddSMSCodeAttempt(ctx, c.ID)

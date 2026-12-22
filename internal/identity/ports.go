@@ -122,7 +122,7 @@ type Limiter interface {
 // MFAChallenge is the answer of a login that needs a second factor
 // (03 §6.4-1: no half-authenticated session exists).
 type MFAChallenge struct {
-	ID        uuid.UUID
+	ID        string // a token (token.New)
 	ExpiresAt time.Time
 	// Methods are the second factors the account may complete with:
 	// "totp", "recovery_code", "sms" (BE-172).

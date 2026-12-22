@@ -17,7 +17,7 @@ type SessionDTO struct {
 	IdleExpiresAt *time.Time `json:"idle_expires_at,omitempty" doc:"Expiry if the session stays idle; slides with use"`
 	Token         string     `json:"token,omitempty" doc:"Opaque bearer token (mobile clients only; shown once)"`
 	MFARequired   bool       `json:"mfa_required,omitempty" doc:"true: complete the login with completeMfaLogin"`
-	ChallengeID   string     `json:"challenge_id,omitempty" format:"uuid"`
+	ChallengeID   string     `json:"challenge_id,omitempty" doc:"Names this sign-in for completeMfaLogin and sendMfaLoginSms: opaque, send it back as it is and keep it in memory only"`
 	MFAMethods    []string   `json:"mfa_methods,omitempty" enum:"totp,recovery_code,sms" doc:"The second factors the challenge accepts (BE-172)"`
 	PhoneHint     string     `json:"phone_hint,omitempty" doc:"sms: the masked number the code goes to"`
 }

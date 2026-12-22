@@ -152,7 +152,7 @@ func (w *identityWiring) matrixFixtures(fx *matrixFixtures) error {
 			if err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
-			if err := identity.SeedChallenge(ctx, w.challenges, id, u, identity.ClientMobile, matrixClock.Add(identity.ChallengeTTL), matrixClock); err != nil {
+			if err := identity.SeedChallenge(ctx, w.challenges, id.String(), u, identity.ClientMobile, matrixClock.Add(identity.ChallengeTTL), matrixClock); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
 		case "role_assignment":

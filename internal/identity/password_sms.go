@@ -114,7 +114,7 @@ func (s *service) RequestPasswordResetSMS(ctx context.Context, a authz.Actor, em
 			if _, err := s.users().LockUser(ctx, u.ID); err != nil { // the lock order of closeResetProofs
 				return err
 			}
-			c, err := s.issueSMSCode(ctx, u.ID, SMSPasswordReset, number, time.Time{})
+			c, err := s.issueSMSCode(ctx, u.ID, SMSPasswordReset, noRef, number, time.Time{})
 			if err != nil {
 				return err
 			}
@@ -311,7 +311,7 @@ func (s *service) resetCode(ctx context.Context, a authz.Actor, normalized, raw 
 		}
 		return User{}, SMSCode{}, invalidResetCode()
 	}
-	c, ok, err := s.matchSMSCode(ctx, u.ID, SMSPasswordReset, raw)
+	c, ok, err := s.matchSMSCode(ctx, u.ID, SMSPasswordReset, noRef, raw)
 	if err != nil {
 		return User{}, SMSCode{}, err
 	}

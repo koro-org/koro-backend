@@ -4,14 +4,12 @@ import (
 	"context"
 	"net/http"
 	"time"
-	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/platform/httpx/op"
-	"koro/internal/platform/problem"
 )
 
 // registerPhone adds the BE-172, BE-186 and BE-240 operations: the caller's
@@ -299,16 +297,15 @@ func (h handler) disableSMSReset(ctx context.Context, in *reauthOnlyInput) (*str
 
 type challengeInput struct {
 	Body struct {
-		ChallengeID string `json:"challenge_id" format:"uuid"`
+		ChallengeID string `json:"challenge_id" minLength:"1" maxLength:"128" doc:"The challenge_id of createSession"`
 	}
 }
 
 func (h handler) sendMFALoginSMS(ctx context.Context, in *challengeInput) (*smsSentOutput, error) {
-	id, err := uuid.Parse(in.Body.ChallengeID)
-	if err != nil {
-		return nil, problem.Field("body.challenge_id", "must be a UUID")
+	if !wellFormedChallengeID(in.Body.ChallengeID) {
+		return nil, errChallengeID()
 	}
-	sent, err := h.svc.SendMFALoginSMS(ctx, authz.ActorOrAnonymous(ctx), id)
+	sent, err := h.svc.SendMFALoginSMS(ctx, authz.ActorOrAnonymous(ctx), in.Body.ChallengeID)
 	if err != nil {
 		return nil, err
 	}

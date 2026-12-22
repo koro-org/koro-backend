@@ -247,7 +247,7 @@ func refusedAs422(t *testing.T, err error) {
 func refusedLikeUnknownChallenge(e *codeEnv) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
-		_, unknown := e.svc.CompleteMFALogin(t.Context(), authz.Anonymous(), identity.MFALogin{ChallengeID: uuid.NewV4(), TOTPCode: "123456"})
+		_, unknown := e.svc.CompleteMFALogin(t.Context(), authz.Anonymous(), identity.MFALogin{ChallengeID: uuid.NewV4().String(), TOTPCode: "123456"})
 		if err != identity.ErrMFALoginFailed || unknown != identity.ErrMFALoginFailed { //nolint:errorlint // the identical answer is the point
 			t.Fatalf("wrong code answered %v, unknown challenge %v; want the same identity.mfa_login_failed", err, unknown)
 		}

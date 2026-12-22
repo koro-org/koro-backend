@@ -287,14 +287,11 @@ func TestMFALogin_NoHalfAuthenticatedSession(t *testing.T) {
 	if n := len(e.sessionsOf(t, u.ID)); n != before {
 		t.Fatalf("the password step opened a session (%d → %d)", before, n)
 	}
-	// The challenge ID is no credential.
-	for _, raw := range []string{ch.ID.String(), strings.ReplaceAll(ch.ID.String(), "-", "")} {
-		cred := httpx.Credential{Transport: httpx.TransportBearer, TokenHash: [32]byte(token.Hash(raw))}
-		_, err := e.svc.Authenticate(ctx, cred)
-		problemtest.WantErr(t, err, identity.ErrUnauthenticated)
-	}
+	// The challenge ID is no credential of a session.
+	_, err := e.svc.Authenticate(ctx, httpx.Credential{Transport: httpx.TransportBearer, TokenHash: [32]byte(token.Hash(ch.ID))})
+	problemtest.WantErr(t, err, identity.ErrUnauthenticated)
 	// A wrong code opens nothing either; the challenge survives it.
-	_, err := e.svc.CompleteMFALogin(ctx, authz.Anonymous(), identity.MFALogin{ChallengeID: ch.ID, TOTPCode: "000000"})
+	_, err = e.svc.CompleteMFALogin(ctx, authz.Anonymous(), identity.MFALogin{ChallengeID: ch.ID, TOTPCode: "000000"})
 	problemtest.WantErr(t, err, identity.ErrMFALoginFailed)
 	if n := len(e.sessionsOf(t, u.ID)); n != before {
 		t.Fatalf("a wrong code opened a session")

@@ -38,6 +38,7 @@ type smsCodeRow struct {
 	Number     string     `gorm:"column:phone_e164"`
 	KeyID      string     `gorm:"column:key_id"`
 	CodeHash   []byte     `gorm:"column:code_hash"`
+	BoundTo    []byte     `gorm:"column:bound_to"`
 	Attempts   int16      `gorm:"column:attempts"`
 	ExpiresAt  time.Time  `gorm:"column:expires_at"`
 	ConsumedAt *time.Time `gorm:"column:consumed_at"`
@@ -51,7 +52,7 @@ func (smsCodeRow) TableName() string { return "sms_codes" }
 func (r smsCodeRow) code() SMSCode {
 	return SMSCode{
 		ID: r.ID, UserID: r.UserID, Purpose: SMSPurpose(r.Purpose), Number: r.Number, KeyID: r.KeyID, CodeHash: r.CodeHash,
-		Attempts: int(r.Attempts), ExpiresAt: r.ExpiresAt.UTC(), ConsumedAt: db.UTCPtr(r.ConsumedAt), SentAt: db.UTCPtr(r.SentAt),
+		BoundTo: r.BoundTo, Attempts: int(r.Attempts), ExpiresAt: r.ExpiresAt.UTC(), ConsumedAt: db.UTCPtr(r.ConsumedAt), SentAt: db.UTCPtr(r.SentAt),
 		CreatedAt: r.CreatedAt.UTC(),
 	}
 }
@@ -138,7 +139,7 @@ func (s gormStore) DeletePhone(ctx context.Context, userID uuid.UUID) (int, erro
 func (s gormStore) InsertSMSCode(ctx context.Context, c SMSCode) error {
 	r := smsCodeRow{
 		ID: c.ID, UserID: c.UserID, Purpose: string(c.Purpose), Number: c.Number, KeyID: c.KeyID, CodeHash: c.CodeHash,
-		Attempts: int16(c.Attempts), ExpiresAt: c.ExpiresAt, ConsumedAt: c.ConsumedAt, SentAt: c.SentAt, CreatedAt: c.CreatedAt, //nolint:gosec // G115: attempts is 0..10 (sms_codes_attempts_chk)
+		BoundTo: c.BoundTo, Attempts: int16(c.Attempts), ExpiresAt: c.ExpiresAt, ConsumedAt: c.ConsumedAt, SentAt: c.SentAt, CreatedAt: c.CreatedAt, //nolint:gosec // G115: attempts is 0..10 (sms_codes_attempts_chk)
 	}
 	if err := db.Conn(ctx, s.orm).Create(&r).Error; err != nil {
 		return fmt.Errorf("identity: insert SMS code: %w", db.Translate(err))

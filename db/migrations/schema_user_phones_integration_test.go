@@ -202,6 +202,49 @@ func TestSchema_SMSResetGrant(t *testing.T) {
 	check(t)
 }
 
+// TestSchema_SMSCodesBoundTo (BE-310, migration 000229): what asked for an SMS
+// code, 32 bytes or none, whatever the purpose. The down migration drops the
+// column and keeps the codes; the up one brings it back.
+func TestSchema_SMSCodesBoundTo(t *testing.T) {
+	t.Parallel()
+	w := newP1aWorld(t)
+	const bound = `INSERT INTO sms_codes (id, user_id, purpose, phone_e164, key_id, code_hash, bound_to, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, 'k1', $5, $6, now() + interval '5 minutes', now())`
+	const unbound = `INSERT INTO sms_codes (id, user_id, purpose, phone_e164, key_id, code_hash, expires_at, created_at)
+		VALUES ($1, $2, 'login', $3, 'k1', $4, now() + interval '5 minutes', now())`
+	u, number, mac := w.user(), "+90555"+digits7(w.n()), make([]byte, 32)
+	check := func(t *testing.T) {
+		t.Helper()
+		expectOK(t, w.d.Pool, []p1aCase{
+			{name: "a code of a sign-in", sql: bound, args: []any{uuid.NewV7(), u, "login", number, mac, mac}},
+			{name: "a code of a session", sql: bound, args: []any{uuid.NewV7(), u, "phone_change", number, mac, mac}},
+			{name: "a code of the release before", sql: unbound, args: []any{uuid.NewV7(), u, number, mac}},
+		})
+		expectFail(t, w.d.Pool, []p1aCase{
+			{name: "a short hash", sql: bound, args: []any{uuid.NewV7(), u, "login", number, mac, make([]byte, 16)},
+				state: db.CodeCheckViolation, constraint: "sms_codes_bound_to_chk"},
+			{name: "an empty hash", sql: bound, args: []any{uuid.NewV7(), u, "login", number, mac, []byte{}},
+				state: db.CodeCheckViolation, constraint: "sms_codes_bound_to_chk"},
+		})
+	}
+	check(t)
+
+	owner := testutil.OwnerConn(t, w.d)
+	if _, err := owner.Exec(t.Context(), mustRead(t, "000229_bind_sms_codes.down.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM sms_codes WHERE user_id = $1`, u); n != 3 {
+		t.Fatalf("%d codes after down, want 3", n)
+	}
+	if _, err := owner.Exec(t.Context(), mustRead(t, "000229_bind_sms_codes.up.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM sms_codes WHERE user_id = $1 AND bound_to IS NULL`, u); n != 3 {
+		t.Fatalf("%d unbound codes after up, want 3", n)
+	}
+	check(t)
+}
+
 // digits7 is seven digits of a counter value (unique numbers per run).
 func digits7(n string) string {
 	d := []byte("0000000" + n)

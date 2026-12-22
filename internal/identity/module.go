@@ -286,7 +286,7 @@ type Service interface {
 	DisableSMSReset(ctx context.Context, a authz.Actor, proof ReauthProof) error
 	// SendMFALoginSMS is sendMfaLoginSms: the SMS code of a sign-in
 	// challenge.
-	SendMFALoginSMS(ctx context.Context, a authz.Actor, challengeID uuid.UUID) (SMSCodeSent, error)
+	SendMFALoginSMS(ctx context.Context, a authz.Actor, challengeID string) (SMSCodeSent, error)
 	// RequestPasswordResetSMS is requestPasswordReset with channel sms (202,
 	// no enumeration; the e-mail link when the account may not reset by SMS).
 	RequestPasswordResetSMS(ctx context.Context, a authz.Actor, email string) error

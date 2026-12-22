@@ -45,12 +45,15 @@ var smsPurposes = []SMSPurpose{SMSPhoneVerify, SMSLogin, SMSPasswordReset, SMSPh
 // it (SMSCodeMAC). A reset grant (SMSResetGrant, BE-240) is a row of the
 // same table that no SMS carries: its CodeHash is the SHA-256 of its token.
 type SMSCode struct {
-	ID         uuid.UUID
-	UserID     uuid.UUID
-	Purpose    SMSPurpose
-	Number     string // E.164; the number being verified for phone_verify
-	KeyID      string
-	CodeHash   []byte
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	Purpose  SMSPurpose
+	Number   string // E.164; the number being verified for phone_verify
+	KeyID    string
+	CodeHash []byte
+	// BoundTo is the hash of what asked for the code (smsRef; 000229), the
+	// one place the code answers; nil: it is not bound.
+	BoundTo    []byte
 	Attempts   int
 	ExpiresAt  time.Time
 	ConsumedAt *time.Time
@@ -68,6 +71,7 @@ type SMSCodeUse struct {
 func (c SMSCode) clone() SMSCode {
 	out := c
 	out.CodeHash = bytes.Clone(c.CodeHash)
+	out.BoundTo = bytes.Clone(c.BoundTo)
 	out.ConsumedAt = cloneTime(c.ConsumedAt)
 	out.SentAt = cloneTime(c.SentAt)
 	return out

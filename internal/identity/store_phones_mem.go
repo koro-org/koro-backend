@@ -13,8 +13,8 @@ import (
 )
 
 // The phone and SMS code rows of the in-memory store (BE-172): the same
-// rules as 000177 (user_phones_phone_uq, the CHECKs, the users FK) and
-// 000199 (sms_codes_reset_grant_hash_uq).
+// rules as 000177 (user_phones_phone_uq, the CHECKs, the users FK), 000199
+// (sms_codes_reset_grant_hash_uq) and 000229 (sms_codes_bound_to_chk).
 
 // Phone implements Store.
 func (m *MemStore) Phone(_ context.Context, userID uuid.UUID) (Phone, bool, error) {
@@ -122,7 +122,7 @@ func (m *MemStore) InsertSMSCode(_ context.Context, c SMSCode) error {
 	}
 	switch {
 	case !slices.Contains(smsPurposes, c.Purpose),
-		!sms.ValidNumber(c.Number), c.KeyID == "", len(c.CodeHash) != 32, c.Attempts < 0 || c.Attempts > maxSMSAttemptsStored:
+		!sms.ValidNumber(c.Number), c.KeyID == "", len(c.CodeHash) != 32, c.BoundTo != nil && len(c.BoundTo) != 32, c.Attempts < 0 || c.Attempts > maxSMSAttemptsStored:
 		return fmt.Errorf("%w: sms_codes", errMemCheck)
 	}
 	if _, dup := m.smsCodes[c.ID]; dup {

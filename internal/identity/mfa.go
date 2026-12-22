@@ -37,14 +37,18 @@ const (
 	// open (AAD binding).
 	secretPurpose = "identity.mfa_secret/" //nolint:gosec // an envelope purpose (AAD label), not a credential
 
-	// Recovery codes (03 §6.4-4): ten single-use codes of 80 random bits
-	// (16 base32 characters, shown as xxxx-xxxx-xxxx-xxxx). Only
-	// SHA-256(domain ‖ user ID ‖ code) is stored: at 80 bits a fast hash is
-	// as strong as a slow hash of a password, and the user ID salts it.
-	recoveryCodeCount = 10
-	recoveryCodeBytes = 10
-	recoveryCodeLen   = 16
-	recoveryDomain    = "koro/identity/recovery-code/v1"
+	// Recovery codes (03 §6.4-4): ten single-use codes of 128 random bits
+	// (26 base32 characters, shown as xxxxx-xxxxx-xxxxx-xxxxx-xxxxxx: 30
+	// characters, within the 32 of recovery_code in the contract). Only
+	// SHA-256(domain ‖ user ID ‖ code) is stored: 128 random bits need no
+	// slow hash. The codes of 16 characters that accounts got before BE-310
+	// are stored alike and work until their holder renews them.
+	recoveryCodeCount      = 10
+	recoveryCodeBytes      = 16
+	recoveryCodeLen        = 26
+	recoveryCodeLenEarlier = 16
+	recoveryCodeGroup      = 5 // characters between dashes; the last group takes the rest
+	recoveryDomain         = "koro/identity/recovery-code/v1"
 )
 
 var (
@@ -212,17 +216,28 @@ func newRecoveryCodes(userID uuid.UUID) (RecoveryCodes, [][]byte, error) {
 			return nil, nil, fmt.Errorf("identity: recovery code: %w", err)
 		}
 		c := recoveryCoder.EncodeToString(b)
-		codes[i] = c[0:4] + "-" + c[4:8] + "-" + c[8:12] + "-" + c[12:16]
-		hashes[i] = recoveryHash(userID, c)
+		codes[i], hashes[i] = showRecovery(c), recoveryHash(userID, c)
 	}
 	return codes, hashes, nil
 }
 
-// normalizeRecovery accepts a code with or without dashes and spaces, in
-// any case; ok=false when it cannot be a code.
+// showRecovery splits a code into groups that are easy to read and type.
+func showRecovery(c string) string {
+	var b strings.Builder
+	for len(c) >= 2*recoveryCodeGroup {
+		b.WriteString(c[:recoveryCodeGroup] + "-")
+		c = c[recoveryCodeGroup:]
+	}
+	b.WriteString(c)
+	return b.String()
+}
+
+// normalizeRecovery accepts a code of either length with or without dashes
+// and spaces, in any case; ok=false when it cannot be a code. Which length an
+// account's codes have never shows: every refusal is the same.
 func normalizeRecovery(raw string) (string, bool) {
 	c := strings.ToLower(strings.NewReplacer("-", "", " ", "").Replace(strings.TrimSpace(raw)))
-	if len(c) != recoveryCodeLen {
+	if len(c) != recoveryCodeLen && len(c) != recoveryCodeLenEarlier {
 		return "", false
 	}
 	if _, err := recoveryCoder.DecodeString(c); err != nil {

@@ -165,7 +165,7 @@ const fourEyesAccountDoc = "Against a holder of platform_admin, finance_admin or
 
 type mfaLoginInput struct {
 	Body struct {
-		ChallengeID  string `json:"challenge_id" format:"uuid"`
+		ChallengeID  string `json:"challenge_id" minLength:"1" maxLength:"128" doc:"The challenge_id of createSession"`
 		TOTPCode     string `json:"totp_code,omitempty" maxLength:"16"`
 		RecoveryCode string `json:"recovery_code,omitempty" maxLength:"32"`
 		SMSCode      string `json:"sms_code,omitempty" maxLength:"16" doc:"The code of sendMfaLoginSms (BE-172)"`
@@ -173,17 +173,21 @@ type mfaLoginInput struct {
 }
 
 func (h handler) completeMFALogin(ctx context.Context, in *mfaLoginInput) (*loginOutput, error) {
-	id, err := uuid.Parse(in.Body.ChallengeID)
-	if err != nil {
-		return nil, problem.Field("body.challenge_id", "must be a UUID")
+	if !wellFormedChallengeID(in.Body.ChallengeID) {
+		return nil, errChallengeID()
 	}
 	res, err := h.svc.CompleteMFALogin(ctx, authz.ActorOrAnonymous(ctx), MFALogin{
-		ChallengeID: id, TOTPCode: in.Body.TOTPCode, RecoveryCode: in.Body.RecoveryCode, SMSCode: in.Body.SMSCode,
+		ChallengeID: in.Body.ChallengeID, TOTPCode: in.Body.TOTPCode, RecoveryCode: in.Body.RecoveryCode, SMSCode: in.Body.SMSCode,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return sessionOutput(res), nil
+}
+
+// errChallengeID is the 422 of a challenge_id that cannot name a challenge.
+func errChallengeID() error {
+	return problem.Field("body.challenge_id", "must be the challenge_id of createSession")
 }
 
 // sessionOutput is the createSession / completeMfaLogin answer of an

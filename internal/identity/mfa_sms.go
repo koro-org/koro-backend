@@ -16,10 +16,11 @@ import (
 // factor when TOTP is on or the SMS second step is on (secondFactors). The
 // password step answers a challenge naming the factors; for sms the client
 // asks for the code (sendMfaLoginSms: at most maxChallengeSMS per
-// challenge, within the SMS send limits) and completes with sms_code. A
-// wrong SMS code counts like a wrong TOTP code (account lockout, the reauth
-// class, the challenge's attempts). An SMS sign-in is never MFA-verified
-// (openSession).
+// challenge, within the SMS send limits) and completes with sms_code. A code
+// completes the challenge it was sent for, no other of the account
+// (challengeRef). A wrong SMS code counts like a wrong TOTP code (account
+// lockout, the reauth class, the challenge's attempts). An SMS sign-in is
+// never MFA-verified (openSession).
 
 // Second factors of a sign-in (audit metadata.mfa, MFAChallenge.Methods).
 const (
@@ -114,9 +115,9 @@ func (s *service) secondFactors(ctx context.Context, u User) (loginFactors, erro
 }
 
 // useLoginSMSCode verifies and consumes the open sign-in code of userID, sent
-// to number (the account's number now).
-func (s *service) useLoginSMSCode(ctx context.Context, userID uuid.UUID, number, raw string) (bool, error) {
-	c, ok, err := s.matchSMSCode(ctx, userID, SMSLogin, raw)
+// for the challenge to number (the account's number now).
+func (s *service) useLoginSMSCode(ctx context.Context, userID uuid.UUID, challengeID, number, raw string) (bool, error) {
+	c, ok, err := s.matchSMSCode(ctx, userID, SMSLogin, challengeRef(challengeID), raw)
 	if err != nil || !ok || c.Number != number {
 		return false, err
 	}
@@ -128,7 +129,7 @@ func (s *service) useLoginSMSCode(ctx context.Context, userID uuid.UUID, number,
 // unknown or expired challenge and an account without the SMS second step
 // give the same 401 identity.mfa_login_failed as completeMfaLogin; the
 // challenge stays usable.
-func (s *service) SendMFALoginSMS(ctx context.Context, a authz.Actor, challengeID uuid.UUID) (SMSCodeSent, error) {
+func (s *service) SendMFALoginSMS(ctx context.Context, a authz.Actor, challengeID string) (SMSCodeSent, error) {
 	if err := authz.Can(ctx, a, authz.IdentitySessionCreate, publicUser); err != nil {
 		return SMSCodeSent{}, err
 	}
@@ -161,7 +162,7 @@ func (s *service) SendMFALoginSMS(ctx context.Context, a authz.Actor, challengeI
 
 // sendLoginCode sends the sign-in code of challenge c, named id (counted in
 // c).
-func (s *service) sendLoginCode(ctx context.Context, id uuid.UUID, c *challenge, now time.Time) (SMSCodeSent, error) {
+func (s *service) sendLoginCode(ctx context.Context, id string, c *challenge, now time.Time) (SMSCodeSent, error) {
 	u, err := s.users().User(ctx, c.UserID)
 	switch {
 	case isNotFound(err):
@@ -190,7 +191,7 @@ func (s *service) sendLoginCode(ctx context.Context, id uuid.UUID, c *challenge,
 		if _, err := s.lockProven(ctx, u); err != nil {
 			return err
 		}
-		code, err = s.issueSMSCode(ctx, u.ID, SMSLogin, f.Phone, minTime(now.Add(smsCodeTTL(SMSLogin)), c.ExpiresAt))
+		code, err = s.issueSMSCode(ctx, u.ID, SMSLogin, challengeRef(id), f.Phone, minTime(now.Add(smsCodeTTL(SMSLogin)), c.ExpiresAt))
 		return err
 	})
 	if proofOver(err) {

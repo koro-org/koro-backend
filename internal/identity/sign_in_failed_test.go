@@ -169,7 +169,7 @@ func TestSignInFailed_SecondStep(t *testing.T) {
 	us := &userRaceStore{}
 	e := newEnv(t, func(d *identity.Deps) { us.Store = d.Store; d.Store = us })
 	_, _, secret, _ := e.mfaUser(t, address)
-	begin := func() uuid.UUID { return e.passwordStep(t, address, identity.ClientWeb).ID }
+	begin := func() string { return e.passwordStep(t, address, identity.ClientWeb).ID }
 	refused := func(name, reason string, in identity.MFALogin) {
 		t.Helper()
 		e.wantCounted(t, name, "second_factor/"+reason, func() {
@@ -204,7 +204,7 @@ func TestSignInFailed_SecondStep(t *testing.T) {
 		us.next = f
 	}
 
-	refused("unknown challenge", "unknown_challenge", identity.MFALogin{ChallengeID: uuid.NewV4(), TOTPCode: "123456"})
+	refused("unknown challenge", "unknown_challenge", identity.MFALogin{ChallengeID: uuid.NewV4().String(), TOTPCode: "123456"})
 	ch := begin()
 	refused("wrong TOTP code", "invalid_mfa_code", identity.MFALogin{ChallengeID: ch, TOTPCode: "12345x"})
 	refused("wrong recovery code", "invalid_mfa_code", identity.MFALogin{ChallengeID: ch, RecoveryCode: "AAAA-AAAA-AAAA"})

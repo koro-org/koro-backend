@@ -133,7 +133,7 @@ func TestSignInLimit_SecondStepCountsToo(t *testing.T) {
 		_, err := e.svc.CompleteMFALogin(ctx, authz.Anonymous(), in)
 		return err
 	}
-	challenge := func(address string) uuid.UUID {
+	challenge := func(address string) string {
 		t.Helper()
 		res, err := e.signInFromIP(t.Context(), ip, address, goodPassword)
 		if err != nil || !res.MFARequired {
@@ -156,7 +156,7 @@ func TestSignInLimit_SecondStepCountsToo(t *testing.T) {
 		name string
 		in   identity.MFALogin
 	}{
-		{"unknown challenge", identity.MFALogin{ChallengeID: uuid.NewV4(), TOTPCode: "123456"}},
+		{"unknown challenge", identity.MFALogin{ChallengeID: uuid.NewV4().String(), TOTPCode: "123456"}},
 		{"wrong TOTP code", identity.MFALogin{ChallengeID: byTOTP, TOTPCode: "12345x"}},
 		{"wrong recovery code", identity.MFALogin{ChallengeID: byTOTP, RecoveryCode: "AAAA-AAAA-AAAA"}},
 		{"a factor the account lacks", identity.MFALogin{ChallengeID: byTOTP, SMSCode: code}},
@@ -375,7 +375,7 @@ func TestSignInLimit_WithoutTheLimiter(t *testing.T) {
 	down := newEnv(t, func(d *identity.Deps) { d.Limiter = rulesDown{Limiter: d.Limiter, prefix: "auth_login_fail"} })
 	_, err := down.signInFromIP(t.Context(), ip, "nobody@example.com", goodPassword)
 	problemtest.WantErr(t, err, problem.ErrUnavailable)
-	_, err = down.svc.CompleteMFALogin(t.Context(), authz.Anonymous(), identity.MFALogin{ChallengeID: uuid.NewV4(), TOTPCode: "123456"})
+	_, err = down.svc.CompleteMFALogin(t.Context(), authz.Anonymous(), identity.MFALogin{ChallengeID: uuid.NewV4().String(), TOTPCode: "123456"})
 	problemtest.WantErr(t, err, problem.ErrUnavailable)
 	if n := down.hasher.argon2(); n != 0 {
 		t.Fatalf("%d passwords compared without the limiter", n)

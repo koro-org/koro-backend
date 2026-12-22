@@ -388,7 +388,7 @@ func TestSMSMFA_ChallengeSendLimit(t *testing.T) {
 	if pe, _ := errors.AsType[*problem.Error](err); pe == nil || pe.RetryAfter() != 0 {
 		t.Fatalf("the challenge cap's 429 carries a wait: %v", err)
 	}
-	_, err = e.svc.SendMFALoginSMS(ctx, authz.Anonymous(), uuid.NewV4())
+	_, err = e.svc.SendMFALoginSMS(ctx, authz.Anonymous(), uuid.NewV4().String())
 	problemtest.WantErr(t, err, identity.ErrMFALoginFailed)
 
 	_, _, _, _ = e.mfaUser(t, "totp@example.com")

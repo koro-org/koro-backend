@@ -22,6 +22,7 @@ import (
 //     also takes a code of the current number (sendPhoneChangeCode; BE-186).
 //     A TOTP proof is enough on its own. Without the phone, an admin's MFA
 //     reset (k2) turns the step off.
+//   - Both codes answer only in the session that asked for them (sessionRef).
 //   - A new number ends what belonged to the old one: its open codes and the
 //     password reset by SMS (BE-186).
 //   - Turkish mobile numbers only (sms.NormalizeNumber), stored in E.164,
@@ -94,7 +95,7 @@ func (s *service) checkChangeCode(ctx context.Context, a authz.Actor, act authz.
 	if raw == "" {
 		return uuid.Nil(), ErrPhoneCodeRequired
 	}
-	c, ok, err := s.matchSMSCode(ctx, a.UserID, SMSPhoneChange, raw)
+	c, ok, err := s.matchSMSCode(ctx, a.UserID, SMSPhoneChange, sessionRef(a), raw)
 	if err != nil {
 		return uuid.Nil(), err
 	}
@@ -181,7 +182,7 @@ func (s *service) SendPhoneChangeCode(ctx context.Context, a authz.Actor, proof 
 	}
 	var sent SMSCodeSent
 	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
-		c, err := s.issueSMSCode(ctx, a.UserID, SMSPhoneChange, p.Number, time.Time{})
+		c, err := s.issueSMSCode(ctx, a.UserID, SMSPhoneChange, sessionRef(a), p.Number, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -231,7 +232,7 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
 			return err
 		}
-		c, err := s.issueSMSCode(ctx, a.UserID, SMSPhoneVerify, number, time.Time{})
+		c, err := s.issueSMSCode(ctx, a.UserID, SMSPhoneVerify, sessionRef(a), number, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -262,7 +263,7 @@ func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, r
 	if err != nil {
 		return fail(err)
 	}
-	c, ok, err := s.matchSMSCode(ctx, a.UserID, SMSPhoneVerify, raw)
+	c, ok, err := s.matchSMSCode(ctx, a.UserID, SMSPhoneVerify, sessionRef(a), raw)
 	if err != nil {
 		return fail(err)
 	}

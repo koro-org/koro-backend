@@ -3480,7 +3480,9 @@ components:
       additionalProperties: false
       properties:
         challenge_id:
-          format: uuid
+          description: The challenge_id of createSession
+          maxLength: 128
+          minLength: 1
           type: string
       required:
         - challenge_id
@@ -11273,7 +11275,9 @@ components:
       additionalProperties: false
       properties:
         challenge_id:
-          format: uuid
+          description: The challenge_id of createSession
+          maxLength: 128
+          minLength: 1
           type: string
         recovery_code:
           maxLength: 32
@@ -18333,7 +18337,7 @@ components:
       additionalProperties: false
       properties:
         challenge_id:
-          format: uuid
+          description: "Names this sign-in for completeMfaLogin and sendMfaLoginSms: opaque, send it back as it is and keep it in memory only"
           type: string
         expires_at:
           description: Absolute expiry of the session (or of the MFA challenge)

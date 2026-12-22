@@ -305,7 +305,7 @@ func (h handler) login(ctx context.Context, in *loginInput) (*loginOutput, error
 	if res.MFARequired {
 		ch := res.Challenge
 		exp := ch.ExpiresAt
-		return &loginOutput{Body: SessionDTO{MFARequired: true, ChallengeID: ch.ID.String(), ExpiresAt: &exp,
+		return &loginOutput{Body: SessionDTO{MFARequired: true, ChallengeID: ch.ID, ExpiresAt: &exp,
 			MFAMethods: ch.Methods, PhoneHint: ch.PhoneHint}}, nil
 	}
 	return sessionOutput(res), nil

@@ -87,7 +87,7 @@ func TestCompleteMFALogin_EndsWithThePassword(t *testing.T) {
 			u := e.activeUser(t, address)
 			_, a := e.login(t, address, identity.ClientWeb)
 			secret, _ := e.enableMFA(t, a)
-			begin := func(password string) uuid.UUID {
+			begin := func(password string) string {
 				t.Helper()
 				res, err := e.svc.CreateSession(ctx, anon, identity.Login{Email: address, Password: password, Client: identity.ClientWeb})
 				if err != nil || !res.MFARequired {

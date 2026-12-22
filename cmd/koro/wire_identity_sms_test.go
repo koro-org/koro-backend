@@ -75,6 +75,44 @@ func TestWire_SMSMetrics(t *testing.T) {
 	}
 }
 
+// TestWire_IdentityChallengeID (BE-310): over HTTP, both operations of the
+// second step refuse a challenge_id that cannot name a sign-in with 422 on
+// the field and answer 401 identity.mfa_login_failed to one that names none,
+// in the form of either release.
+func TestWire_IdentityChallengeID(t *testing.T) {
+	t.Parallel()
+	e := newActorEnv(t)
+	app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: e.c.actors})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.c.registerRoutes(app.V1)
+	unknown, _, err := token.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, rest := range map[string]string{"/api/v1/auth/sessions/mfa": `,"totp_code":"123456"`, "/api/v1/auth/sessions/mfa/sms": ""} {
+		for _, c := range []struct {
+			name, id, body string
+			code           int
+		}{
+			{"empty", "", "body.challenge_id", http.StatusUnprocessableEntity},
+			{"malformed", "not-a-challenge", "body.challenge_id", http.StatusUnprocessableEntity},
+			{"cut short", unknown[:42], "body.challenge_id", http.StatusUnprocessableEntity},
+			{"unknown", unknown, "identity.mfa_login_failed", http.StatusUnauthorized},
+			{"unknown UUID", uuid.NewV4().String(), "identity.mfa_login_failed", http.StatusUnauthorized},
+		} {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(`{"challenge_id":"`+c.id+`"`+rest+`}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			app.Handler().ServeHTTP(rec, req)
+			if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.body) {
+				t.Errorf("%s, %s challenge_id = %d %s; want %d with %q", path, c.name, rec.Code, rec.Body, c.code, c.body)
+			}
+		}
+	}
+}
+
 // TestWire_IdentitySMSResetTwoSteps (BE-240): over HTTP, the SMS code of a
 // password reset is verified alone (200 with reset_token, never cached), the
 // token sets the new password once (204; the account's session closes) and a

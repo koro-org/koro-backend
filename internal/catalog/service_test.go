@@ -546,8 +546,9 @@ func TestPolicyChange_MailShowsTurkiyeTime(t *testing.T) {
 }
 
 // TestPolicyChange_MailNamesTheScope (BE-308): the policy e-mail names what
-// the policy covers in both languages, never by its code or ID; a scope row
-// that is gone is said to have no name; a failed lookup is retried.
+// the policy covers in both languages, never by its code or ID; an offering
+// is named with its seller (BE-309), alone when the seller is gone; a scope
+// row that is gone is said to have no name; a failed lookup is retried.
 func TestPolicyChange_MailNamesTheScope(t *testing.T) {
 	t.Parallel()
 	tpl, err := notify.EmbeddedTemplates()
@@ -555,7 +556,8 @@ func TestPolicyChange_MailNamesTheScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := newEnv(t)
-	offering := e.offering(t, "club_admin", "club_a", nil).Offering.ID
+	newOffering := func() uuid.UUID { return e.offering(t, "club_admin", "club_a", nil).Offering.ID }
+	offering, unread, orphan := newOffering(), newOffering(), newOffering() // one open policy each
 	notice := func(scope catalog.PolicyScope, id *uuid.UUID) error {
 		p := e.policy(t, scope, id, 1000, t0, nil)
 		return e.mod.Tasks()[0].Handle(t.Context(), []byte(`{"policy_id":"`+p.ID.String()+`","change":"created"}`))
@@ -568,7 +570,7 @@ func TestPolicyChange_MailNamesTheScope(t *testing.T) {
 		{catalog.ScopeDefault, nil, "Varsayılan (bütün satışlar)", "Default (all sales)"},
 		{catalog.ScopeSellerOrg, ptr(org("club_a")), "Satıcı kuruluş: Org club_a", "Seller organization: Org club_a"},
 		{catalog.ScopeService, &e.booth, "Hizmet: Hizmet booth_stand", "Service: Hizmet booth_stand"},
-		{catalog.ScopeOffering, &offering, "Paket: Bahar Şenliği Stant Paketi", "Offering: Bahar Şenliği Stant Paketi"},
+		{catalog.ScopeOffering, &offering, "Paket: Bahar Şenliği Stant Paketi · Org club_a", "Offering: Bahar Şenliği Stant Paketi · Org club_a"},
 		{catalog.ScopeSellerOrg, ptr(uuid.NewV7()), "Satıcı kuruluş (adı bulunamadı)", "Seller organization (name not found)"},
 		{catalog.ScopeService, ptr(uuid.NewV7()), "Hizmet (adı bulunamadı)", "Service (name not found)"},
 		{catalog.ScopeOffering, ptr(uuid.NewV7()), "Paket (adı bulunamadı)", "Offering (name not found)"},
@@ -598,11 +600,22 @@ func TestPolicyChange_MailNamesTheScope(t *testing.T) {
 	}
 	before := len(e.sender.all())
 	e.orgs.err = errors.New("orgs is down")
-	if err := notice(catalog.ScopeSellerOrg, ptr(org("club_b"))); !errors.Is(err, e.orgs.err) {
-		t.Fatalf("failed name lookup: %v, want it returned for a retry", err)
+	for scope, id := range map[catalog.PolicyScope]uuid.UUID{catalog.ScopeSellerOrg: org("club_b"), catalog.ScopeOffering: unread} {
+		if err := notice(scope, &id); !errors.Is(err, e.orgs.err) {
+			t.Fatalf("%s: failed name lookup: %v, want it returned for a retry", scope, err)
+		}
 	}
 	if n := len(e.sender.all()); n != before {
 		t.Fatalf("a failed name lookup sent %d messages", n-before)
+	}
+	e.orgs.err = nil
+	delete(e.orgs.m, org("club_a"))
+	if err := notice(catalog.ScopeOffering, &orphan); err != nil {
+		t.Fatalf("offering of a seller that is gone: %v", err)
+	}
+	sent := e.sender.all()
+	if got := sent[len(sent)-1].Data["scope_name"]; len(sent) == before || got != "Bahar Şenliği Stant Paketi" {
+		t.Fatalf("offering of a seller that is gone: %d messages, scope name %q", len(sent)-before, got)
 	}
 }
 

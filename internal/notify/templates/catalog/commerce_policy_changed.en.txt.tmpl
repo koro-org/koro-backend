@@ -3,10 +3,12 @@ Hello {{index .Data "name"}},
 A commerce policy was {{if eq (index .Data "change") "closed"}}closed{{else}}created{{end}}. New orders are priced by it; past orders keep their own copy.
 
 Scope: {{template "scope_en" .}}
-Model: {{index .Data "model_code"}}
-Commission: {{index .Data "commission_rate"}}% ({{index .Data "commission_payer"}})
+Model: {{template "model_en" .}}
+Commission: {{index .Data "commission_rate"}}% ({{template "payer_en" .}})
 Valid from: {{with index .Data "valid_from"}}{{datetime .}} (Türkiye time){{end}}{{with index .Data "valid_to"}}
 Valid to: {{datetime .}} (Türkiye time){{end}}
 
 If you did not expect this change, review it at once; policy rows never change, they can only be closed.
 {{- define "scope_en"}}{{$v := printf "%v" (index .Data "scope")}}{{if eq $v "default"}}Default (all sales){{else}}{{if eq $v "seller_org"}}Seller organization{{else if eq $v "service"}}Service{{else if eq $v "offering"}}Offering{{else}}{{$v}}{{end}}{{with index .Data "scope_name"}}: {{.}}{{else}} (name not found){{end}}{{end}}{{end}}
+{{- define "payer_en"}}{{$v := printf "%v" (index .Data "commission_payer")}}{{if eq $v "seller"}}seller pays{{else if eq $v "buyer"}}buyer pays{{else}}{{$v}}{{end}}{{end}}
+{{- define "model_en"}}{{$v := printf "%v" (index .Data "model_code")}}{{$v}}{{if eq $v "A"}} (Koro collects, the payee invoices){{else if eq $v "A2"}} (Koro collects and invoices on the payee's behalf){{else if eq $v "B"}} (Koro is the sole seller){{else if eq $v "C"}} (direct to payee){{end}}{{end}}

@@ -257,8 +257,7 @@ func TestSchema_P1Schema2QueryIndexes(t *testing.T) {
 		"entitlement_usages_reversal_uq":    {"UNIQUE", "(reversal_of) WHERE (reversal_of IS NOT NULL)"},
 		"entitlement_usages_ent_idx":        {"(entitlement_id, created_at)"},
 		"events_org_idx":                    {"(org_id, starts_at DESC)"},
-		"events_listing_idx":                {"(starts_at, id)", "status = 'published'"},
-		"events_catalog_idx":                {"(starts_at, id, ends_at, koro_norm(city))", "'published'", "'completed'"}, // 000226 (BE-301)
+		"events_catalog_idx":                {"(starts_at, id, ends_at, koro_norm(city))", "'published'", "'completed'"}, // 000226 (BE-301); events_listing_idx went with 000228
 		"events_fts_idx":                    {"USING gin (search_vector)"},
 		"events_trgm_idx":                   {"gin_trgm_ops", "koro_norm(title)"},
 		"event_staff_user_idx":              {"(user_id)"},

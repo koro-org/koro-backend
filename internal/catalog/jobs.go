@@ -272,8 +272,10 @@ func (s *service) handlePolicyChanged(ctx context.Context, payload []byte) error
 }
 
 // policyScopeName returns the name of the seller org, service or offering a
-// policy covers; "" for the default policy and for a row that is gone (the
-// template says so: the notice still goes out).
+// policy covers; an offering's title is followed by its seller's name, which
+// tells two offerings of one title apart. It is "" for the default policy
+// and for a row that is gone (the template says so: the notice still goes
+// out); an offering whose seller is gone keeps its title alone.
 func (s *service) policyScopeName(ctx context.Context, p CommercePolicy) (string, error) {
 	if p.ScopeID == nil {
 		return "", nil
@@ -292,7 +294,15 @@ func (s *service) policyScopeName(ctx context.Context, p CommercePolicy) (string
 	case ScopeOffering:
 		var o Offering
 		o, err = s.d.Store.GetOffering(ctx, *p.ScopeID, false)
-		name = o.Title
+		if name = o.Title; err == nil {
+			var seller orgs.OrgSummary
+			switch seller, err = s.d.Orgs.Get(ctx, o.OrgID); {
+			case isOrgNotFound(err):
+				err = nil
+			case err == nil:
+				name += " · " + seller.Name
+			}
+		}
 	}
 	switch {
 	case errors.Is(err, ErrNotFound) || isOrgNotFound(err):

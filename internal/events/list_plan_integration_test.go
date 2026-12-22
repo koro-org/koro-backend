@@ -62,6 +62,36 @@ func TestListEvents_ReadsTheCatalogIndex_Postgres(t *testing.T) {
 	}
 }
 
+// TestPublishedEvents_ReadTheCatalogIndex_Postgres (BE-309): the reads of
+// published events alone, which events_listing_idx (dropped by 000228) could
+// serve, can be served by events_catalog_idx: its predicate covers theirs.
+func TestPublishedEvents_ReadTheCatalogIndex_Postgres(t *testing.T) {
+	t.Parallel()
+	d := testutil.NewDB(t)
+	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	user := uuid.NewV7()
+	for name, read := range map[string]func(ctx context.Context, orm *gorm.DB) error{
+		"door list": func(ctx context.Context, orm *gorm.DB) error {
+			_, err := events.NewGormStore(orm).ListStaffEvents(ctx,
+				events.StaffEventFilter{UserID: user, OrgIDs: []uuid.UUID{uuid.NewV7()}, EndsAfter: now}, nil, 21)
+			return err
+		},
+		"recommendations": func(ctx context.Context, orm *gorm.DB) error {
+			_, err := events.NewGormStore(orm).RecommendableEvents(ctx, events.RecommendFilter{UserID: user, From: now,
+				To: now.AddDate(0, 1, 0), Categories: []events.Category{events.CategoryWorkshop}}, 21)
+			return err
+		},
+		"complete ended": func(ctx context.Context, orm *gorm.DB) error {
+			_, err := events.NewGormStore(orm).CompleteEnded(ctx, now, 100)
+			return err
+		},
+	} {
+		if plan := testutil.Plan(t, d, read); !strings.Contains(plan, "events_catalog_idx") {
+			t.Errorf("%s: the plan does not read events_catalog_idx:\n%s", name, plan)
+		}
+	}
+}
+
 // TestListEvents_SearchDoesNotWalkTheList_Postgres (BE-306): the matches of
 // a text search come from the trigram and full-text indexes and are sorted
 // afterwards. In list order the planner would read every upcoming event for

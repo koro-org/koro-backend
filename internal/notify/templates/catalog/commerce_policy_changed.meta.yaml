@@ -1,4 +1,4 @@
-version: 4
+version: 5
 category: transactional
 preference: security
 channels: [email, in_app]

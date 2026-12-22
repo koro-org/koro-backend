@@ -71,3 +71,36 @@ func TestTemplates_TurkishShowsNamesNotCodes(t *testing.T) {
 		}
 	}
 }
+
+// TestTemplates_PolicyMailShowsNamesNotCodes (BE-309): the commerce policy
+// e-mail says in words who pays the commission and what the model means, in
+// both languages; a code the template does not know is shown as it is.
+func TestTemplates_PolicyMailShowsNamesNotCodes(t *testing.T) {
+	t.Parallel()
+	tpl := loadTemplates(t, baseTemplates(t))
+	for _, tt := range []struct{ loc, model, payer, wantModel, wantCommission string }{
+		{"tr", "A", "seller", "Model: A (Koro tahsil eder, faturayı alacaklı keser)", "Komisyon: %10 (satıcı öder)"},
+		{"tr", "A2", "buyer", "Model: A2 (Koro tahsil eder, faturayı alacaklı adına Koro keser)", "Komisyon: %10 (alıcı öder)"},
+		{"tr", "B", "seller", "Model: B (Koro tek satıcı)", "Komisyon: %10 (satıcı öder)"},
+		{"tr", "C", "buyer", "Model: C (doğrudan alacaklıya)", "Komisyon: %10 (alıcı öder)"},
+		{"tr", "D", "payee", "Model: D", "Komisyon: %10 (payee)"},
+		{"en", "A", "seller", "Model: A (Koro collects, the payee invoices)", "Commission: 10% (seller pays)"},
+		{"en", "A2", "buyer", "Model: A2 (Koro collects and invoices on the payee's behalf)", "Commission: 10% (buyer pays)"},
+		{"en", "B", "seller", "Model: B (Koro is the sole seller)", "Commission: 10% (seller pays)"},
+		{"en", "C", "buyer", "Model: C (direct to payee)", "Commission: 10% (buyer pays)"},
+		{"en", "D", "payee", "Model: D", "Commission: 10% (payee)"},
+	} {
+		r, err := tpl.Render("catalog.commerce_policy_changed", tt.loc, notify.RenderInput{Data: map[string]any{
+			"name": "Ada", "scope": "default", "commission_rate": "10", "model_code": tt.model, "commission_payer": tt.payer}})
+		if err != nil {
+			t.Fatalf("%s %s: %v", tt.loc, tt.model, err)
+		}
+		for body, end := range map[string]string{r.Text: "\n", r.HTML: "<br>"} {
+			for _, want := range []string{tt.wantModel, tt.wantCommission} {
+				if !strings.Contains(body, want+end) {
+					t.Errorf("%s %s: no %q in\n%s", tt.loc, tt.model, want, body)
+				}
+			}
+		}
+	}
+}

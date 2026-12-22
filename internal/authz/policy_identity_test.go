@@ -265,3 +265,24 @@ func TestIdentityPolicy_PhoneAndSMSMFA(t *testing.T) {
 		wantErr(t, authz.Can(ctx, noMFA, act, ownAccount(authztest.Persona{Actor: noMFA})), nil, false)
 	}
 }
+
+// TestIdentityPolicy_RevokeOtherSessions pins the BE-302 row of 03 §5.1: O
+// for every signed-in persona on their own sessions (anonymous 403), another
+// user's are invisible (404), staff included, and no MFA session is needed:
+// an admin without TOTP can still close the others.
+func TestIdentityPolicy_RevokeOtherSessions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sessionsOf := func(id uuid.UUID) authz.Resource { return authz.Resource{Type: authz.TypeSession, OwnerUserID: &id} }
+	for _, p := range authztest.Personas() {
+		want := error(nil)
+		if p.Name == "anonymous" {
+			want = authz.ErrForbidden
+		}
+		wantErr(t, authz.Can(ctx, p.Actor, authz.IdentitySessionRevokeOthers, sessionsOf(p.Actor.UserID)), want, false)
+	}
+	pad := persona(t, "platform_admin")
+	wantErr(t, authz.Can(ctx, pad, authz.IdentitySessionRevokeOthers, sessionsOf(authztest.ID("student"))), authz.ErrNotFound, false)
+	pad.MFAVerified = false
+	wantErr(t, authz.Can(ctx, pad, authz.IdentitySessionRevokeOthers, sessionsOf(pad.UserID)), nil, false)
+}

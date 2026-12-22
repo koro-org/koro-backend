@@ -327,38 +327,44 @@ func (s *service) EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthPro
 // ConfirmTOTP implements Service (confirmTotp, R by 06 H-46): the password
 // proves the owner, the first code proves the authenticator; MFA turns on,
 // ten recovery codes are issued and the current session becomes MFA
-// verified (04 §2.1).
-func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, proof ReauthProof) (RecoveryCodes, error) {
+// verified (04 §2.1). Every other session closes and the current one gets a
+// new token (renewSession).
+func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, proof ReauthProof) (RecoveryCodes, SessionRenewal, error) {
+	fail := func(err error) (RecoveryCodes, SessionRenewal, error) { return nil, SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityMfaConfirm, ownUser(a)); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if err := s.mfaReady(); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	u, err := s.users().User(ctx, a.UserID)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if u.MFAEnabled {
-		return nil, ErrMFAAlreadyEnabled
+		return fail(ErrMFAAlreadyEnabled)
 	}
 	t, found, err := s.mfa().TOTP(ctx, u.ID)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if !found || t.ConfirmedAt != nil {
-		return nil, ErrMFANotEnrolled
+		return fail(ErrMFANotEnrolled)
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return fail(err)
 	}
 	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaConfirm, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if u.locked(s.now()) {
-		return nil, problem.ErrRateLimited
+		return fail(problem.ErrRateLimited)
 	}
 	secret, err := s.openSecret(ctx, t)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	step, ok, err := func() (int64, bool, error) {
 		code, ok := normalizeTOTP(raw)
@@ -368,15 +374,16 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 		return matchStep(secret, code, s.now())
 	}()
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if !ok {
-		return nil, s.mfaCodeFailed(ctx, u, codeDenied(authz.IdentityMfaConfirm, resourceUser, u.ID, a, nil))
+		return fail(s.mfaCodeFailed(ctx, u, codeDenied(authz.IdentityMfaConfirm, resourceUser, u.ID, a, nil)))
 	}
 	codes, hashes, err := newRecoveryCodes(u.ID)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
+	var renewed SessionRenewal
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
 		now := s.now()
 		confirmed, err := s.mfa().ConfirmTOTP(ctx, u.ID, step, now)
@@ -396,15 +403,19 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 		if _, err := s.sessions().MarkSessionMFA(ctx, u.ID, a.SessionID, now); err != nil {
 			return err
 		}
+		var n int
+		if renewed, n, err = s.renewSession(ctx, mine, now); err != nil {
+			return err
+		}
 		s.notifyUser(ctx, u.ID, NoticeMFAEnabled)
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaConfirm, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount}).By(a))
+			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount, "sessions_revoked": n}).By(a))
 	})
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "mfa enabled", slog.String("user_id", u.ID.String()))
-	return codes, nil
+	return codes, renewed, nil
 }
 
 // VerifyMFA implements Service (verifyMfa): step-up of the current session
@@ -449,44 +460,54 @@ func (s *service) VerifyMFA(ctx context.Context, a authz.Actor, raw string) erro
 }
 
 // DisableTOTP implements Service (disableTotp, R): refused for MFA roles
-// (k1); the TOTP secret and the recovery codes are deleted.
-func (s *service) DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) error {
+// (k1); the TOTP secret and the recovery codes are deleted, every other
+// session closes and the current one gets a new token (renewSession).
+func (s *service) DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) (SessionRenewal, error) {
 	if err := authz.Can(ctx, a, authz.IdentityMfaDisable, ownUser(a)); err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	u, err := s.users().User(ctx, a.UserID)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if !u.MFAEnabled {
-		return ErrMFANotEnabled
+		return SessionRenewal{}, ErrMFANotEnabled
 	}
 	// k1 before the proof: it depends only on the caller's roles, and a
 	// TOTP code is not spent on a request that cannot succeed.
 	required, err := s.requiresMFA(ctx, a)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if required {
-		return ErrMFARequiredByRole
+		return SessionRenewal{}, ErrMFARequiredByRole
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return SessionRenewal{}, err
 	}
 	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaDisable, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
+	var renewed SessionRenewal
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.dropMFA(ctx, u.ID); err != nil {
 			return err
 		}
+		var n int
+		if renewed, n, err = s.renewSession(ctx, mine, s.now()); err != nil {
+			return err
+		}
 		s.notifyUser(ctx, u.ID, NoticeMFADisabled)
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaDisable, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: p.kind}).By(a))
+			map[string]any{audit.MetaReauth: p.kind, "sessions_revoked": n}).By(a))
 	})
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "mfa disabled", slog.String("user_id", u.ID.String()))
-	return nil
+	return renewed, nil
 }
 
 // dropMFA deletes the TOTP secret and recovery codes of userID and turns
@@ -507,36 +528,49 @@ func (s *service) dropMFA(ctx context.Context, userID uuid.UUID) error {
 }
 
 // RegenerateRecoveryCodes implements Service (regenerateRecoveryCodes, R):
-// ten new codes, the old ones stop working.
-func (s *service) RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, error) {
+// ten new codes, the old ones stop working; every other session closes (one
+// of them may have been opened with an old code) and the current one gets a
+// new token (renewSession).
+func (s *service) RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, SessionRenewal, error) {
+	fail := func(err error) (RecoveryCodes, SessionRenewal, error) { return nil, SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityMfaRecoveryRegenerate, ownUser(a)); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	u, err := s.users().User(ctx, a.UserID)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if !u.MFAEnabled {
-		return nil, ErrMFANotEnabled
+		return fail(ErrMFANotEnabled)
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return fail(err)
 	}
 	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityMfaRecoveryRegenerate, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	codes, hashes, err := newRecoveryCodes(u.ID)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
+	var renewed SessionRenewal
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
-		if err := s.mfa().ReplaceRecoveryCodes(ctx, u.ID, hashes, s.now()); err != nil {
+		now := s.now()
+		if err := s.mfa().ReplaceRecoveryCodes(ctx, u.ID, hashes, now); err != nil {
+			return err
+		}
+		var n int
+		if renewed, n, err = s.renewSession(ctx, mine, now); err != nil {
 			return err
 		}
 		s.notifyUser(ctx, u.ID, NoticeRecoveryCodesRegenerated)
 		return s.d.Audit.Log(ctx, event(authz.IdentityMfaRecoveryRegenerate, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount}).By(a))
+			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount, "sessions_revoked": n}).By(a))
 	})
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
-	return codes, nil
+	return codes, renewed, nil
 }

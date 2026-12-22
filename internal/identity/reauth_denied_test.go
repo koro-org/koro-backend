@@ -283,8 +283,9 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 }
 
 // accountChanges are what another request can do to an account while an
-// operation of its holder is under way (BE-269).
+// operation of its holder is under way (BE-269; TOTP on or off: BE-302).
 var accountChanges = map[string]func(u *identity.User){
+	"TOTP on or off":   func(u *identity.User) { u.MFAEnabled = !u.MFAEnabled },
 	"another password": func(u *identity.User) { u.PasswordHash = "$argon2id$another" },
 	"no password":      func(u *identity.User) { u.PasswordHash = "" },
 	"suspended": func(u *identity.User) {
@@ -369,6 +370,13 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 				},
 				denied: deniedRow(authz.IdentityPasswordChange, u.ID, "user", &u.ID, nil)})
 		}},
+		{"revokeMyOtherSessions", func(t *testing.T, e *reauthEnv) rOperation {
+			u := e.activeUser(t, "others@example.com")
+			_, a := e.login(t, "others@example.com", identity.ClientMobile)
+			return e.password(rOperation{user: u.ID,
+				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMyOtherSessions(ctx, a, p) },
+				denied: deniedRow(authz.IdentitySessionRevokeOthers, u.ID, "user", &u.ID, nil)})
+		}},
 		{"changeMyPassword MFA account", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "pwmfa@example.com")
 			return e.totpProof(t, rOperation{user: u.ID,
@@ -405,7 +413,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			}
 			return e.password(rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
-					_, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), p)
+					_, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), p)
 					return err
 				},
 				denied: deniedRow(authz.IdentityMfaConfirm, u.ID, "user", &u.ID, nil)})
@@ -413,14 +421,14 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"disableTotp", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "disable@example.com")
 			return e.totpProof(t, rOperation{user: u.ID,
-				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.DisableTOTP(ctx, a, p) },
+				call:   func(ctx context.Context, p identity.ReauthProof) error { return renewErr(e.svc.DisableTOTP(ctx, a, p)) },
 				denied: deniedRow(authz.IdentityMfaDisable, u.ID, "user", &u.ID, nil)}, secret, false)
 		}},
 		{"regenerateRecoveryCodes", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "codes@example.com")
 			return e.totpProof(t, rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
-					_, err := e.svc.RegenerateRecoveryCodes(ctx, a, p)
+					_, _, err := e.svc.RegenerateRecoveryCodes(ctx, a, p)
 					return err
 				},
 				denied: deniedRow(authz.IdentityMfaRecoveryRegenerate, u.ID, "user", &u.ID, nil)}, secret, false)
@@ -447,18 +455,22 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		}},
 		{"removeMyPhone", func(t *testing.T, e *reauthEnv) rOperation {
 			return e.phoneOperation(t, authz.IdentityPhoneChange, func(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
-				return e.svc.RemovePhone(ctx, a, p, "")
+				return renewErr(e.svc.RemovePhone(ctx, a, p, ""))
 			})
 		}},
 		{"enableSmsMfa", func(t *testing.T, e *reauthEnv) rOperation {
-			return e.phoneOperation(t, authz.IdentitySmsMfaEnable, e.svc.EnableSMSMFA)
+			return e.phoneOperation(t, authz.IdentitySmsMfaEnable, func(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
+				return renewErr(e.svc.EnableSMSMFA(ctx, a, p))
+			})
 		}},
 		{"disableSmsMfa MFA account", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.smsMFAUser(t, e.sms, "smsoff@example.com", testPhone)
-			a := authz.Actor{Kind: authz.KindUser, UserID: u.ID, StudentStatus: authz.StudentNone}
+			_, a := e.login2(t, e.sms, "smsoff@example.com")
 			secret, _ := e.enableMFA(t, a)
 			return e.totpProof(t, rOperation{user: u.ID,
-				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.DisableSMSMFA(ctx, a, p, "") },
+				call: func(ctx context.Context, p identity.ReauthProof) error {
+					return renewErr(e.svc.DisableSMSMFA(ctx, a, p, ""))
+				},
 				denied: deniedRow(authz.IdentitySmsMfaDisable, u.ID, "user", &u.ID, nil)}, secret, false)
 		}},
 		{"enableSmsPasswordReset", func(t *testing.T, e *reauthEnv) rOperation {

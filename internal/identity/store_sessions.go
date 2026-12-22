@@ -26,6 +26,11 @@ type sessionStore interface {
 	// MarkSessionMFA sets mfa_verified_at of an unrevoked session of userID
 	// (step-up, 03 §6.4-2); marked=false when there is none.
 	MarkSessionMFA(ctx context.Context, userID, id uuid.UUID, at time.Time) (marked bool, err error)
+	// RotateSessionToken gives an unrevoked session of userID a new token:
+	// its stored hash goes from the one the caller saw (old) to hash.
+	// rotated=false when there is no such session or its token is another one
+	// by now. The session, its ID and its windows stay (BE-302).
+	RotateSessionToken(ctx context.Context, userID, id uuid.UUID, old, hash []byte) (rotated bool, err error)
 	// RevokeUserSessions revokes every unrevoked session of userID except
 	// keep (nil: all) and returns how many it revoked.
 	RevokeUserSessions(ctx context.Context, userID uuid.UUID, keep *uuid.UUID, at time.Time, reason RevokeReason) (int, error)

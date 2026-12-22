@@ -32002,7 +32002,7 @@ paths:
       x-koro-surface: public
   /api/v1/auth/sessions:
     post:
-      description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is not verified yet, its right password included (BE-269). A client offers resendEmailVerification and requestPasswordReset next to the 401; both answer 202 whatever the address. Failed sign-ins count per client network and minute, successful ones do not; past the limit every sign-in of that network is 429 with Retry-After, whatever the account (BE-272). An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first)."
+      description: "Web clients (X-Koro-Client: web, the default) get the __Host-koro_session cookie and no token; mobile clients get the bearer token once in the body. Every refusal is 401 identity.invalid_credentials and takes at least 0.5 s: wrong credentials, an unknown, locked or suspended account, and an account whose e-mail address is not verified yet, its right password included (BE-269). A client offers resendEmailVerification and requestPasswordReset next to the 401; both answer 202 whatever the address. Failed sign-ins count per client network and minute, successful ones do not; past the limit every sign-in of that network is 429 with Retry-After, whatever the account (BE-272). An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first). A request that carries a session (the cookie of a web sign-in, the bearer token of a mobile one) closes it when the new session opens, whichever account it belongs to: the client stores the new credential in its place. A refused sign-in and the first of two steps close nothing."
       operationId: createSession
       parameters:
         - description: "web (default): cookie; mobile: bearer token in the body"
@@ -32077,7 +32077,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/auth/sessions/mfa:
     post:
-      description: "Second step of an MFA account's login: the challenge of createSession (valid 5 minutes, single use) with exactly one of a TOTP code, a recovery code or the SMS code of sendMfaLoginSms (one of the challenge's mfa_methods). TOTP and recovery codes open the session MFA-verified; an SMS code never does (roles that require MFA need TOTP: verifyMfa). Web clients get the cookie, mobile clients the token (the client kind of the password step). Any failure is 401 identity.mfa_login_failed and counts towards the failed sign-ins of the client network (createSession); a 429 leaves the challenge usable. A recovery code sign-in sends a security notice."
+      description: "Second step of an MFA account's login: the challenge of createSession (valid 5 minutes, single use) with exactly one of a TOTP code, a recovery code or the SMS code of sendMfaLoginSms (one of the challenge's mfa_methods). TOTP and recovery codes open the session MFA-verified; an SMS code never does (roles that require MFA need TOTP: verifyMfa). Web clients get the cookie, mobile clients the token (the client kind of the password step). Any failure is 401 identity.mfa_login_failed and counts towards the failed sign-ins of the client network (createSession); a 429 leaves the challenge usable. A recovery code sign-in sends a security notice. A request that carries a session (the cookie of a web sign-in, the bearer token of a mobile one) closes it when the new session opens, whichever account it belongs to: the client stores the new credential in its place. A refused sign-in and the first of two steps close nothing."
       operationId: completeMfaLogin
       requestBody:
         content:
@@ -36881,7 +36881,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/me/mfa/recovery-codes:
     post:
-      description: reauth.totp_code is the proof; the old codes stop working.
+      description: "reauth.totp_code is the proof; the old codes stop working. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: regenerateRecoveryCodes
       requestBody:
         content:
@@ -36896,6 +36896,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/RecoveryCodesDTO"
           description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -36918,7 +36927,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/sms:
     post:
-      description: "reauth is the proof. Sign-ins then ask for a code sent by SMS to the verified number (next to TOTP when that is on too). An SMS sign-in never makes the session MFA-verified. Holders of a role that requires MFA (platform roles, university_rep, company_admin/owner) get 409 identity.sms_mfa_not_allowed: TOTP only. 409 identity.phone_not_verified without a number. Turning it on turns the password reset by SMS off. Already on: 204, nothing changes."
+      description: "reauth is the proof. Sign-ins then ask for a code sent by SMS to the verified number (next to TOTP when that is on too). An SMS sign-in never makes the session MFA-verified. Holders of a role that requires MFA (platform roles, university_rep, company_admin/owner) get 409 identity.sms_mfa_not_allowed: TOTP only. 409 identity.phone_not_verified without a number. Turning it on turns the password reset by SMS off. Already on: 204, nothing changes. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: enableSmsMfa
       requestBody:
         content:
@@ -36929,6 +36938,15 @@ paths:
       responses:
         "204":
           description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -36951,7 +36969,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/sms/disable:
     post:
-      description: "reauth is the proof. The number stays. Already off: 204, nothing changes. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code."
+      description: "reauth is the proof. The number stays. Already off: 204, nothing changes. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: disableSmsMfa
       requestBody:
         content:
@@ -36962,6 +36980,15 @@ paths:
       responses:
         "204":
           description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -37021,7 +37048,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/totp/confirm:
     post:
-      description: reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code is 422 identity.invalid_mfa_code.
+      description: "reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code is 422 identity.invalid_mfa_code. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: confirmTotp
       requestBody:
         content:
@@ -37036,6 +37063,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/RecoveryCodesDTO"
           description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -37058,7 +37094,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/totp/disable:
     post:
-      description: reauth.totp_code is the proof. Users holding a role that requires MFA (platform roles, university_rep, company_admin/owner) get 409 identity.mfa_required_by_role.
+      description: "reauth.totp_code is the proof. Users holding a role that requires MFA (platform roles, university_rep, company_admin/owner) get 409 identity.mfa_required_by_role. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: disableTotp
       requestBody:
         content:
@@ -37069,6 +37105,15 @@ paths:
       responses:
         "204":
           description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -37582,7 +37627,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/phone/confirm:
     post:
-      description: The code of startPhoneVerification (single use, five tries). A wrong, used or expired code is 422 identity.invalid_sms_code; a number another account verified meanwhile is 409 identity.phone_taken. The number replaces an earlier one; the SMS second step stays as it was, the open codes of the earlier number close and the password reset by SMS turns off. A security notice goes by e-mail.
+      description: "The code of startPhoneVerification (single use, five tries). A wrong, used or expired code is 422 identity.invalid_sms_code; a number another account verified meanwhile is 409 identity.phone_taken. The number replaces an earlier one; the SMS second step stays as it was, the open codes of the earlier number close and the password reset by SMS turns off. A security notice goes by e-mail. When the number replaces another one while the SMS second step is on: Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: confirmPhoneVerification
       requestBody:
         content:
@@ -37597,6 +37642,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/PhoneDTO"
           description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -37618,7 +37672,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/phone/remove:
     post:
-      description: reauth is the proof. The number goes, and with it the SMS second step and the password reset by SMS. 409 identity.phone_not_verified without a number. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code.
+      description: "reauth is the proof. The number goes, and with it the SMS second step and the password reset by SMS. 409 identity.phone_not_verified without a number. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code. When the SMS second step was on: Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: removeMyPhone
       requestBody:
         content:
@@ -37629,6 +37683,15 @@ paths:
       responses:
         "204":
           description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -38344,6 +38407,39 @@ paths:
       x-koro-action: identity.session.list_own
       x-koro-rate-limit: read_default
       x-koro-surface: self
+  /api/v1/me/sessions/revoke-others:
+    post:
+      description: "reauth is the proof (password, or totp_code on a TOTP account). Every session of the account but the current one closes, whatever client opened it; the current one keeps its credential. Nothing left to close: 204 as well."
+      operationId: revokeMyOtherSessions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReauthOnlyInputBody"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Revoke all my other sessions
+      tags:
+        - identity
+      x-koro-action: identity.session.revoke_others
+      x-koro-idempotency: optional
+      x-koro-rate-limit: reauth
+      x-koro-reauth: true
+      x-koro-surface: self
+      x-koro-terms-gate: exempt
   /api/v1/me/sessions/{session_id}:
     delete:
       description: Another user's session is 404.

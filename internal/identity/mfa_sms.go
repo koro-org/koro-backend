@@ -34,6 +34,26 @@ type loginFactors struct {
 	TOTP  bool   // TOTP and recovery codes
 	SMS   bool   // an SMS code to Phone
 	Phone string // E.164
+	state factorState
+}
+
+// factorState tells one state of an account's second step from another
+// (changedSince). The zero value is an account without a second step.
+type factorState struct {
+	totp  int64  // when TOTP was confirmed (µs)
+	codes int64  // when the unused recovery codes were issued (µs); 0: none left
+	sms   int64  // since when the SMS step is on (µs)
+	phone string // its number
+}
+
+// changedSince reports whether TOTP, the recovery codes, the SMS step or its
+// number changed since before was read. Using a code is no change, nor is
+// using the last one: new codes would be unused.
+func (f factorState) changedSince(before factorState) bool {
+	if f.codes == 0 {
+		f.codes = before.codes
+	}
+	return f != before
 }
 
 func (f loginFactors) any() bool { return f.TOTP || f.SMS }
@@ -59,10 +79,27 @@ func (f loginFactors) methods() []string {
 // roles count only while AUTHZ_PLATFORM_MFA_REQUIRED is on (BE-236).
 func (s *service) secondFactors(ctx context.Context, u User) (loginFactors, error) {
 	f := loginFactors{TOTP: u.MFAEnabled}
+	if f.TOTP {
+		t, found, err := s.mfa().TOTP(ctx, u.ID)
+		if err != nil {
+			return f, err
+		}
+		if found && t.ConfirmedAt != nil {
+			f.state.totp = t.ConfirmedAt.UnixMicro()
+		}
+		at, found, err := s.mfa().RecoveryCodesIssuedAt(ctx, u.ID)
+		if err != nil {
+			return f, err
+		}
+		if found {
+			f.state.codes = at.UnixMicro()
+		}
+	}
 	p, found, err := s.phones().Phone(ctx, u.ID)
 	if err != nil || !found || p.SMSMFAEnabledAt == nil {
 		return f, err
 	}
+	f.state.sms, f.state.phone = p.SMSMFAEnabledAt.UnixMicro(), p.Number
 	if f.TOTP {
 		roles, ms, err := s.heldRoles(ctx, u.ID)
 		if err != nil {

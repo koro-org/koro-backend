@@ -31,7 +31,9 @@ import (
 // password unchanged under the lock of its row (openSession). A change, a
 // reset, the operator's bootstrap that removes it and an erasure all hold
 // that lock, and all of them close the account's sessions: none opens
-// after them on an earlier password.
+// after them on an earlier password. A change of the second step does the
+// same to a second step passed before it (openSession, factorState; BE-302);
+// the challenge itself stays: it asks for a factor the account has now.
 const (
 	// ChallengeTTL is the lifetime of a login challenge.
 	ChallengeTTL = 5 * time.Minute
@@ -221,7 +223,7 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 		return LoginResult{}, s.mfaLoginFailed(ctx, codeDenied(authz.IdentitySessionCreate, resourceUser, u.ID, a,
 			map[string]any{"mfa": kind}), u, key, c)
 	}
-	res, err := s.openSession(ctx, u, c.Client, c.DeviceLabel, "", kind)
+	res, err := s.openSession(ctx, u, signIn{caller: a, client: c.Client, label: c.DeviceLabel, factor: kind, factors: f.state})
 	if proofOver(err) {
 		return LoginResult{}, ErrMFALoginFailed
 	}

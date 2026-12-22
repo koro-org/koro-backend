@@ -34,8 +34,7 @@ func TestSeedDemo_CollectionPaymentInstructions(t *testing.T) {
 		return runAPI(ctx, stop, env, w)
 	})
 	c := &smokeClient{t: t, ctx: t.Context(), base: "http://" + addr, http: &http.Client{Timeout: 20 * time.Second}}
-	buyer := c.login(seed.CompanyEmail, demoPassword)
-	c.enrolTOTP(buyer, demoPassword)
+	buyer, _ := c.enrolTOTP(c.login(seed.CompanyEmail, demoPassword), demoPassword)
 	var order string
 	if err := d.Pool.QueryRow(t.Context(), `SELECT id FROM orders WHERE order_no = 'KRDEM00000'`).Scan(&order); err != nil {
 		t.Fatal(err)

@@ -96,9 +96,9 @@ func TestWire_MFACodeDenied_OwnSecurityEventsOverHTTP(t *testing.T) {
 
 	code, body = do(http.MethodPost, "/api/v1/me/mfa/totp/confirm", tok, `{"code":"`+wrong()+`",`+pw+`}`)
 	refused("confirmTotp", code, body)
-	if code, body = do(http.MethodPost, "/api/v1/me/mfa/totp/confirm", tok, `{"code":"`+gen(e.clk.Now())+`",`+pw+`}`); code != http.StatusOK {
-		t.Fatalf("confirm = %d %v", code, body)
-	}
+	phone := &device{t: t, app: app, mobile: true, cred: tok}
+	phone.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+gen(e.clk.Now())+`",`+pw+`}`)
+	tok = phone.cred // the session goes on with a new token (BE-302)
 	code, body = do(http.MethodPost, "/api/v1/me/mfa/verify", tok, `{"code":"`+wrong()+`"}`)
 	refused("verifyMfa", code, body)
 

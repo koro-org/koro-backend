@@ -11,6 +11,7 @@ const (
 	IdentitySessionDeleteCurrent          Action = "identity.session.delete_current"
 	IdentitySessionListOwn                Action = "identity.session.list_own"
 	IdentitySessionRevokeOwn              Action = "identity.session.revoke_own"
+	IdentitySessionRevokeOthers           Action = "identity.session.revoke_others"
 	IdentityEmailVerify                   Action = "identity.email.verify"
 	IdentityEmailResendVerification       Action = "identity.email.resend_verification"
 	IdentityPasswordResetRequest          Action = "identity.password.reset_request"
@@ -59,6 +60,7 @@ var identityActions = []Action{
 	IdentitySessionDeleteCurrent,
 	IdentitySessionListOwn,
 	IdentitySessionRevokeOwn,
+	IdentitySessionRevokeOthers,
 	IdentityEmailVerify,
 	IdentityEmailResendVerification,
 	IdentityPasswordResetRequest,

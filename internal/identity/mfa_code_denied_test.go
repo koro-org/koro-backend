@@ -283,7 +283,7 @@ func TestMFACodeDenied_ActorReasonAndOwnSecurityEvents(t *testing.T) {
 			return codeOperation{user: u.ID,
 				attempt: func(_ *testing.T, c string) func(ctx context.Context) error {
 					return func(ctx context.Context) error {
-						_, err := e.svc.ConfirmTOTP(ctx, a, c, pwProof)
+						_, _, err := e.svc.ConfirmTOTP(ctx, a, c, pwProof)
 						return err
 					}
 				},

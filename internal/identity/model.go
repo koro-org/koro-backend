@@ -144,11 +144,18 @@ const (
 	RevokeMFAReset       RevokeReason = "mfa_reset"
 	RevokeSuspended      RevokeReason = "suspended"
 	RevokeRoleChange     RevokeReason = "role_change"
+	// RevokeMFAChange: the account's second step changed (renewSession,
+	// 000227; BE-302).
+	RevokeMFAChange RevokeReason = "mfa_change"
+	// RevokeReplaced: a sign-in on the same client took the session's place
+	// (replaceSession, 000227; BE-302).
+	RevokeReplaced RevokeReason = "replaced"
 )
 
 func (r RevokeReason) valid() bool {
 	switch r {
-	case RevokeLogout, RevokePasswordChange, RevokeAdmin, RevokeErasure, RevokeMFAReset, RevokeSuspended, RevokeRoleChange:
+	case RevokeLogout, RevokePasswordChange, RevokeAdmin, RevokeErasure, RevokeMFAReset, RevokeSuspended, RevokeRoleChange,
+		RevokeMFAChange, RevokeReplaced:
 		return true
 	}
 	return false

@@ -52,7 +52,7 @@ func (e *env) enableMFA(t *testing.T, a authz.Actor) (string, identity.RecoveryC
 	if err != nil {
 		t.Fatalf("EnrollTOTP: %v", err)
 	}
-	codes, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), pwProof)
+	codes, _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), pwProof)
 	if err != nil {
 		t.Fatalf("ConfirmTOTP: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestTOTP_SecretOnlyInEnrollResponse(t *testing.T) {
 	if err != nil || enr2.Secret == enr.Secret {
 		t.Fatalf("re-enrollment: %v (same secret: %v)", err, enr2.Secret == enr.Secret)
 	}
-	codes, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr2.Secret, e.clk.Now()), pwProof)
+	codes, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr2.Secret, e.clk.Now()), pwProof)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestDisableTotp_RequiredRole_409(t *testing.T) {
 	_, a, secret, _ := e.mfaUser(t, "staff@example.com")
 	staff := a
 	staff.PlatformRoles = []authz.PlatformRole{authz.PlatformSupport}
-	err := e.svc.DisableTOTP(ctx, staff, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
+	_, err := e.svc.DisableTOTP(ctx, staff, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
 	problemtest.WantErr(t, err, identity.ErrMFARequiredByRole)
 	wantStatus(t, err, http.StatusConflict)
 
@@ -367,13 +367,13 @@ func TestDisableTotp_RequiredRole_409(t *testing.T) {
 	// company_admin/owner and university_rep).
 	u2, a2, secret2, _ := e.mfaUser(t, "companyadmin@example.com")
 	e.members[u2.ID] = []authz.Membership{{OrgID: uuid.NewV7(), OrgKind: authz.OrgCompany, Role: authz.MemberCompanyAdmin}}
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{TOTPCode: e.nextCode(t, secret2)}), identity.ErrMFARequiredByRole)
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{TOTPCode: e.nextCode(t, secret2)})), identity.ErrMFARequiredByRole)
 	// A recruiter is not an MFA role.
 	e.members[u2.ID] = []authz.Membership{{OrgID: uuid.NewV7(), OrgKind: authz.OrgCompany, Role: authz.MemberRecruiter}}
 
 	// Without the role: the proof is required, then MFA goes away.
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{Password: goodPassword}), identity.ErrReauthRequired)
-	if err := e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{TOTPCode: e.nextCode(t, secret2)}); err != nil {
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{Password: goodPassword})), identity.ErrReauthRequired)
+	if _, err := e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{TOTPCode: e.nextCode(t, secret2)}); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	cur, _ := e.store.User(ctx, u2.ID)
@@ -390,7 +390,7 @@ func TestDisableTotp_RequiredRole_409(t *testing.T) {
 		ev[1].Outcome != audit.Success || ev[1].Metadata[audit.MetaReauth] != "totp" {
 		t.Fatalf("audit %+v", ev)
 	}
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{Password: goodPassword}), identity.ErrMFANotEnabled)
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{Password: goodPassword})), identity.ErrMFANotEnabled)
 }
 
 func TestReauth_TOTPPathForMFAUsers(t *testing.T) {
@@ -434,13 +434,13 @@ func TestConfirmTotp_WrongCodeKeepsMFAOff(t *testing.T) {
 	ctx := t.Context()
 	u := e.activeUser(t, "confirm@example.com")
 	_, a := e.login(t, "confirm@example.com", identity.ClientMobile)
-	_, err := e.svc.ConfirmTOTP(ctx, a, "123456", pwProof)
+	_, _, err := e.svc.ConfirmTOTP(ctx, a, "123456", pwProof)
 	problemtest.WantErr(t, err, identity.ErrMFANotEnrolled)
 	enr, err := e.svc.EnrollTOTP(ctx, a, pwProof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.svc.ConfirmTOTP(ctx, a, "not-a-code", pwProof)
+	_, _, err = e.svc.ConfirmTOTP(ctx, a, "not-a-code", pwProof)
 	problemtest.WantErr(t, err, identity.ErrInvalidMFACode)
 	wantStatus(t, err, http.StatusUnprocessableEntity)
 	cur, _ := e.store.User(ctx, u.ID)
@@ -448,7 +448,7 @@ func TestConfirmTotp_WrongCodeKeepsMFAOff(t *testing.T) {
 		t.Fatalf("after a wrong code: mfa %v, failures %d", cur.MFAEnabled, cur.FailedLogins)
 	}
 	// The right code: MFA on, the current session MFA-verified, a notice.
-	if _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof); err != nil {
+	if _, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := e.store.Session(ctx, a.SessionID)
@@ -466,9 +466,9 @@ func TestRegenerateRecoveryCodes_OldCodesStop(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	_, a, secret, old := e.mfaUser(t, "regen@example.com")
-	_, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{})
+	_, _, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{})
 	problemtest.WantErr(t, err, identity.ErrReauthRequired)
-	fresh, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
+	fresh, _, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
 	if err != nil || len(fresh) != 10 || slices.Contains(fresh, old[0]) {
 		t.Fatalf("regenerate: %v %d", err, len(fresh))
 	}

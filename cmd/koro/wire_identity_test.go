@@ -782,10 +782,12 @@ func TestWire_AdminMFAOverHTTP(t *testing.T) {
 		}
 		return c
 	}
-	code, body = do(http.MethodPost, "/api/v1/me/mfa/totp/confirm", tok, `{"code":"`+gen()+`",`+pw+`}`)
-	if codes, _ := body["recovery_codes"].([]any); code != http.StatusOK || len(codes) != 10 {
-		t.Fatalf("confirm = %d %v", code, body)
+	phone := &device{t: t, app: app, mobile: true, cred: tok}
+	confirmed := phone.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+gen()+`",`+pw+`}`)
+	if codes, _ := confirmed.body["recovery_codes"].([]any); len(codes) != 10 {
+		t.Fatalf("confirm = %d %v", confirmed.code, confirmed.body)
 	}
+	tok = phone.cred // the session goes on with a new token (BE-302)
 	if code, body = do(http.MethodGet, "/api/v1/admin/platform-roles", tok, ""); code != http.StatusOK {
 		t.Fatalf("admin call after the step-up = %d %v", code, body)
 	}

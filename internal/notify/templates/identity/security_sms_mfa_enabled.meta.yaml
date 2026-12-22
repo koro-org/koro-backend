@@ -1,4 +1,4 @@
-version: 2
+version: 3
 category: transactional
 # BE-205 (Q-50): the in-app and push alert of the security notice kind
 # sms_mfa_enabled (identity.send_security_notice; e-mail: identity.phone_notice).

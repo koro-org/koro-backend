@@ -34,6 +34,10 @@ type mfaStore interface {
 	UseRecoveryCode(ctx context.Context, userID uuid.UUID, hash []byte, at time.Time) (used bool, err error)
 	// RecoveryCodesLeft returns how many unused recovery codes userID has.
 	RecoveryCodesLeft(ctx context.Context, userID uuid.UUID) (int, error)
+	// RecoveryCodesIssuedAt returns when the unused recovery codes of userID
+	// were stored (ReplaceRecoveryCodes' at, the same for the whole set);
+	// found=false when none is left.
+	RecoveryCodesIssuedAt(ctx context.Context, userID uuid.UUID) (at time.Time, found bool, err error)
 	// DeleteRecoveryCodes deletes every recovery code of userID.
 	DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) (int, error)
 }

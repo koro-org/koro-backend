@@ -64,7 +64,7 @@ func Register(api huma.API, svc Service) {
 			"requestPasswordReset next to the 401; both answer 202 whatever the address. Failed sign-ins count per client network " +
 			"and minute, successful ones do not; past the limit every sign-in of that network is 429 with Retry-After, whatever " +
 			"the account (BE-272). An account with TOTP or the SMS second step gets mfa_required with a challenge (5 minutes) and its mfa_methods instead " +
-			"of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first).",
+			"of a session: completeMfaLogin opens it (sms: sendMfaLoginSms first). " + replacedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentitySessionCreate), Surface: op.SurfacePublic, RateLimit: op.RateAuthLogin,
 		Idempotency: op.IdempotencyOptional}, h.login)
 
@@ -82,6 +82,15 @@ func Register(api huma.API, svc Service) {
 		OperationID: "revokeMySession", Method: http.MethodDelete, Path: "/me/sessions/{session_id}", DefaultStatus: http.StatusNoContent,
 		Summary: "Revoke one of my sessions", Description: "Another user's session is 404.",
 	}, op.Meta{Action: string(authz.IdentitySessionRevokeOwn), Surface: op.SurfaceSelf}, h.revokeSession)
+
+	op.Register(api, "identity", huma.Operation{
+		OperationID: "revokeMyOtherSessions", Method: http.MethodPost, Path: "/me/sessions/revoke-others", DefaultStatus: http.StatusNoContent,
+		Summary: "Revoke all my other sessions",
+		Description: "reauth is the proof (password, or totp_code on a TOTP account). Every session of the account but the " +
+			"current one closes, whatever client opened it; the current one keeps its credential. Nothing left to close: 204 " +
+			"as well.",
+	}, op.Meta{Action: string(authz.IdentitySessionRevokeOthers), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
+		Idempotency: op.IdempotencyOptional}, h.revokeOtherSessions)
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "confirmEmail", Method: http.MethodPost, Path: "/auth/email-verifications/confirm", DefaultStatus: http.StatusNoContent,
@@ -179,6 +188,12 @@ func Register(api huma.API, svc Service) {
 	registerEdu(api, h)
 	registerPhone(api, h)
 }
+
+// replacedSessionDoc describes the sign-in's replacement of the session its
+// request carried in the operations that open a session (BE-302).
+const replacedSessionDoc = "A request that carries a session (the cookie of a web sign-in, the bearer token of a mobile one) " +
+	"closes it when the new session opens, whichever account it belongs to: the client stores the new credential in its " +
+	"place. A refused sign-in and the first of two steps close nothing."
 
 type handler struct{ svc Service }
 
@@ -302,6 +317,40 @@ type cookieOutput struct {
 	SetCookie string `header:"Set-Cookie"`
 }
 
+// HeaderSessionToken carries the new token of a mobile session that an
+// operation renewed (SessionRenewal). A web session gets the cookie. The
+// token goes in a header, as the cookie does, so the operations keep their
+// status and body.
+const HeaderSessionToken = "X-Koro-Session-Token" //nolint:gosec // G101: a header name
+
+// RenewedSessionHeaders are the response headers of an operation that may
+// renew the caller's session; absent when it did not. Exported for huma,
+// which skips embedded fields of unexported types.
+type RenewedSessionHeaders struct {
+	SetCookie    string `header:"Set-Cookie" doc:"The new cookie of a web session"`
+	SessionToken string `header:"X-Koro-Session-Token" doc:"The new bearer token of a mobile session: store it before the next request, the old one stopped working"`
+}
+
+type renewedOutput struct {
+	RenewedSessionHeaders
+}
+
+func renewedHeaders(r SessionRenewal) RenewedSessionHeaders {
+	switch {
+	case r.Token == "":
+		return RenewedSessionHeaders{}
+	case r.Client == ClientMobile:
+		return RenewedSessionHeaders{SessionToken: r.Token}
+	}
+	return RenewedSessionHeaders{SetCookie: sessionCookie(r.Token, r.AbsoluteExpiresAt, int(r.AbsoluteExpiresAt.Sub(r.RenewedAt).Seconds()))}
+}
+
+// renewedSessionDoc describes RenewedSessionHeaders in the operations that
+// change the second step (BE-302).
+const renewedSessionDoc = "Every other session of the account closes, and the current one goes on with a new credential: the " +
+	"cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; " +
+	"the credential of this request stops working)."
+
 func (h handler) logout(ctx context.Context, _ *struct{}) (*cookieOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
@@ -376,6 +425,16 @@ func (h handler) revokeSession(ctx context.Context, in *sessionIDInput) (*struct
 		return nil, ErrNotFound
 	}
 	return nil, h.svc.RevokeMySession(ctx, a, id)
+}
+
+// ---- revokeMyOtherSessions
+
+func (h handler) revokeOtherSessions(ctx context.Context, in *reauthOnlyInput) (*struct{}, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.svc.RevokeMyOtherSessions(ctx, a, reauthProof(in.Body.Reauth))
 }
 
 // ---- token confirmations

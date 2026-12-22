@@ -91,9 +91,9 @@ func TestWire_SignInAttempts_OwnSecurityEventsOverHTTP(t *testing.T) {
 		}
 		return c
 	}
-	if code, body = h.do(http.MethodPost, "/api/v1/me/mfa/totp/confirm", tokU, `{"code":"`+gen(e.clk.Now())+`",`+pw+`}`); code != http.StatusOK {
-		t.Fatalf("confirm = %d %v", code, body)
-	}
+	phone := &device{t: t, app: app, mobile: true, cred: tokU}
+	phone.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+gen(e.clk.Now())+`",`+pw+`}`)
+	tokU = phone.cred // the session goes on with a new token (BE-302)
 	wrongCode := func() string {
 		var window []string
 		for d := -2; d <= 2; d++ {

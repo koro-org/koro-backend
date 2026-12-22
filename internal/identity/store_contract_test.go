@@ -571,9 +571,19 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		if left, _ := s.RecoveryCodesLeft(ctx, u.ID); left != 1 {
 			t.Fatalf("left %d", left)
 		}
-		if err := s.ReplaceRecoveryCodes(ctx, u.ID, [][]byte{token.Hash("code-3")}, contractBase); err != nil {
+		// The set's own time, as given, while a code of it is unused.
+		issued := func(want time.Time, wantFound bool) {
+			t.Helper()
+			if at, found, err := s.RecoveryCodesIssuedAt(ctx, u.ID); err != nil || found != wantFound || !at.Equal(want) {
+				t.Fatalf("RecoveryCodesIssuedAt = %v, %v, %v; want %v, %v", at, found, err, want, wantFound)
+			}
+		}
+		issued(contractBase, true)
+		later := contractBase.Add(time.Microsecond)
+		if err := s.ReplaceRecoveryCodes(ctx, u.ID, [][]byte{token.Hash("code-3")}, later); err != nil {
 			t.Fatal(err)
 		}
+		issued(later, true)
 		if used, _ := s.UseRecoveryCode(ctx, u.ID, hashes[1], contractBase); used {
 			t.Fatal("a replaced code still works")
 		}
@@ -582,6 +592,69 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		}
 		if n, _ := s.DeleteTOTP(ctx, u.ID); n != 1 {
 			t.Fatalf("DeleteTOTP = %d", n)
+		}
+		if err := s.ReplaceRecoveryCodes(ctx, u.ID, [][]byte{token.Hash("code-4")}, later); err != nil {
+			t.Fatal(err)
+		}
+		if used, _ := s.UseRecoveryCode(ctx, u.ID, token.Hash("code-4"), later); !used {
+			t.Fatal("recovery code not accepted")
+		}
+		issued(time.Time{}, false) // the last one is used
+	})
+	t.Run("session token rotation (BE-302)", func(t *testing.T) {
+		t.Parallel()
+		s, ctx := newWorld(t).s, t.Context()
+		var us [2]identity.User
+		for i := range us {
+			us[i] = contractUser(uuid.NewV7().String() + "@contract.test")
+			if err := s.InsertUser(ctx, us[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		u := us[0].ID
+		sess, ended := contractSession(u, contractBase), contractSession(u, contractBase)
+		for _, x := range []identity.Session{sess, ended} {
+			if err := s.InsertSession(ctx, x); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ok, err := s.RevokeSession(ctx, u, ended.ID, contractBase, identity.RevokeReplaced); !ok || err != nil {
+			t.Fatalf("RevokeSession = %v, %v", ok, err)
+		}
+		_, fresh, _ := token.New()
+		for name, c := range map[string]struct {
+			user, id uuid.UUID
+			old      []byte
+		}{
+			"another user's":     {us[1].ID, sess.ID, sess.TokenHash},
+			"an unknown session": {u, uuid.NewV7(), sess.TokenHash},
+			"an ended session":   {u, ended.ID, ended.TokenHash},
+			"another token":      {u, sess.ID, fresh},
+		} {
+			if ok, err := s.RotateSessionToken(ctx, c.user, c.id, c.old, fresh); ok || err != nil {
+				t.Fatalf("%s: RotateSessionToken = %v, %v; want no change", name, ok, err)
+			}
+		}
+		if ok, err := s.RotateSessionToken(ctx, u, sess.ID, sess.TokenHash, fresh); !ok || err != nil {
+			t.Fatalf("RotateSessionToken = %v, %v", ok, err)
+		}
+		if ok, _ := s.RotateSessionToken(ctx, u, sess.ID, sess.TokenHash, fresh); ok {
+			t.Fatal("the earlier token rotated the session again")
+		}
+		got, err := s.Session(ctx, sess.ID)
+		if err != nil || !bytes.Equal(got.TokenHash, fresh) || got.RevokedAt != nil || !got.AbsoluteExpiresAt.Equal(sess.AbsoluteExpiresAt) ||
+			!got.IdleExpiresAt.Equal(sess.IdleExpiresAt) {
+			t.Fatalf("after the rotation = %v, revoked %v, until %v", err, got.RevokedAt, got.AbsoluteExpiresAt)
+		}
+		if got, err = s.Session(ctx, ended.ID); err != nil || !bytes.Equal(got.TokenHash, ended.TokenHash) || got.RevokeReason != identity.RevokeReplaced {
+			t.Fatalf("the ended session = %v, %q", err, got.RevokeReason)
+		}
+		// Every other session of the account ends for the change.
+		if n, err := s.RevokeUserSessions(ctx, u, &ended.ID, contractBase, identity.RevokeMFAChange); err != nil || n != 1 {
+			t.Fatalf("RevokeUserSessions = %d, %v", n, err)
+		}
+		if got, err = s.Session(ctx, sess.ID); err != nil || got.RevokeReason != identity.RevokeMFAChange {
+			t.Fatalf("closed for %q, %v", got.RevokeReason, err)
 		}
 	})
 	t.Run("four-eyes account actions (06 H-47)", func(t *testing.T) {

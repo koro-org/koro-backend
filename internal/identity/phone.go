@@ -250,22 +250,32 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 // replaced; the SMS second step stays as it was, the open codes and the
 // password reset by SMS of the earlier number end). 422
 // identity.invalid_sms_code for any wrong, used or expired code; 409
-// identity.phone_taken when another account holds the number.
-func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, raw string) (PhoneView, error) {
+// identity.phone_taken when another account holds the number. Another number
+// under the SMS second step changes how the account signs in: every other
+// session closes and the current one gets a new token (renewSession).
+func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, raw string) (PhoneView, SessionRenewal, error) {
+	fail := func(err error) (PhoneView, SessionRenewal, error) { return PhoneView{}, SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityPhoneVerify, ownUser(a)); err != nil {
-		return PhoneView{}, err
+		return fail(err)
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return fail(err)
 	}
 	c, ok, err := s.matchSMSCode(ctx, a.UserID, SMSPhoneVerify, raw)
 	if err != nil {
-		return PhoneView{}, err
+		return fail(err)
 	}
 	if !ok {
 		if err := s.smsCodeDenied(ctx, authz.IdentityPhoneVerify, a.UserID, a, SMSPhoneVerify); err != nil {
-			return PhoneView{}, err
+			return fail(err)
 		}
-		return PhoneView{}, invalid(ErrInvalidSMSCode, "body.code", "is wrong, used or expired")
+		return fail(invalid(ErrInvalidSMSCode, "body.code", "is wrong, used or expired"))
 	}
-	var view PhoneView
+	var (
+		view    PhoneView
+		renewed SessionRenewal
+	)
 	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
 		// The account first, like every change of the number (whileProven).
 		if _, err := s.users().LockUser(ctx, a.UserID); err != nil {
@@ -306,124 +316,167 @@ func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, r
 			return err
 		}
 		view = phoneView(p, a)
+		meta := map[string]any{"phone_hint": view.Hint, "sms_code_id": c.ID.String(), "replaced": replaced}
+		if replaced && p.SMSMFAEnabledAt != nil {
+			if renewed, meta["sessions_revoked"], err = s.renewSession(ctx, mine, now); err != nil {
+				return err
+			}
+		}
 		s.notifyPhone(ctx, a.UserID, NoticePhoneVerified, view.Hint)
-		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneVerify, audit.Success, resourceUser, a.UserID, map[string]any{
-			"phone_hint": view.Hint, "sms_code_id": c.ID.String(), "replaced": replaced,
-		}).By(a))
+		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneVerify, audit.Success, resourceUser, a.UserID, meta).By(a))
 	})
 	if err != nil {
-		return PhoneView{}, err
+		return fail(err)
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "phone number verified", slog.String("user_id", a.UserID.String()))
-	return view, nil
+	return view, renewed, nil
 }
 
 // RemovePhone implements Service (removeMyPhone, R): the number goes, and
 // with it the SMS second step, the password reset by SMS and the open SMS
-// codes. phoneCode as in StartPhoneVerification.
-func (s *service) RemovePhone(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) error {
+// codes. phoneCode as in StartPhoneVerification. When the SMS second step was
+// on, every other session closes and the current one gets a new token
+// (renewSession).
+func (s *service) RemovePhone(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) (SessionRenewal, error) {
 	if err := authz.Can(ctx, a, authz.IdentityPhoneChange, ownUser(a)); err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	p, found, err := s.phones().Phone(ctx, a.UserID)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if !found {
-		return ErrPhoneNotVerified
+		return SessionRenewal{}, ErrPhoneNotVerified
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return SessionRenewal{}, err
 	}
 	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityPhoneChange, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPhoneChange, p, pr.kind, phoneCode)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
-	return s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
+	var renewed SessionRenewal
+	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
 			return err
+		}
+		// As it is under the lock: the step may have gone on since p was read.
+		if p, found, err = s.phones().Phone(ctx, a.UserID); err != nil {
+			return err
+		}
+		if !found {
+			return ErrPhoneNotVerified // removed meanwhile
+		}
+		if changeCode == uuid.Nil() && p.asksChangeCode(pr.kind) {
+			return ErrPhoneCodeRequired
 		}
 		if _, err := s.phones().DeletePhone(ctx, a.UserID); err != nil {
 			return err
 		}
-		if err := s.closeAllSMSCodes(ctx, a.UserID, s.now()); err != nil {
+		now := s.now()
+		if err := s.closeAllSMSCodes(ctx, a.UserID, now); err != nil {
 			return err
 		}
-		s.notifyPhone(ctx, a.UserID, NoticePhoneRemoved, MaskPhone(p.Number))
-		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneChange, audit.Success, resourceUser, a.UserID, withChangeCode(map[string]any{
+		meta := map[string]any{
 			audit.MetaReauth: pr.kind, "phone_hint": MaskPhone(p.Number), "removed": true, "sms_mfa_was_on": p.SMSMFAEnabledAt != nil,
 			"sms_reset_was_on": p.SMSResetEnabledAt != nil,
-		}, changeCode)).By(a))
+		}
+		if p.SMSMFAEnabledAt != nil {
+			if renewed, meta["sessions_revoked"], err = s.renewSession(ctx, mine, now); err != nil {
+				return err
+			}
+		}
+		s.notifyPhone(ctx, a.UserID, NoticePhoneRemoved, MaskPhone(p.Number))
+		return s.d.Audit.Log(ctx, event(authz.IdentityPhoneChange, audit.Success, resourceUser, a.UserID, withChangeCode(meta, changeCode)).By(a))
 	})
+	if err != nil {
+		return SessionRenewal{}, err
+	}
+	return renewed, nil
 }
 
 // EnableSMSMFA implements Service (enableSmsMfa, R): the SMS code becomes a
 // second step of the caller's sign-in. 409 identity.phone_not_verified
 // without a number, identity.sms_mfa_not_allowed for a holder of an MFA
 // role (k-sms); already on: nothing changes.
-func (s *service) EnableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof) error {
+func (s *service) EnableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof) (SessionRenewal, error) {
 	if err := authz.Can(ctx, a, authz.IdentitySmsMfaEnable, ownUser(a)); err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if err := s.smsReady(); err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	p, found, err := s.phones().Phone(ctx, a.UserID)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if !found {
-		return ErrPhoneNotVerified
+		return SessionRenewal{}, ErrPhoneNotVerified
 	}
 	// k-sms before the proof: it depends only on the caller's roles (like k1).
 	required, err := s.requiresMFA(ctx, a)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if required {
-		return ErrSMSMFANotAllowed
+		return SessionRenewal{}, ErrSMSMFANotAllowed
 	}
 	if p.SMSMFAEnabledAt != nil {
-		return nil
+		return SessionRenewal{}, nil
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return SessionRenewal{}, err
 	}
 	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsMfaEnable, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
-	return s.setSMSMFA(ctx, a, true, pr, p, uuid.Nil())
+	return s.setSMSMFA(ctx, a, true, pr, mine, p, uuid.Nil())
 }
 
 // DisableSMSMFA implements Service (disableSmsMfa, R): the SMS second step
 // goes off (the number stays); already off: nothing changes. phoneCode as in
 // StartPhoneVerification.
-func (s *service) DisableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) error {
+func (s *service) DisableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) (SessionRenewal, error) {
 	if err := authz.Can(ctx, a, authz.IdentitySmsMfaDisable, ownUser(a)); err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	p, found, err := s.phones().Phone(ctx, a.UserID)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	if !found || p.SMSMFAEnabledAt == nil {
-		return nil
+		return SessionRenewal{}, nil
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return SessionRenewal{}, err
 	}
 	pr, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySmsMfaDisable, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentitySmsMfaDisable, p, pr.kind, phoneCode)
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
-	return s.setSMSMFA(ctx, a, false, pr, p, changeCode)
+	return s.setSMSMFA(ctx, a, false, pr, mine, p, changeCode)
 }
 
 // setSMSMFA turns the SMS second step of the caller (number p) on or off,
 // notifies and audits it. Turning it on closes the password reset by SMS and
 // an open verification of a new number, which was started without the code
-// of the current number. changeCode is consumed, the nil UUID: none.
-func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr proven, p Phone, changeCode uuid.UUID) error {
+// of the current number. changeCode is consumed, the nil UUID: none. Every
+// session but the caller's (mine) closes and mine gets a new token
+// (renewSession); a step that another request already turned on or off
+// meanwhile stays as it is, and so do the sessions.
+func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr proven, mine Session, p Phone, changeCode uuid.UUID) (SessionRenewal, error) {
 	act, notice := authz.IdentitySmsMfaDisable, NoticeSMSMFADisabled
 	now := s.now()
 	var at *time.Time
@@ -431,7 +484,13 @@ func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr prov
 		act, notice, at = authz.IdentitySmsMfaEnable, NoticeSMSMFAEnabled, &now
 	}
 	hint := MaskPhone(p.Number)
+	var renewed SessionRenewal
 	err := s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
+		if cur, found, err := s.phones().Phone(ctx, a.UserID); err != nil {
+			return err
+		} else if found && (cur.SMSMFAEnabledAt != nil) == on {
+			return nil
+		}
 		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
 			return err
 		}
@@ -450,15 +509,19 @@ func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr prov
 		if !changed {
 			return ErrPhoneNotVerified // removed meanwhile
 		}
+		var n int
+		if renewed, n, err = s.renewSession(ctx, mine, now); err != nil {
+			return err
+		}
 		s.notifyPhone(ctx, a.UserID, notice, hint)
 		return s.d.Audit.Log(ctx, event(act, audit.Success, resourceUser, a.UserID, withChangeCode(
-			map[string]any{audit.MetaReauth: pr.kind, "phone_hint": hint}, changeCode)).By(a))
+			map[string]any{audit.MetaReauth: pr.kind, "phone_hint": hint, "sessions_revoked": n}, changeCode)).By(a))
 	})
 	if err != nil {
-		return err
+		return SessionRenewal{}, err
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "SMS second step changed", slog.String("user_id", a.UserID.String()), slog.Bool("on", on))
-	return nil
+	return renewed, nil
 }
 
 // notifyPhone enqueues a phone notice after the transaction commits

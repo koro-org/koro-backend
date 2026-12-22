@@ -65,11 +65,16 @@ func TestCompleteMFALogin_EndsWithThePassword(t *testing.T) {
 				t.Fatal(err)
 			}
 			reset(t, e) // the holder sets the account up again, all within the challenge's lifetime
+			res, err := e.svc.CreateSession(t.Context(), authz.Anonymous(), identity.Login{Email: address, Password: otherPassword, Client: identity.ClientWeb})
+			if err != nil || res.MFARequired {
+				t.Fatalf("sign-in after the promotion = %+v, %v", res, err)
+			}
+			a.SessionID = res.Session.ID
 			enr, err := e.svc.EnrollTOTP(t.Context(), a, identity.ReauthProof{Password: otherPassword})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), identity.ReauthProof{Password: otherPassword}); err != nil {
+			if _, _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), identity.ReauthProof{Password: otherPassword}); err != nil {
 				t.Fatal(err)
 			}
 			return enr.Secret

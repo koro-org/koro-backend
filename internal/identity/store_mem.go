@@ -41,9 +41,10 @@ type MemStore struct {
 }
 
 type memRecovery struct {
-	userID uuid.UUID
-	hash   []byte
-	usedAt *time.Time
+	userID    uuid.UUID
+	hash      []byte
+	usedAt    *time.Time
+	createdAt time.Time
 }
 
 // NewMemStore returns an empty in-memory store; now stamps created_at and
@@ -877,6 +878,22 @@ func (m *MemStore) MarkSessionMFA(_ context.Context, userID, id uuid.UUID, at ti
 	return true, nil
 }
 
+// RotateSessionToken implements Store.
+func (m *MemStore) RotateSessionToken(_ context.Context, userID, id uuid.UUID, old, hash []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(hash) != 32 {
+		return false, fmt.Errorf("%w: sessions", errMemCheck)
+	}
+	s, ok := m.sessions[id]
+	if !ok || s.UserID != userID || s.RevokedAt != nil || !bytes.Equal(s.TokenHash, old) {
+		return false, nil
+	}
+	s.TokenHash = bytes.Clone(hash)
+	m.sessions[id] = s
+	return true, nil
+}
+
 // TOTP implements Store.
 func (m *MemStore) TOTP(_ context.Context, userID uuid.UUID) (TOTP, bool, error) {
 	m.mu.Lock()
@@ -942,7 +959,7 @@ func (m *MemStore) DeleteTOTP(_ context.Context, userID uuid.UUID) (int, error) 
 }
 
 // ReplaceRecoveryCodes implements Store.
-func (m *MemStore) ReplaceRecoveryCodes(_ context.Context, userID uuid.UUID, hashes [][]byte, _ time.Time) error {
+func (m *MemStore) ReplaceRecoveryCodes(_ context.Context, userID uuid.UUID, hashes [][]byte, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, r := range m.recovery {
@@ -959,7 +976,7 @@ func (m *MemStore) ReplaceRecoveryCodes(_ context.Context, userID uuid.UUID, has
 				return errors.New("identity memstore: mfa_recovery_codes_code_hash_uq")
 			}
 		}
-		m.recovery[uuid.NewV7()] = memRecovery{userID: userID, hash: bytes.Clone(h)}
+		m.recovery[uuid.NewV7()] = memRecovery{userID: userID, hash: bytes.Clone(h), createdAt: at}
 	}
 	return nil
 }
@@ -989,6 +1006,18 @@ func (m *MemStore) RecoveryCodesLeft(_ context.Context, userID uuid.UUID) (int, 
 		}
 	}
 	return n, nil
+}
+
+// RecoveryCodesIssuedAt implements Store.
+func (m *MemStore) RecoveryCodesIssuedAt(_ context.Context, userID uuid.UUID) (time.Time, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.recovery {
+		if r.userID == userID && r.usedAt == nil {
+			return r.createdAt, true, nil
+		}
+	}
+	return time.Time{}, false, nil
 }
 
 // DeleteRecoveryCodes implements Store.

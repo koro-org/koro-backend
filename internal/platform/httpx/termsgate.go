@@ -75,11 +75,13 @@ var termsExemptOperations = map[string]string{
 	"acceptTerms": "POST " + APIPrefix + "/me/terms-acceptances",
 
 	// Leaving: a user who does not accept the new terms can always end the
-	// session (logout, another device's session). deleteMyPushToken is the
+	// session (logout, another device's session, all the other ones: BE-302).
+	// deleteMyPushToken is the
 	// mobile logout's first step: the device stops receiving pushes.
-	"deleteCurrentSession": "DELETE " + APIPrefix + "/auth/sessions/current",
-	"revokeMySession":      "DELETE " + APIPrefix + "/me/sessions/{session_id}",
-	"deleteMyPushToken":    "DELETE " + APIPrefix + "/me/push-tokens/{push_token_id}",
+	"deleteCurrentSession":  "DELETE " + APIPrefix + "/auth/sessions/current",
+	"revokeMySession":       "DELETE " + APIPrefix + "/me/sessions/{session_id}",
+	"revokeMyOtherSessions": "POST " + APIPrefix + "/me/sessions/revoke-others",
+	"deleteMyPushToken":     "DELETE " + APIPrefix + "/me/push-tokens/{push_token_id}",
 
 	// Account security (05 §14, 03 §6.4): step-up, the second factor, the
 	// password and the address an account is recovered with. Securing a

@@ -192,7 +192,7 @@ func TestPasswordResetSMS_GrantEndsWithTheReset(t *testing.T) {
 			e.verifiedPhone(t, f, a, testPhone2)
 		}},
 		{"the SMS second step on", func(t *testing.T, e *env, _ *smsfake.Fake, a authz.Actor, _ string) {
-			if err := e.svc.EnableSMSMFA(t.Context(), a, pwProof); err != nil {
+			if _, err := e.svc.EnableSMSMFA(t.Context(), a, pwProof); err != nil {
 				t.Fatal(err)
 			}
 		}},

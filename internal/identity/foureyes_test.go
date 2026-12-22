@@ -33,15 +33,15 @@ func TestEnrollTotp_RequiresPasswordReauth(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := totpCode(t, enr.Secret, e.clk.Now())
-	_, err = e.svc.ConfirmTOTP(ctx, a, code, identity.ReauthProof{})
+	_, _, err = e.svc.ConfirmTOTP(ctx, a, code, identity.ReauthProof{})
 	problemtest.WantErr(t, err, identity.ErrReauthRequired)
-	_, err = e.svc.ConfirmTOTP(ctx, a, code, identity.ReauthProof{Password: "Yanlis-Parola-Deneme-1"})
+	_, _, err = e.svc.ConfirmTOTP(ctx, a, code, identity.ReauthProof{Password: "Yanlis-Parola-Deneme-1"})
 	problemtest.WantErr(t, err, identity.ErrReauthFailed)
 	wantStatus(t, err, http.StatusForbidden)
 	if cur, _ := e.store.User(ctx, u.ID); cur.MFAEnabled {
 		t.Fatal("MFA turned on without the password")
 	}
-	if _, err := e.svc.ConfirmTOTP(ctx, a, code, pwProof); err != nil {
+	if _, _, err := e.svc.ConfirmTOTP(ctx, a, code, pwProof); err != nil {
 		t.Fatalf("confirm with the password: %v", err)
 	}
 	for _, act := range []string{string(authz.IdentityMfaEnroll), string(authz.IdentityMfaConfirm)} {
@@ -52,14 +52,14 @@ func TestEnrollTotp_RequiresPasswordReauth(t *testing.T) {
 	}
 	// Turning it off and new recovery codes need the TOTP proof (R).
 	a.MFAVerified = true
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a, identity.ReauthProof{}), identity.ErrReauthRequired)
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a, pwProof), identity.ErrReauthRequired)
-	_, err = e.svc.RegenerateRecoveryCodes(ctx, a, pwProof)
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a, identity.ReauthProof{})), identity.ErrReauthRequired)
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a, pwProof)), identity.ErrReauthRequired)
+	_, _, err = e.svc.RegenerateRecoveryCodes(ctx, a, pwProof)
 	problemtest.WantErr(t, err, identity.ErrReauthRequired)
-	if _, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, enr.Secret)}); err != nil {
+	if _, _, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, enr.Secret)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.DisableTOTP(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, enr.Secret)}); err != nil {
+	if _, err := e.svc.DisableTOTP(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, enr.Secret)}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -736,6 +736,18 @@ func (s gormStore) MarkSessionMFA(ctx context.Context, userID, id uuid.UUID, at 
 	return res.RowsAffected == 1, nil
 }
 
+// RotateSessionToken implements Store.
+//
+// cross-org: sessions belong to a user, not an org.
+func (s gormStore) RotateSessionToken(ctx context.Context, userID, id uuid.UUID, old, hash []byte) (bool, error) {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE sessions SET token_hash = ?
+		WHERE id = ? AND user_id = ? AND token_hash = ? AND revoked_at IS NULL`, hash, id, userID, old)
+	if res.Error != nil {
+		return false, fmt.Errorf("identity: rotate session: %w", db.Translate(res.Error))
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // TOTP implements Store.
 //
 // cross-org: MFA secrets belong to a user, not an org.
@@ -847,6 +859,21 @@ func (s gormStore) RecoveryCodesLeft(ctx context.Context, userID uuid.UUID) (int
 		return 0, fmt.Errorf("identity: recovery codes left: %w", err)
 	}
 	return int(n), nil
+}
+
+// RecoveryCodesIssuedAt implements Store (mfa_recovery_codes_user_idx).
+//
+// cross-org: recovery codes belong to a user, not an org.
+func (s gormStore) RecoveryCodesIssuedAt(ctx context.Context, userID uuid.UUID) (time.Time, bool, error) {
+	var at []time.Time
+	err := db.Conn(ctx, s.orm).Raw(`SELECT created_at FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL LIMIT 1`, userID).Scan(&at).Error
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("identity: recovery codes issued: %w", err)
+	}
+	if len(at) == 0 {
+		return time.Time{}, false, nil
+	}
+	return at[0].UTC(), true, nil
 }
 
 // DeleteRecoveryCodes implements Store.

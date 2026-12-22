@@ -423,7 +423,7 @@ func TestMFA_OnPostgres(t *testing.T) {
 	if n := p.count(t, `SELECT count(*) FROM mfa_totp WHERE user_id = $1 AND position(convert_to($2, 'UTF8') in secret_enc) = 0`, u.UserID, enr.Secret); n != 1 {
 		t.Fatal("the TOTP secret is stored in clear")
 	}
-	if _, err := svc.ConfirmTOTP(ctx, u, totpCode(t, enr.Secret, p.clk.Now()), identity.ReauthProof{Password: goodPassword}); err != nil {
+	if _, _, err := svc.ConfirmTOTP(ctx, u, totpCode(t, enr.Secret, p.clk.Now()), identity.ReauthProof{Password: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	if n := p.count(t, `SELECT count(*) FROM mfa_recovery_codes WHERE user_id = $1 AND used_at IS NULL`, u.UserID); n != 10 {

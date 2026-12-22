@@ -109,8 +109,7 @@ func newCommerce(t *testing.T, overrides ...map[string]string) *commerceEnv {
 	e.finA, e.finATOTP = e.privileged(seed.FinanceEmail1)
 	e.finB, e.finBTOTP = e.privileged(seed.FinanceEmail2)
 	e.admin, _ = e.privileged(seed.AdminEmail1)
-	e.buyer = e.c.login(seed.CompanyEmail, demoPassword)
-	e.buyerTOTP = e.c.enrolTOTP(e.buyer, demoPassword)
+	e.buyer, e.buyerTOTP = e.c.enrolTOTP(e.c.login(seed.CompanyEmail, demoPassword), demoPassword)
 	e.clubToken = e.c.login(seed.ClubAdminEmail, demoPassword)
 	// H-39: a platform admin's global role is distinct from membership of
 	// Koro's seller organization. Native offerings require both.
@@ -166,8 +165,7 @@ func (e *commerceEnv) privileged(email string) (string, *authenticator) {
 		e.t.Fatal("password reset mail has no link token")
 	}
 	e.c.do(http.MethodPost, "/api/v1/auth/password-resets/confirm", "", map[string]any{"token": match[1], "new_password": demoPassword}, nil, http.StatusNoContent)
-	token := e.c.login(email, demoPassword)
-	return token, e.c.enrolTOTP(token, demoPassword)
+	return e.c.enrolTOTP(e.c.login(email, demoPassword), demoPassword)
 }
 
 // Only prerequisite legal identity is fixture SQL. Catalog, orders, payments,

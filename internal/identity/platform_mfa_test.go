@@ -34,8 +34,8 @@ func TestDisableTotp_PlatformMFAOptional(t *testing.T) { //nolint:paralleltest /
 	staff := a
 	staff.PlatformRoles = []authz.PlatformRole{authz.PlatformSupport}
 	staff.MFAVerified = false
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, staff, identity.ReauthProof{Password: goodPassword}), identity.ErrReauthRequired)
-	if err := e.svc.DisableTOTP(ctx, staff, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)}); err != nil {
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, staff, identity.ReauthProof{Password: goodPassword})), identity.ErrReauthRequired)
+	if _, err := e.svc.DisableTOTP(ctx, staff, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)}); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	ev := e.audit.of(string(authz.IdentityMfaDisable))
@@ -46,7 +46,7 @@ func TestDisableTotp_PlatformMFAOptional(t *testing.T) { //nolint:paralleltest /
 
 	u2, a2, secret2, _ := e.mfaUser(t, "companyadmin@example.com")
 	e.members[u2.ID] = []authz.Membership{{OrgID: uuid.NewV7(), OrgKind: authz.OrgCompany, Role: authz.MemberCompanyAdmin}}
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{TOTPCode: e.nextCode(t, secret2)}), identity.ErrMFARequiredByRole)
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a2, identity.ReauthProof{TOTPCode: e.nextCode(t, secret2)})), identity.ErrMFARequiredByRole)
 }
 
 // TestSMSMFA_PlatformMFAOptional (BE-236): k-sms refuses the SMS second
@@ -58,11 +58,11 @@ func TestSMSMFA_PlatformMFAOptional(t *testing.T) { //nolint:paralleltest // tog
 	_, a := e.login(t, "staff@example.com", identity.ClientWeb)
 	a.PlatformRoles = []authz.PlatformRole{authz.PlatformSupport}
 	e.verifiedPhone(t, f, a, testPhone)
-	problemtest.WantErr(t, e.svc.EnableSMSMFA(ctx, a, pwProof), identity.ErrSMSMFANotAllowed)
+	problemtest.WantErr(t, renewErr(e.svc.EnableSMSMFA(ctx, a, pwProof)), identity.ErrSMSMFANotAllowed)
 
 	platformMFAOff(t)
-	problemtest.WantErr(t, e.svc.EnableSMSMFA(ctx, a, identity.ReauthProof{}), identity.ErrReauthRequired)
-	if err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
+	problemtest.WantErr(t, renewErr(e.svc.EnableSMSMFA(ctx, a, identity.ReauthProof{})), identity.ErrReauthRequired)
+	if _, err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 }
@@ -80,7 +80,7 @@ func TestOrgMFAOptional_AccountRulesStay(t *testing.T) { //nolint:paralleltest /
 
 	u, a, secret, _ := e.mfaUser(t, "owner@example.com")
 	e.members[u.ID] = company
-	problemtest.WantErr(t, e.svc.DisableTOTP(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)}), identity.ErrMFARequiredByRole)
+	problemtest.WantErr(t, renewErr(e.svc.DisableTOTP(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})), identity.ErrMFARequiredByRole)
 
 	u2 := e.activeUser(t, "owner2@example.com")
 	e.members[u2.ID] = company
@@ -89,5 +89,5 @@ func TestOrgMFAOptional_AccountRulesStay(t *testing.T) { //nolint:paralleltest /
 		t.Fatalf("idle lifetime = %s, want 30m", idle)
 	}
 	e.verifiedPhone(t, f, a2, testPhone)
-	problemtest.WantErr(t, e.svc.EnableSMSMFA(ctx, a2, pwProof), identity.ErrSMSMFANotAllowed)
+	problemtest.WantErr(t, renewErr(e.svc.EnableSMSMFA(ctx, a2, pwProof)), identity.ErrSMSMFANotAllowed)
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"koro/db/seed"
+	"koro/internal/identity"
 	"koro/internal/platform/storage/storagetest"
 	"koro/internal/platform/testutil"
 )
@@ -145,10 +146,8 @@ func TestSmoke_ClubFirstPilotFlow(t *testing.T) {
 	c.do(http.MethodPost, "/api/v1/auth/password-resets", "", map[string]any{"email": seed.DPOEmail}, nil, http.StatusAccepted)
 	c.do(http.MethodPost, "/api/v1/auth/password-resets/confirm", "", map[string]any{"token": mail.token(seed.DPOEmail),
 		"new_password": demoPassword}, nil, http.StatusNoContent)
-	dpo := c.login(seed.DPOEmail, demoPassword)
-	dpoTOTP := c.enrolTOTP(dpo, demoPassword)
-	owner := c.login(seed.CompanyEmail, demoPassword)
-	c.enrolTOTP(owner, demoPassword)
+	dpo, dpoTOTP := c.enrolTOTP(c.login(seed.DPOEmail, demoPassword), demoPassword)
+	owner, _ := c.enrolTOTP(c.login(seed.CompanyEmail, demoPassword), demoPassword)
 
 	// --- 1. registration → e-mail → .edu.tr verification → club ---
 	const studentEmail, studentPassword = "yeni.ogrenci@example.test", "Koro-Duman-Testi-2026!"
@@ -564,16 +563,20 @@ func (c *smokeClient) fetch(u string) []byte {
 }
 
 // enrolTOTP turns MFA on for the session's account (enrolTotp +
-// confirmTotp: the session becomes MFA-verified) and returns the
-// authenticator for later re-authentications.
-func (c *smokeClient) enrolTOTP(token, password string) *authenticator {
+// confirmTotp: the session becomes MFA-verified) and returns the session's
+// new token (BE-302) and the authenticator for later re-authentications.
+func (c *smokeClient) enrolTOTP(token, password string) (string, *authenticator) {
 	c.t.Helper()
 	enr := c.do(http.MethodPost, "/api/v1/me/mfa/totp", token, map[string]any{"reauth": map[string]any{"password": password}},
 		nil, http.StatusOK)
 	a := &authenticator{t: c.t, secret: enr["secret_base32"].(string)}
-	c.do(http.MethodPost, "/api/v1/me/mfa/totp/confirm", token, map[string]any{"code": a.code(),
+	_, h := c.doH(http.MethodPost, "/api/v1/me/mfa/totp/confirm", token, map[string]any{"code": a.code(),
 		"reauth": map[string]any{"password": password}}, nil, http.StatusOK)
-	return a
+	renewed := h.Get(identity.HeaderSessionToken)
+	if renewed == "" {
+		c.t.Fatal("confirmTotp did not renew the session's token")
+	}
+	return renewed, a
 }
 
 // authenticator computes TOTP codes (RFC 6238: SHA1, 6 digits, 30 s). The

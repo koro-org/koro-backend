@@ -97,7 +97,7 @@ func (e *env) verifiedPhone(t *testing.T, f *smsfake.Fake, a authz.Actor, number
 		t.Fatalf("StartPhoneVerification: %v", err)
 	}
 	e.sendSMS(t)
-	if _, err := e.svc.ConfirmPhoneVerification(t.Context(), a, lastSMSCode(t, f, number)); err != nil {
+	if _, _, err := e.svc.ConfirmPhoneVerification(t.Context(), a, lastSMSCode(t, f, number)); err != nil {
 		t.Fatalf("ConfirmPhoneVerification: %v", err)
 	}
 }
@@ -136,12 +136,12 @@ func TestPhone_VerifyWithSMSCode(t *testing.T) {
 		t.Fatalf("SMS text %q", m.Text)
 	}
 	wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1_000_000)
-	_, err = e.svc.ConfirmPhoneVerification(ctx, a, wrong)
+	_, _, err = e.svc.ConfirmPhoneVerification(ctx, a, wrong)
 	problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 	if d := e.audit.of(string(authz.IdentityPhoneVerify)); len(d) != 1 || d[0].Outcome != audit.Denied || d[0].Reason != "invalid_sms_code" {
 		t.Fatalf("denied records %+v", d)
 	}
-	v, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
+	v, _, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
 	if err != nil || v.Hint != "***01" || v.SMSMFAEnabled {
 		t.Fatalf("Confirm = %+v, %v", v, err)
 	}
@@ -150,7 +150,7 @@ func TestPhone_VerifyWithSMSCode(t *testing.T) {
 		t.Fatalf("Me = %+v, %v", me.Phone, err)
 	}
 	// Single use.
-	_, err = e.svc.ConfirmPhoneVerification(ctx, a, code)
+	_, _, err = e.svc.ConfirmPhoneVerification(ctx, a, code)
 	problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 	// The notice (masked number) and no full number or code in any audit record.
 	e.runNotices(t)
@@ -212,7 +212,7 @@ func TestPhone_StartRules(t *testing.T) {
 	_, b := off.login(t, "off@example.com", identity.ClientWeb)
 	_, err = off.svc.StartPhoneVerification(ctx, b, testPhone, pwProof, "")
 	problemtest.WantErr(t, err, identity.ErrSMSUnavailable)
-	problemtest.WantErr(t, off.svc.EnableSMSMFA(ctx, b, pwProof), identity.ErrSMSUnavailable)
+	problemtest.WantErr(t, renewErr(off.svc.EnableSMSMFA(ctx, b, pwProof)), identity.ErrSMSUnavailable)
 }
 
 // TestPhone_TakenNumberToldOnlyAtConfirm: starting with another account's
@@ -230,7 +230,7 @@ func TestPhone_TakenNumberToldOnlyAtConfirm(t *testing.T) {
 		t.Fatalf("start with a taken number = %v, want the same answer", err)
 	}
 	e.sendSMS(t)
-	_, err := e.svc.ConfirmPhoneVerification(t.Context(), b, lastSMSCode(t, f, testPhone))
+	_, _, err := e.svc.ConfirmPhoneVerification(t.Context(), b, lastSMSCode(t, f, testPhone))
 	problemtest.WantErr(t, err, identity.ErrPhoneTaken)
 }
 
@@ -254,25 +254,25 @@ func TestSMSCode_AttemptsAndExpiry(t *testing.T) {
 	}
 	code := start()
 	for range 5 {
-		_, err := e.svc.ConfirmPhoneVerification(ctx, a, "000000")
+		_, _, err := e.svc.ConfirmPhoneVerification(ctx, a, "000000")
 		problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 	}
 	if code != "000000" {
-		_, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
+		_, _, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
 		problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 	}
 	old := start()
 	code = start()
 	if old != code {
-		_, err := e.svc.ConfirmPhoneVerification(ctx, a, old)
+		_, _, err := e.svc.ConfirmPhoneVerification(ctx, a, old)
 		problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 	}
 	e.clk.Advance(10 * time.Minute)
-	_, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
+	_, _, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
 	problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 	e.clk.Advance(24 * time.Hour) // the daily limit of a new number
 	code = start()
-	if _, err := e.svc.ConfirmPhoneVerification(ctx, a, code[:3]+" "+code[3:]); err != nil {
+	if _, _, err := e.svc.ConfirmPhoneVerification(ctx, a, code[:3]+" "+code[3:]); err != nil {
 		t.Fatalf("a spaced code: %v", err)
 	}
 }
@@ -286,18 +286,18 @@ func TestSMSMFA_RefusedForMFARoles(t *testing.T) {
 	ctx := t.Context()
 	e.activeUser(t, "member@example.com")
 	_, a := e.login(t, "member@example.com", identity.ClientWeb)
-	problemtest.WantErr(t, e.svc.EnableSMSMFA(ctx, a, pwProof), identity.ErrPhoneNotVerified)
+	problemtest.WantErr(t, renewErr(e.svc.EnableSMSMFA(ctx, a, pwProof)), identity.ErrPhoneNotVerified)
 	e.verifiedPhone(t, f, a, testPhone)
-	if err := e.svc.EnableSMSMFA(ctx, a, identity.ReauthProof{}); !errors.Is(err, identity.ErrReauthRequired) {
+	if _, err := e.svc.EnableSMSMFA(ctx, a, identity.ReauthProof{}); !errors.Is(err, identity.ErrReauthRequired) {
 		t.Fatalf("enable without proof = %v", err)
 	}
-	if err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
+	if _, err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
 		t.Fatal(err)
 	}
 	if me, _ := e.svc.Me(ctx, a); me.Phone == nil || !me.Phone.SMSMFAEnabled {
 		t.Fatalf("Me.Phone = %+v", me.Phone)
 	}
-	if err := e.svc.DisableSMSMFA(ctx, a, pwProof, e.changeCode(t, f, a, testPhone)); err != nil {
+	if _, err := e.svc.DisableSMSMFA(ctx, a, pwProof, e.changeCode(t, f, a, testPhone)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -306,7 +306,7 @@ func TestSMSMFA_RefusedForMFARoles(t *testing.T) {
 	_, b := e.login(t, "owner@example.com", identity.ClientWeb)
 	b.Memberships = e.members[admin.ID]
 	e.verifiedPhone(t, f, b, testPhone2)
-	problemtest.WantErr(t, e.svc.EnableSMSMFA(ctx, b, identity.ReauthProof{}), identity.ErrSMSMFANotAllowed)
+	problemtest.WantErr(t, renewErr(e.svc.EnableSMSMFA(ctx, b, identity.ReauthProof{})), identity.ErrSMSMFANotAllowed)
 }
 
 // smsMFAUser is an active account with a verified number and the SMS second
@@ -316,7 +316,7 @@ func (e *env) smsMFAUser(t *testing.T, f *smsfake.Fake, email, number string) id
 	u := e.activeUser(t, email)
 	_, a := e.login(t, email, identity.ClientWeb)
 	e.verifiedPhone(t, f, a, number)
-	if err := e.svc.EnableSMSMFA(t.Context(), a, pwProof); err != nil {
+	if _, err := e.svc.EnableSMSMFA(t.Context(), a, pwProof); err != nil {
 		t.Fatal(err)
 	}
 	return u
@@ -578,11 +578,11 @@ func TestPhone_RemoveAndPrivacy(t *testing.T) {
 
 	v := e.smsMFAUser(t, f, "remove@example.com", testPhone2)
 	_, a := e.login2(t, f, "remove@example.com")
-	problemtest.WantErr(t, e.svc.RemovePhone(ctx, a, identity.ReauthProof{}, ""), identity.ErrReauthRequired)
-	if err := e.svc.RemovePhone(ctx, a, pwProof, e.changeCode(t, f, a, testPhone2)); err != nil {
+	problemtest.WantErr(t, renewErr(e.svc.RemovePhone(ctx, a, identity.ReauthProof{}, "")), identity.ErrReauthRequired)
+	if _, err := e.svc.RemovePhone(ctx, a, pwProof, e.changeCode(t, f, a, testPhone2)); err != nil {
 		t.Fatal(err)
 	}
-	problemtest.WantErr(t, e.svc.RemovePhone(ctx, a, pwProof, ""), identity.ErrPhoneNotVerified)
+	problemtest.WantErr(t, renewErr(e.svc.RemovePhone(ctx, a, pwProof, "")), identity.ErrPhoneNotVerified)
 	res, err := e.svc.CreateSession(ctx, authz.Anonymous(), identity.Login{Email: "remove@example.com", Password: goodPassword})
 	if err != nil || res.MFARequired || res.Session.UserID != v.ID {
 		t.Fatalf("login after removing the number = %+v, %v", res, err)

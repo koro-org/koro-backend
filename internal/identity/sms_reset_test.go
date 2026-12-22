@@ -396,7 +396,7 @@ func TestSMSReset_NotNextToTheSMSSecondStep(t *testing.T) {
 	}
 
 	u, b := e.smsResetUser(t, f, "both@example.com", testPhone2)
-	if err := e.svc.EnableSMSMFA(ctx, b, pwProof); err != nil {
+	if _, err := e.svc.EnableSMSMFA(ctx, b, pwProof); err != nil {
 		t.Fatal(err)
 	}
 	p, _, _ := e.store.Phone(ctx, u.ID)
@@ -411,7 +411,7 @@ func TestSMSReset_NotNextToTheSMSSecondStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.sendSMS(t)
-	if err := e.svc.DisableSMSMFA(ctx, b, pwProof, lastSMSCode(t, f, testPhone2)); err != nil {
+	if _, err := e.svc.DisableSMSMFA(ctx, b, pwProof, lastSMSCode(t, f, testPhone2)); err != nil {
 		t.Fatal(err)
 	}
 	if p, _, _ := e.store.Phone(ctx, u.ID); p.SMSResetEnabledAt != nil {
@@ -566,8 +566,8 @@ func TestPhoneChange_TakesTheCodeOfTheCurrentNumber(t *testing.T) {
 	_, a := e.login2(t, f, "change@example.com")
 	for name, err := range map[string]error{
 		"start":   func() error { _, err := e.svc.StartPhoneVerification(ctx, a, testPhone2, pwProof, ""); return err }(),
-		"remove":  e.svc.RemovePhone(ctx, a, pwProof, ""),
-		"disable": e.svc.DisableSMSMFA(ctx, a, pwProof, ""),
+		"remove":  renewErr(e.svc.RemovePhone(ctx, a, pwProof, "")),
+		"disable": renewErr(e.svc.DisableSMSMFA(ctx, a, pwProof, "")),
 	} {
 		if !errors.Is(err, identity.ErrPhoneCodeRequired) {
 			t.Fatalf("%s without the code = %v", name, err)
@@ -613,7 +613,7 @@ func TestPhoneChange_TakesTheCodeOfTheCurrentNumber(t *testing.T) {
 	if p, _, _ := e.store.Phone(ctx, u.ID); p.Number != testPhone {
 		t.Fatalf("number before the confirmation %s", identity.MaskPhone(p.Number))
 	}
-	v, err := e.svc.ConfirmPhoneVerification(ctx, a, lastSMSCode(t, f, testPhone2))
+	v, _, err := e.svc.ConfirmPhoneVerification(ctx, a, lastSMSCode(t, f, testPhone2))
 	if err != nil || !v.SMSMFAEnabled || v.Hint != "***02" {
 		t.Fatalf("Confirm = %+v, %v", v, err)
 	}
@@ -630,8 +630,8 @@ func TestPhoneChange_RemoveAndDisableTakeTheCode(t *testing.T) {
 	ctx := t.Context()
 	u := e.smsMFAUser(t, f, "off.step@example.com", testPhone)
 	_, a := e.login2(t, f, "off.step@example.com")
-	problemtest.WantErr(t, e.svc.DisableSMSMFA(ctx, a, pwProof, "000000"), identity.ErrInvalidSMSCode)
-	if err := e.svc.DisableSMSMFA(ctx, a, pwProof, e.changeCode(t, f, a, testPhone)); err != nil {
+	problemtest.WantErr(t, renewErr(e.svc.DisableSMSMFA(ctx, a, pwProof, "000000")), identity.ErrInvalidSMSCode)
+	if _, err := e.svc.DisableSMSMFA(ctx, a, pwProof, e.changeCode(t, f, a, testPhone)); err != nil {
 		t.Fatal(err)
 	}
 	if p, _, _ := e.store.Phone(ctx, u.ID); p.SMSMFAEnabledAt != nil || p.Number != testPhone {
@@ -644,7 +644,7 @@ func TestPhoneChange_RemoveAndDisableTakeTheCode(t *testing.T) {
 
 	v := e.smsMFAUser(t, f, "remove.step@example.com", testPhone2)
 	_, b := e.login2(t, f, "remove.step@example.com")
-	if err := e.svc.RemovePhone(ctx, b, pwProof, e.changeCode(t, f, b, testPhone2)); err != nil {
+	if _, err := e.svc.RemovePhone(ctx, b, pwProof, e.changeCode(t, f, b, testPhone2)); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := e.store.Phone(ctx, v.ID); found {
@@ -665,7 +665,7 @@ func TestPhoneChange_TOTPProofIsEnough(t *testing.T) {
 	_, err := e.svc.SendPhoneChangeCode(ctx, a, identity.ReauthProof{TOTPCode: totpCode(t, secret, e.clk.Now())})
 	problemtest.WantErr(t, err, identity.ErrPhoneCodeNotRequired)
 	e.clk.Advance(time.Minute)
-	if err := e.svc.DisableSMSMFA(ctx, a, identity.ReauthProof{TOTPCode: totpCode(t, secret, e.clk.Now())}, ""); err != nil {
+	if _, err := e.svc.DisableSMSMFA(ctx, a, identity.ReauthProof{TOTPCode: totpCode(t, secret, e.clk.Now())}, ""); err != nil {
 		t.Fatalf("disable with a TOTP proof = %v", err)
 	}
 	if p, _, _ := e.store.Phone(ctx, u.ID); p.SMSMFAEnabledAt != nil {
@@ -694,7 +694,7 @@ func TestPhoneChange_NoCodeWithoutTheStep(t *testing.T) {
 	if _, err := e.svc.StartPhoneVerification(ctx, a, testPhone2, pwProof, ""); err != nil {
 		t.Fatalf("start with the step off = %v", err)
 	}
-	if err := e.svc.RemovePhone(ctx, a, pwProof, ""); err != nil {
+	if _, err := e.svc.RemovePhone(ctx, a, pwProof, ""); err != nil {
 		t.Fatalf("remove with the step off = %v", err)
 	}
 }
@@ -713,7 +713,7 @@ func TestPhoneChange_CodeOfAnotherNumberRefused(t *testing.T) {
 	if err := e.store.PutPhone(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	problemtest.WantErr(t, e.svc.DisableSMSMFA(ctx, a, pwProof, code), identity.ErrInvalidSMSCode)
+	problemtest.WantErr(t, renewErr(e.svc.DisableSMSMFA(ctx, a, pwProof, code)), identity.ErrInvalidSMSCode)
 }
 
 // TestPhoneChange_StepOnEndsAnOpenVerification: a verification started with the
@@ -730,10 +730,10 @@ func TestPhoneChange_StepOnEndsAnOpenVerification(t *testing.T) {
 	}
 	e.sendSMS(t)
 	code := lastSMSCode(t, f, testPhone2)
-	if err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
+	if _, err := e.svc.EnableSMSMFA(ctx, a, pwProof); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
+	_, _, err := e.svc.ConfirmPhoneVerification(ctx, a, code)
 	problemtest.WantErr(t, err, identity.ErrInvalidSMSCode)
 }
 

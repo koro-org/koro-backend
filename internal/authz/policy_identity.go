@@ -15,6 +15,7 @@ package authz
 //	identity.session.delete_current        O
 //	identity.session.list_own              O
 //	identity.session.revoke_own            O (another user's session → 404)
+//	identity.session.revoke_others         O · R (every session but the current one)
 //	identity.account.read_own              O
 //	identity.account.update_own            O
 //	identity.password.change               O · R (re-authentication in the service)
@@ -69,7 +70,7 @@ func identityPolicy() Policy {
 			case IdentityAccountRegister, IdentitySessionCreate, IdentityEmailVerify, IdentityEmailResendVerification,
 				IdentityPasswordResetRequest, IdentityPasswordReset, IdentityEmailChangeConfirm:
 				return r.Type == TypeUser
-			case IdentitySessionDeleteCurrent, IdentitySessionListOwn, IdentitySessionRevokeOwn:
+			case IdentitySessionDeleteCurrent, IdentitySessionListOwn, IdentitySessionRevokeOwn, IdentitySessionRevokeOthers:
 				return r.Type == TypeSession && a.Owns(r)
 			case IdentityAccountReadOwn, IdentityAccountUpdateOwn, IdentityPasswordChange, IdentityEmailChangeRequest,
 				IdentityMfaEnroll, IdentityMfaConfirm, IdentityMfaVerify, IdentityMfaDisable, IdentityMfaRecoveryRegenerate,
@@ -99,7 +100,7 @@ func identityPolicy() Policy {
 			case IdentityAccountRegister, IdentitySessionCreate, IdentityEmailVerify, IdentityEmailResendVerification,
 				IdentityPasswordResetRequest, IdentityPasswordReset, IdentityEmailChangeConfirm, IdentityEduVerificationConfirm:
 				return []Grant{{Role: RolePublic}}
-			case IdentitySessionDeleteCurrent, IdentitySessionListOwn, IdentitySessionRevokeOwn,
+			case IdentitySessionDeleteCurrent, IdentitySessionListOwn, IdentitySessionRevokeOwn, IdentitySessionRevokeOthers,
 				IdentityAccountReadOwn, IdentityAccountUpdateOwn, IdentityPasswordChange, IdentityEmailChangeRequest,
 				IdentityMfaEnroll, IdentityMfaConfirm, IdentityMfaVerify, IdentityMfaDisable, IdentityMfaRecoveryRegenerate,
 				IdentityPhoneChange, IdentityPhoneVerify, IdentitySmsMfaEnable, IdentitySmsMfaDisable,

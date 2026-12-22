@@ -504,6 +504,10 @@ func (e *env) login(t *testing.T, email string, client identity.ClientKind) (ide
 	return res, authz.Actor{Kind: authz.KindUser, UserID: res.Session.UserID, SessionID: res.Session.ID, StudentStatus: authz.StudentNone}
 }
 
+// renewErr is the error of an operation that answers the caller's renewed
+// session (BE-302), for tests about the refusal.
+func renewErr(_ identity.SessionRenewal, err error) error { return err }
+
 func wantStatus(t *testing.T, err error, status int) {
 	t.Helper()
 	pe, ok := errors.AsType[*problem.Error](err)

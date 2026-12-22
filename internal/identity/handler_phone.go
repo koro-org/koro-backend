@@ -50,7 +50,8 @@ func registerPhone(api huma.API, h handler) {
 		Description: "The code of startPhoneVerification (single use, five tries). A wrong, used or expired code is 422 " +
 			"identity.invalid_sms_code; a number another account verified meanwhile is 409 identity.phone_taken. The " +
 			"number replaces an earlier one; the SMS second step stays as it was, the open codes of the earlier number " +
-			"close and the password reset by SMS turns off. A security notice goes by e-mail.",
+			"close and the password reset by SMS turns off. A security notice goes by e-mail. When the number replaces another " +
+			"one while the SMS second step is on: " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityPhoneVerify), Surface: op.SurfaceSelf, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.confirmPhone)
 
@@ -58,7 +59,7 @@ func registerPhone(api huma.API, h handler) {
 		OperationID: "removeMyPhone", Method: http.MethodPost, Path: "/me/phone/remove", DefaultStatus: http.StatusNoContent,
 		Summary: "Remove my mobile number",
 		Description: "reauth is the proof. The number goes, and with it the SMS second step and the password reset by SMS. " +
-			"409 identity.phone_not_verified without a number. " + phoneCodeRule,
+			"409 identity.phone_not_verified without a number. " + phoneCodeRule + " When the SMS second step was on: " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityPhoneChange), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.removePhone)
 
@@ -69,14 +70,14 @@ func registerPhone(api huma.API, h handler) {
 			"when that is on too). An SMS sign-in never makes the session MFA-verified. Holders of a role that requires " +
 			"MFA (platform roles, university_rep, company_admin/owner) get 409 identity.sms_mfa_not_allowed: TOTP only. " +
 			"409 identity.phone_not_verified without a number. Turning it on turns the password reset by SMS off. Already " +
-			"on: 204, nothing changes.",
+			"on: 204, nothing changes. " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentitySmsMfaEnable), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.enableSMSMFA)
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "disableSmsMfa", Method: http.MethodPost, Path: "/me/mfa/sms/disable", DefaultStatus: http.StatusNoContent,
 		Summary:     "Turn the SMS second step off",
-		Description: "reauth is the proof. The number stays. Already off: 204, nothing changes. " + phoneCodeRule,
+		Description: "reauth is the proof. The number stays. Already off: 204, nothing changes. " + phoneCodeRule + " " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentitySmsMfaDisable), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.disableSMSMFA)
 
@@ -228,6 +229,7 @@ type smsCodeInput struct {
 }
 
 type phoneOutput struct {
+	RenewedSessionHeaders
 	Body PhoneDTO
 }
 
@@ -236,35 +238,47 @@ func (h handler) confirmPhone(ctx context.Context, in *smsCodeInput) (*phoneOutp
 	if err != nil {
 		return nil, err
 	}
-	v, err := h.svc.ConfirmPhoneVerification(ctx, a, in.Body.Code)
+	v, renewed, err := h.svc.ConfirmPhoneVerification(ctx, a, in.Body.Code)
 	if err != nil {
 		return nil, err
 	}
-	return &phoneOutput{Body: toPhoneDTO(v)}, nil
+	return &phoneOutput{RenewedSessionHeaders: renewedHeaders(renewed), Body: toPhoneDTO(v)}, nil
 }
 
-func (h handler) removePhone(ctx context.Context, in *phoneFactorInput) (*struct{}, error) {
+func (h handler) removePhone(ctx context.Context, in *phoneFactorInput) (*renewedOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.svc.RemovePhone(ctx, a, reauthProof(in.Body.Reauth), in.Body.PhoneCode)
+	renewed, err := h.svc.RemovePhone(ctx, a, reauthProof(in.Body.Reauth), in.Body.PhoneCode)
+	if err != nil {
+		return nil, err
+	}
+	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
-func (h handler) enableSMSMFA(ctx context.Context, in *reauthOnlyInput) (*struct{}, error) {
+func (h handler) enableSMSMFA(ctx context.Context, in *reauthOnlyInput) (*renewedOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.svc.EnableSMSMFA(ctx, a, reauthProof(in.Body.Reauth))
+	renewed, err := h.svc.EnableSMSMFA(ctx, a, reauthProof(in.Body.Reauth))
+	if err != nil {
+		return nil, err
+	}
+	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
-func (h handler) disableSMSMFA(ctx context.Context, in *phoneFactorInput) (*struct{}, error) {
+func (h handler) disableSMSMFA(ctx context.Context, in *phoneFactorInput) (*renewedOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.svc.DisableSMSMFA(ctx, a, reauthProof(in.Body.Reauth), in.Body.PhoneCode)
+	renewed, err := h.svc.DisableSMSMFA(ctx, a, reauthProof(in.Body.Reauth), in.Body.PhoneCode)
+	if err != nil {
+		return nil, err
+	}
+	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
 func (h handler) enableSMSReset(ctx context.Context, in *reauthOnlyInput) (*struct{}, error) {

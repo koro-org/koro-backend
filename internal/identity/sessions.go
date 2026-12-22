@@ -76,12 +76,14 @@ func (s *service) CreateSession(ctx context.Context, a authz.Actor, in Login) (L
 	if err != nil {
 		return LoginResult{}, err
 	}
-	return s.limitSignIn(ctx, func(try *signInTry) (LoginResult, error) { return s.passwordStep(ctx, try, in, label) })
+	return s.limitSignIn(ctx, func(try *signInTry) (LoginResult, error) { return s.passwordStep(ctx, try, a, in, label) })
 }
 
 // passwordStep compares the password and opens the session, or the
-// challenge of an account with a second factor.
-func (s *service) passwordStep(ctx context.Context, try *signInTry, in Login, label string) (LoginResult, error) {
+// challenge of an account with a second factor. a is the request's actor:
+// the session it came with ends when the new one opens (replaceSession), not
+// before, so the first of two steps closes nothing.
+func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Actor, in Login, label string) (LoginResult, error) {
 	now := s.now()
 	u, found, err := s.users().UserByEmail(ctx, textx.NormalizeEmail(in.Email))
 	if err != nil {
@@ -136,7 +138,7 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, in Login, la
 	if f.any() {
 		res, err = s.beginMFA(ctx, u, f, in.Client, label, newHash)
 	} else {
-		res, err = s.openSession(ctx, u, in.Client, label, newHash, "")
+		res, err = s.openSession(ctx, u, signIn{caller: a, client: in.Client, label: label, newHash: newHash, factors: f.state})
 	}
 	switch {
 	case errors.Is(err, errAccountChanged):
@@ -151,7 +153,8 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, in Login, la
 // without a write (whileProven, audit.Proven).
 var (
 	// errAccountChanged: the account is no longer the one whose proof was
-	// accepted (another password or none, suspended, erased).
+	// accepted (another password or none, TOTP turned on or off, suspended,
+	// erased; for a sign-in, any change of the second step).
 	errAccountChanged = errors.New("identity: the account changed since its proof was accepted")
 	// errAccountLocked: failures counted since the proof was checked locked
 	// the account (BE-272).
@@ -174,7 +177,9 @@ func (s *service) lockProven(ctx context.Context, u User) (User, error) {
 // (lock: LockUser or ShareLockUser) and returns the account as it is now.
 // errAccountChanged when it is not active, gone or its password is another
 // one than u's: whoever changed it held the lock and ended what the earlier
-// password could do (BE-269). errAccountLocked when it is locked out:
+// password could do (BE-269). The same when TOTP went on or off: the proof
+// was checked against the other state (a password alone where a code is asked
+// by now; BE-302). errAccountLocked when it is locked out:
 // recordFailure counts under the same lock, so of many guesses sent together
 // none succeeds after the one that reached the threshold, and a success never
 // lifts a lock (BE-272).
@@ -185,7 +190,7 @@ func (s *service) stillProven(ctx context.Context, u User, lock func(context.Con
 		return User{}, errAccountChanged
 	case err != nil:
 		return User{}, err
-	case cur.Status != StatusActive || cur.PasswordHash != u.PasswordHash:
+	case cur.Status != StatusActive || cur.PasswordHash != u.PasswordHash || cur.MFAEnabled != u.MFAEnabled:
 		return User{}, errAccountChanged
 	case cur.locked(s.now()):
 		return User{}, errAccountLocked
@@ -193,17 +198,31 @@ func (s *service) stillProven(ctx context.Context, u User, lock func(context.Con
 	return cur, nil
 }
 
+// signIn is a sign-in whose last factor was accepted.
+type signIn struct {
+	caller  authz.Actor // the request's actor: the session it carries is replaced
+	client  ClientKind
+	label   string      // device label
+	newHash string      // replaces the password hash when its parameters changed ("" keeps it)
+	factor  string      // the second factor: totp, recovery_code or sms; "" password only
+	factors factorState // the second step as it was before the last factor was checked
+}
+
 // openSession opens a session of u after the last factor (password, or
-// the second factor: factor is totp, recovery_code or sms, audited as
-// metadata.mfa) and resets the lockout counter. A sign-in from a device or
-// a network the account has not used writes its alert in the same
-// transaction (metadata.new_sign_in; sign_in_alert.go, BE-209). Only TOTP and a recovery
-// code make the session MFA-verified: an SMS sign-in never does, so it can
-// never open a role path that requires MFA (03 §6.4; BE-172, SIM swap).
-// newHash replaces the password hash when the parameters changed (05 §14.1
-// needsRehash). u is the account whose password was proven: once it changed
-// or was locked no session opens (lockProven; BE-269, BE-272).
-func (s *service) openSession(ctx context.Context, u User, client ClientKind, label, newHash, factor string) (LoginResult, error) {
+// the second factor, audited as metadata.mfa) and resets the lockout
+// counter. A sign-in from a device or a network the account has not used
+// writes its alert in the same transaction (metadata.new_sign_in;
+// sign_in_alert.go, BE-209). Only TOTP and a recovery code make the session
+// MFA-verified: an SMS sign-in never does, so it can never open a role path
+// that requires MFA (03 §6.4; BE-172, SIM swap). newHash replaces the
+// password hash when the parameters changed (05 §14.1 needsRehash). u is the
+// account whose password was proven: once it changed or was locked no session
+// opens (lockProven; BE-269, BE-272), nor once its second step is another one
+// than this sign-in passed (errAccountChanged): that change closed the
+// account's other sessions, and this one would have been among them
+// (renewSession; BE-302). The session the request came with closes in the
+// same transaction (replaceSession).
+func (s *service) openSession(ctx context.Context, u User, in signIn) (LoginResult, error) {
 	now := s.now()
 	roles, err := s.roles().PlatformRoles(ctx, u.ID)
 	if err != nil {
@@ -213,21 +232,21 @@ func (s *service) openSession(ctx context.Context, u User, client ClientKind, la
 	if err != nil {
 		return LoginResult{}, err
 	}
-	pol := policyFor(client, privileged(roles, ms))
+	pol := policyFor(in.client, privileged(roles, ms))
 	raw, hash, err := token.New()
 	if err != nil {
 		return LoginResult{}, err
 	}
 	sess := Session{
-		ID: uuid.NewV7(), UserID: u.ID, TokenHash: hash, ClientKind: client, CreatedAt: now, LastSeenAt: now,
+		ID: uuid.NewV7(), UserID: u.ID, TokenHash: hash, ClientKind: in.client, CreatedAt: now, LastSeenAt: now,
 		IdleExpiresAt: now.Add(pol.Idle), AbsoluteExpiresAt: now.Add(pol.Absolute),
-		IP: canonicalIP(httpx.ClientIPFrom(ctx)), UserAgent: cut(httpx.UserAgentFrom(ctx), maxUserAgent), DeviceLabel: label,
+		IP: canonicalIP(httpx.ClientIPFrom(ctx)), UserAgent: cut(httpx.UserAgentFrom(ctx), maxUserAgent), DeviceLabel: in.label,
 	}
 	meta := map[string]any{"client_kind": string(sess.ClientKind)}
-	if factor != "" {
-		meta["mfa"] = factor
+	if in.factor != "" {
+		meta["mfa"] = in.factor
 	}
-	if factor == proofTOTP || factor == factorRecoveryCode {
+	if in.factor == proofTOTP || in.factor == factorRecoveryCode {
 		sess.MFAVerifiedAt = &now
 	}
 	prevLogin := time.Time{}
@@ -235,6 +254,11 @@ func (s *service) openSession(ctx context.Context, u User, client ClientKind, la
 		cur, err := s.lockProven(ctx, u)
 		if err != nil {
 			return err
+		}
+		if f, err := s.secondFactors(ctx, cur); err != nil {
+			return err
+		} else if f.state.changedSince(in.factors) {
+			return errAccountChanged
 		}
 		// Before the insert and under the row lock: the session is compared
 		// with the account's earlier ones only (BE-209).
@@ -246,10 +270,13 @@ func (s *service) openSession(ctx context.Context, u User, client ClientKind, la
 			prevLogin = *cur.LastLoginAt
 		}
 		cur.FailedLogins, cur.LockedUntil, cur.LastLoginAt = 0, nil, &now
-		if newHash != "" {
-			cur.PasswordHash = newHash // parameters changed (05 §14.1 needsRehash)
+		if in.newHash != "" {
+			cur.PasswordHash = in.newHash // parameters changed (05 §14.1 needsRehash)
 		}
 		if err := s.users().UpdateUser(ctx, cur); err != nil {
+			return err
+		}
+		if err := s.replaceSession(ctx, in.caller, in.client, now); err != nil {
 			return err
 		}
 		if err := s.sessions().InsertSession(ctx, sess); err != nil {
@@ -271,7 +298,7 @@ func (s *service) openSession(ctx context.Context, u User, client ClientKind, la
 	}
 	s.markActiveDay(ctx, u.ID, prevLogin, now)
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "session created", slog.String("user_id", u.ID.String()),
-		slog.String("client_kind", string(sess.ClientKind)), slog.String("mfa", factor))
+		slog.String("client_kind", string(sess.ClientKind)), slog.String("mfa", in.factor))
 	return LoginResult{Session: sess, Token: raw}, nil
 }
 

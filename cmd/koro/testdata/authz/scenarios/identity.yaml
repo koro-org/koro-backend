@@ -36,6 +36,14 @@ scenarios:
     steps:
       - { persona: student_b, operation: revokeMySession, expect: 404, code: not_found }
       - { persona: student, operation: revokeMySession, expect: 204 }
+  reauth_revoke_others:
+    note: "BE-302: revokeMyOtherSessions without / with a wrong / with the right proof; again with nothing left to close"
+    steps:
+      - { persona: student, operation: revokeMyOtherSessions, body: bodies/identity/no_reauth.json, expect: 403, code: identity.reauth_required }
+      - { persona: student, operation: revokeMyOtherSessions, body: bodies/identity/reauth_wrong.json, expect: 403, code: identity.reauth_failed }
+      - { persona: student, operation: revokeMyOtherSessions, expect: 204 }
+      - { persona: student, operation: revokeMyOtherSessions, expect: 204 }
+      - { persona: student, operation: listMySessions, expect: 200 }
   student_needs_birth_date:
     note: the age gate of 02 §5.1; a non-student persona registers without one
     steps:

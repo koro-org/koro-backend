@@ -47,7 +47,7 @@ func (r *refuseTerms) CheckTerms(context.Context, uuid.UUID) error {
 // (revokeCompanyAccessGrant: the company gives up a grant) is not the
 // data subject's right and stays gated.
 var termsAlwaysOpen = []string{
-	"identity.session.delete_current", "identity.session.revoke_own",
+	"identity.session.delete_current", "identity.session.revoke_own", "identity.session.revoke_others",
 	"identity.mfa.enroll", "identity.mfa.confirm", "identity.mfa.disable", "identity.mfa.verify", "identity.mfa_recovery.regenerate",
 	"identity.password.change", "identity.email_change.request",
 	"identity.phone.change", "identity.phone.verify", "identity.sms_mfa.enable", "identity.sms_mfa.disable", // BE-178

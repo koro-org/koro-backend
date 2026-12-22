@@ -203,7 +203,9 @@ type Service interface {
 	// Register is registerAccount: always nil for a well-formed request,
 	// whether the address is new or taken (202, no enumeration).
 	Register(ctx context.Context, a authz.Actor, in Registration) error
-	// CreateSession is createSession (login).
+	// CreateSession is createSession (login). The session a came with closes
+	// when the new one of the same client kind opens (BE-302; completeMfaLogin
+	// too).
 	CreateSession(ctx context.Context, a authz.Actor, in Login) (LoginResult, error)
 	// DeleteCurrentSession is deleteCurrentSession (logout).
 	DeleteCurrentSession(ctx context.Context, a authz.Actor) error
@@ -211,6 +213,9 @@ type Service interface {
 	ListMySessions(ctx context.Context, a authz.Actor, q SessionQuery) (SessionPage, error)
 	// RevokeMySession is revokeMySession; another user's session is 404.
 	RevokeMySession(ctx context.Context, a authz.Actor, id uuid.UUID) error
+	// RevokeMyOtherSessions is revokeMyOtherSessions (R; BE-302): every
+	// session of the caller but the current one closes.
+	RevokeMyOtherSessions(ctx context.Context, a authz.Actor, proof ReauthProof) error
 	// ConfirmEmail is confirmEmail: pending_email → active.
 	ConfirmEmail(ctx context.Context, a authz.Actor, token string) error
 	// ResendVerification is resendEmailVerification (202, no enumeration).
@@ -241,14 +246,17 @@ type Service interface {
 	// returned only here.
 	EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) (TOTPEnrollment, error)
 	// ConfirmTOTP is confirmTotp (R, 06 H-46): MFA on, ten recovery codes,
-	// the current session becomes MFA verified.
-	ConfirmTOTP(ctx context.Context, a authz.Actor, code string, proof ReauthProof) (RecoveryCodes, error)
+	// the current session becomes MFA verified. Like every change of the
+	// second step (the operations that answer a SessionRenewal), it closes
+	// the account's other sessions and gives the current one a new token
+	// (BE-302).
+	ConfirmTOTP(ctx context.Context, a authz.Actor, code string, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
 	// VerifyMFA is verifyMfa: step-up of the current session.
 	VerifyMFA(ctx context.Context, a authz.Actor, code string) error
 	// DisableTOTP is disableTotp (R; 409 for MFA roles, k1).
-	DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) error
+	DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) (SessionRenewal, error)
 	// RegenerateRecoveryCodes is regenerateRecoveryCodes (R).
-	RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, error)
+	RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
 
 	// SendPhoneChangeCode is sendPhoneChangeCode (R; BE-186): a code by SMS
 	// to the current number for a change of the phone factor.
@@ -259,14 +267,18 @@ type Service interface {
 	// one (BE-186; also RemovePhone, DisableSMSMFA).
 	StartPhoneVerification(ctx context.Context, a authz.Actor, phone string, proof ReauthProof, phoneCode string) (SMSCodeSent, error)
 	// ConfirmPhoneVerification is confirmPhoneVerification: the code makes
-	// its number the caller's.
-	ConfirmPhoneVerification(ctx context.Context, a authz.Actor, code string) (PhoneView, error)
-	// RemovePhone is removeMyPhone (R): the number and the SMS second step go.
-	RemovePhone(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) error
-	// EnableSMSMFA is enableSmsMfa (R; 409 for MFA roles, k-sms).
-	EnableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof) error
-	// DisableSMSMFA is disableSmsMfa (R).
-	DisableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) error
+	// its number the caller's. The renewal is zero unless the number replaced
+	// another one while the SMS second step is on.
+	ConfirmPhoneVerification(ctx context.Context, a authz.Actor, code string) (PhoneView, SessionRenewal, error)
+	// RemovePhone is removeMyPhone (R): the number and the SMS second step
+	// go. The renewal is zero when the step was off.
+	RemovePhone(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) (SessionRenewal, error)
+	// EnableSMSMFA is enableSmsMfa (R; 409 for MFA roles, k-sms). The
+	// renewal is zero when the step was on already.
+	EnableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof) (SessionRenewal, error)
+	// DisableSMSMFA is disableSmsMfa (R). The renewal is zero when the step
+	// was off already.
+	DisableSMSMFA(ctx context.Context, a authz.Actor, proof ReauthProof, phoneCode string) (SessionRenewal, error)
 	// EnableSMSReset is enableSmsPasswordReset (R; BE-186; 409 for role
 	// holders and with the SMS second step on).
 	EnableSMSReset(ctx context.Context, a authz.Actor, proof ReauthProof) error

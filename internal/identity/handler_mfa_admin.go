@@ -26,7 +26,7 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 			"(roles that require MFA need TOTP: verifyMfa). Web clients get the cookie, mobile clients the token (the " +
 			"client kind of the password step). Any failure is 401 identity.mfa_login_failed and counts towards the failed " +
 			"sign-ins of the client network (createSession); a 429 leaves the challenge usable. A recovery code sign-in " +
-			"sends a security notice.",
+			"sends a security notice. " + replacedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentitySessionCreate), Surface: op.SurfacePublic, RateLimit: op.RateAuthLogin,
 		Idempotency: op.IdempotencyOptional}, h.completeMFALogin)
 
@@ -43,7 +43,7 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		Summary: "Confirm TOTP enrollment",
 		Description: "reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and " +
 			"returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code " +
-			"is 422 identity.invalid_mfa_code.",
+			"is 422 identity.invalid_mfa_code. " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityMfaConfirm), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.confirmTOTP)
 
@@ -58,13 +58,14 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		OperationID: "disableTotp", Method: http.MethodPost, Path: "/me/mfa/totp/disable", DefaultStatus: http.StatusNoContent,
 		Summary: "Turn TOTP off",
 		Description: "reauth.totp_code is the proof. Users holding a role that requires MFA (platform roles, " +
-			"university_rep, company_admin/owner) get 409 identity.mfa_required_by_role.",
+			"university_rep, company_admin/owner) get 409 identity.mfa_required_by_role. " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityMfaDisable), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.disableTOTP)
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "regenerateRecoveryCodes", Method: http.MethodPost, Path: "/me/mfa/recovery-codes",
-		Summary: "Replace my recovery codes", Description: "reauth.totp_code is the proof; the old codes stop working.",
+		Summary:     "Replace my recovery codes",
+		Description: "reauth.totp_code is the proof; the old codes stop working. " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityMfaRecoveryRegenerate), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.regenerateRecoveryCodes)
 
@@ -232,6 +233,7 @@ type confirmInput struct {
 }
 
 type recoveryCodesOutput struct {
+	RenewedSessionHeaders
 	Body RecoveryCodesDTO
 }
 
@@ -240,11 +242,11 @@ func (h handler) confirmTOTP(ctx context.Context, in *confirmInput) (*recoveryCo
 	if err != nil {
 		return nil, err
 	}
-	codes, err := h.svc.ConfirmTOTP(ctx, a, in.Body.Code, reauthProof(in.Body.Reauth))
+	codes, renewed, err := h.svc.ConfirmTOTP(ctx, a, in.Body.Code, reauthProof(in.Body.Reauth))
 	if err != nil {
 		return nil, err
 	}
-	return &recoveryCodesOutput{Body: RecoveryCodesDTO{RecoveryCodes: codes}}, nil
+	return &recoveryCodesOutput{RenewedSessionHeaders: renewedHeaders(renewed), Body: RecoveryCodesDTO{RecoveryCodes: codes}}, nil
 }
 
 func (h handler) verifyMFA(ctx context.Context, in *codeInput) (*struct{}, error) {
@@ -261,12 +263,16 @@ type reauthOnlyInput struct {
 	}
 }
 
-func (h handler) disableTOTP(ctx context.Context, in *reauthOnlyInput) (*struct{}, error) {
+func (h handler) disableTOTP(ctx context.Context, in *reauthOnlyInput) (*renewedOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.svc.DisableTOTP(ctx, a, reauthProof(in.Body.Reauth))
+	renewed, err := h.svc.DisableTOTP(ctx, a, reauthProof(in.Body.Reauth))
+	if err != nil {
+		return nil, err
+	}
+	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
 func (h handler) regenerateRecoveryCodes(ctx context.Context, in *reauthOnlyInput) (*recoveryCodesOutput, error) {
@@ -274,11 +280,11 @@ func (h handler) regenerateRecoveryCodes(ctx context.Context, in *reauthOnlyInpu
 	if err != nil {
 		return nil, err
 	}
-	codes, err := h.svc.RegenerateRecoveryCodes(ctx, a, reauthProof(in.Body.Reauth))
+	codes, renewed, err := h.svc.RegenerateRecoveryCodes(ctx, a, reauthProof(in.Body.Reauth))
 	if err != nil {
 		return nil, err
 	}
-	return &recoveryCodesOutput{Body: RecoveryCodesDTO{RecoveryCodes: codes}}, nil
+	return &recoveryCodesOutput{RenewedSessionHeaders: renewedHeaders(renewed), Body: RecoveryCodesDTO{RecoveryCodes: codes}}, nil
 }
 
 // ---- admin users

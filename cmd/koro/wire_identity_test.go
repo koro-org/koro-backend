@@ -401,6 +401,97 @@ func TestSession_CookieTokenAsBearer_401(t *testing.T) {
 	}
 }
 
+// TestSession_AfterLogout_401 (K1.8, BE-298): over the whole HTTP stack, the
+// credential of a session that signed out is refused at the next request,
+// even when the client keeps it: the web cookie and the mobile bearer
+// token, both as createSession issued them. Only that session ends: the
+// account's other one keeps working.
+func TestSession_AfterLogout_401(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		client string
+		// header returns the credential header a client of this kind sends
+		// back after its sign-in.
+		header func(t *testing.T, rec *httptest.ResponseRecorder) (name, value string)
+	}{
+		{"web", func(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
+			t.Helper()
+			for _, c := range rec.Result().Cookies() {
+				if c.Name == httpx.SessionCookieName && c.Value != "" {
+					return "Cookie", c.Name + "=" + c.Value
+				}
+			}
+			t.Fatal("the web sign-in set no session cookie")
+			return "", ""
+		}},
+		{"mobile", func(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
+			t.Helper()
+			var body struct {
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Token == "" {
+				t.Fatalf("the mobile sign-in returned no token (%v)", err)
+			}
+			return "Authorization", "Bearer " + body.Token
+		}},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			t.Parallel()
+			e := newActorEnv(t)
+			u := e.user(t, nil)
+			app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: e.c.actors})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.c.registerRoutes(app.V1)
+			do := func(method, path, name, value, body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+				req.Header.Set("X-Koro-Client", tc.client)
+				if name != "" {
+					req.Header.Set(name, value)
+				}
+				if body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				rec := httptest.NewRecorder()
+				app.Handler().ServeHTTP(rec, req)
+				return rec
+			}
+			login := func() (string, string) {
+				rec := do(http.MethodPost, "/api/v1/auth/sessions", "", "",
+					`{"email":"`+u.Email+`","password":"`+matrixReauthPassword+`"}`)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("sign-in = %d %s", rec.Code, rec.Body)
+				}
+				return tc.header(t, rec)
+			}
+			name, old := login()
+			_, other := login()
+			for _, cred := range []string{old, other} {
+				if rec := do(http.MethodGet, "/api/v1/me", name, cred, ""); rec.Code != http.StatusOK {
+					t.Fatalf("GET /me before the logout = %d %s, want 200", rec.Code, rec.Body)
+				}
+			}
+			if rec := do(http.MethodDelete, "/api/v1/auth/sessions/current", name, old, ""); rec.Code != http.StatusNoContent {
+				t.Fatalf("logout = %d %s, want 204", rec.Code, rec.Body)
+			}
+			for _, r := range [][2]string{{http.MethodGet, "/api/v1/me"}, {http.MethodGet, "/api/v1/me/sessions"},
+				{http.MethodDelete, "/api/v1/auth/sessions/current"}} {
+				rec := do(r[0], r[1], name, old, "")
+				var p struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != http.StatusUnauthorized || p.Code != "unauthenticated" {
+					t.Fatalf("%s %s with the signed-out credential = %d %s, want 401 unauthenticated", r[0], r[1], rec.Code, rec.Body)
+				}
+			}
+			if rec := do(http.MethodGet, "/api/v1/me", name, other, ""); rec.Code != http.StatusOK {
+				t.Fatalf("the other session after the logout = %d %s, want 200", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
 // lateHasher is the shared test hasher on an overloaded server (BE-070):
 // while hash is set, Hash reaches the real hasher only after the request
 // context has ended (all computation slots taken until the deadline, or

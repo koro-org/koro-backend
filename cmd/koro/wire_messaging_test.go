@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,10 +9,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"uuid"
 
+	"github.com/coder/websocket"
+
+	"koro/internal/authz"
 	"koro/internal/authz/authztest"
+	"koro/internal/identity"
 	"koro/internal/messaging"
+	"koro/internal/orgs"
 	"koro/internal/platform/clock"
 	"koro/internal/platform/db"
 	"koro/internal/platform/domainevent"
@@ -19,6 +27,7 @@ import (
 	"koro/internal/platform/obs"
 	"koro/internal/platform/privacy"
 	"koro/internal/platform/problem"
+	"koro/internal/platform/realtime"
 )
 
 // useMemStore installs the in-memory messaging stores used by service,
@@ -215,6 +224,147 @@ func TestWire_MessagingLiveAndReports(t *testing.T) {
 		if rl := fmt.Sprint(read.Extensions["x-koro-rate-limit"]); rl != "break_glass" {
 			t.Fatalf("%s rate class = %s, want break_glass", read.OperationID, rl)
 		}
+	}
+}
+
+// liveClient is one open conversations WebSocket: its messages, then the
+// error that ended it.
+type liveClient struct {
+	msgs chan string
+	end  chan error
+}
+
+// dialConversations opens the company's conversations WebSocket as a browser
+// does (session cookie, same origin) and reads it until it ends.
+func dialConversations(t *testing.T, srv *httptest.Server, org uuid.UUID, cookie string) (*liveClient, *http.Response, error) {
+	t.Helper()
+	client := srv.Client() // sets srv.URL
+	conn, resp, err := websocket.Dial(t.Context(), srv.URL+"/api/v1/orgs/"+org.String()+"/conversations/live",
+		&websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{
+			"Cookie": {httpx.SessionCookieName + "=" + cookie}, "Origin": {srv.URL},
+		}})
+	if err != nil {
+		return nil, resp, err
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	l := &liveClient{msgs: make(chan string, 4), end: make(chan error, 1)}
+	go func() {
+		for {
+			_, b, err := conn.Read(context.Background())
+			if err != nil {
+				l.end <- err
+				return
+			}
+			l.msgs <- string(b)
+		}
+	}()
+	return l, resp, nil
+}
+
+// TestWire_ConversationLive_RoleLost_4403 (K5.10, BE-298): two recruiters
+// hold their company's conversations WebSocket open through the real
+// ActorResolver, orgs and the hub with its production limits. When one's
+// membership ends, that connection closes with 4403: within a minute on a
+// quiet company, and before the next signal reaches it on a busy one. The
+// colleague stays connected and the removed member cannot reconnect. The
+// connections run in a synctest bubble: the minute is virtual, exact and
+// costs no wall-clock time.
+func TestWire_ConversationLive_RoleLost_4403(t *testing.T) {
+	t.Parallel()
+	const signal = `{"type":"message"}`
+	for _, tc := range []struct {
+		name   string
+		signal bool          // a signal is published after the removal
+		within time.Duration // the longest the connection may outlive the role
+	}{
+		{"quiet", false, time.Minute},
+		{"before a signal", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newActorEnv(t)
+			org, err := e.c.orgs.svc.Create(t.Context(), orgs.CreateOrg{Kind: orgs.KindCompany, Name: "Canlı Şirket"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := e.clk.Now().UTC()
+			recruiter := func() (membership uuid.UUID, cookie string) {
+				u := e.user(t, nil)
+				m := orgs.Membership{ID: uuid.NewV7(), OrgID: org, UserID: u.ID, Role: authz.MemberRecruiter,
+					Status: orgs.MemberActive, Source: orgs.SourceInvitation, JoinedAt: &now}
+				if _, err := e.c.orgs.store.InsertMember(t.Context(), m); err != nil {
+					t.Fatal(err)
+				}
+				return m.ID, e.session(t, u, identity.ClientWeb)
+			}
+			leaving, leaverCookie := recruiter()
+			_, colleagueCookie := recruiter()
+			admin := authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), SessionID: uuid.NewV7(), StudentStatus: authz.StudentNone,
+				MFAVerified: true, Memberships: []authz.Membership{{OrgID: org, OrgKind: authz.OrgCompany, Role: authz.MemberCompanyAdmin}}}
+			app, err := httpx.New(httpx.Deps{Log: obs.Discard(), Actors: e.c.actors})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.c.registerRoutes(app.V1)
+			hub, topic := e.c.events.hub, messaging.OrgLiveTopic(org)
+
+			synctest.Test(t, func(t *testing.T) {
+				srv := httptest.NewTestServer(t, app.Handler())
+				t.Cleanup(hub.CloseAll)
+				dial := func(cookie string) *liveClient {
+					l, resp, err := dialConversations(t, srv, org, cookie)
+					if err != nil {
+						t.Fatalf("handshake of a recruiter: %v (%v)", err, resp)
+					}
+					return l
+				}
+				leaver, colleague := dial(leaverCookie), dial(colleagueCookie)
+				// Two re-checks pass while both hold the role.
+				time.Sleep(2*realtime.MaxRecheck + time.Second)
+				synctest.Wait()
+				if n := hub.Connections(topic); n != 2 {
+					t.Fatalf("%d connections while both are recruiters, want 2", n)
+				}
+
+				if err := e.c.orgs.svc.RemoveMember(t.Context(), admin, org, leaving, "Ayrıldı"); err != nil {
+					t.Fatal(err)
+				}
+				removed := time.Now()
+				if tc.signal {
+					e.fake().Advance(realtime.DefaultFresh) // the last check is stale: a signal asks again
+					if err := hub.Publish(t.Context(), topic, []byte(signal)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				select {
+				case err := <-leaver.end:
+					if got := websocket.CloseStatus(err); got != realtime.CloseForbidden {
+						t.Fatalf("closed with %d (%v), want 4403", got, err)
+					}
+				case <-time.After(2 * time.Minute):
+					t.Fatal("the removed recruiter is still connected after two minutes")
+				}
+				if d := time.Since(removed); d > tc.within {
+					t.Fatalf("closed %s after the removal, want at most %s", d, tc.within)
+				}
+				synctest.Wait()
+				if n := len(leaver.msgs); n != 0 {
+					t.Fatalf("the removed recruiter received %d signals", n)
+				}
+				if n := hub.Connections(topic); n != 1 {
+					t.Fatalf("%d connections after the removal, want the colleague's only", n)
+				}
+				if tc.signal {
+					if n := len(colleague.msgs); n != 1 {
+						t.Fatalf("the colleague received %d signals, want 1", n)
+					}
+				}
+				_, resp, err := dialConversations(t, srv, org, leaverCookie)
+				if err == nil || resp == nil || resp.StatusCode != http.StatusNotFound {
+					t.Fatalf("reconnect of the removed recruiter: %v %v, want 404", resp, err)
+				}
+			})
+		})
 	}
 }
 

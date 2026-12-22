@@ -53,8 +53,8 @@ var (
 	errProvenActor = problem.ErrForbidden.Wrap(errors.New("audit: the proof is another account's than the operation's actor"))
 )
 
-// NewProven is the accepted proof of kind ("password" | "totp") of the
-// account userID. check runs in the writing transaction: it locks the account
+// NewProven is the accepted proof of kind (MetaReauth) of the account
+// userID. check runs in the writing transaction: it locks the account
 // and returns the refusal (a 4xx problem, as a refused proof's) when the
 // proof is over. Only identity and test verifiers call it (internal/arch).
 func NewProven(userID uuid.UUID, kind string, check func(ctx context.Context) error) Proven {

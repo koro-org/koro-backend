@@ -49,6 +49,11 @@ const (
 	NoticeRecoveryCodesRegenerated = "recovery_codes_regenerated"
 	NoticeMFAReset                 = "mfa_reset" // by a platform admin (k2)
 
+	// Another authenticator app (BE-311): done, and begun with a recovery
+	// code (every use of one is told, 03 §6.4-4).
+	NoticeMFAChanged            = "mfa_changed"
+	NoticeMFAChangeRecoveryCode = "mfa_change_recovery_code"
+
 	// NoticeAccountPromoted: the operator's bootstrap made the account a
 	// platform admin and removed its password, two-step verification and
 	// phone number (BE-269). E-mail only: every session of the app is
@@ -86,6 +91,7 @@ var noticeTemplates = map[string]string{
 	NoticeEmailChangeRequested: securityNoticeTemplate, NoticeEmailChanged: securityNoticeTemplate,
 	NoticeMFAEnabled: mfaNoticeTemplate, NoticeMFADisabled: mfaNoticeTemplate, NoticeRecoveryCodeUsed: mfaNoticeTemplate,
 	NoticeRecoveryCodesRegenerated: mfaNoticeTemplate, NoticeMFAReset: mfaNoticeTemplate,
+	NoticeMFAChanged: mfaNoticeTemplate, NoticeMFAChangeRecoveryCode: mfaNoticeTemplate,
 	NoticePhoneVerified: phoneNoticeTemplate, NoticePhoneRemoved: phoneNoticeTemplate, NoticeSMSMFAEnabled: phoneNoticeTemplate,
 	NoticeSMSMFADisabled: phoneNoticeTemplate, NoticeSMSResetLimit: phoneNoticeTemplate,
 	NoticeSMSResetEnabled: phoneNoticeTemplate, NoticeSMSResetDisabled: phoneNoticeTemplate,
@@ -102,6 +108,7 @@ var alertKinds = map[string]bool{
 	NoticePasswordChanged: true, NoticeEmailChangeRequested: true, NoticeEmailChanged: true,
 	NoticeMFAEnabled: true, NoticeMFADisabled: true, NoticeRecoveryCodeUsed: true,
 	NoticeRecoveryCodesRegenerated: true, NoticeMFAReset: true,
+	NoticeMFAChanged: true, NoticeMFAChangeRecoveryCode: true,
 	NoticePhoneVerified: true, NoticePhoneRemoved: true, NoticeSMSMFAEnabled: true,
 	NoticeSMSMFADisabled: true, NoticeSMSResetEnabled: true, NoticeSMSResetDisabled: true,
 }

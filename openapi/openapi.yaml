@@ -2182,6 +2182,7 @@ components:
             $ref: "#/components/schemas/MembershipDTO"
           type: array
         mfa_enabled:
+          description: TOTP is on
           type: boolean
         pending_action:
           $ref: "#/components/schemas/AccountActionDTO"
@@ -2195,6 +2196,9 @@ components:
           items:
             type: string
           type: array
+        sms_mfa_enabled:
+          description: The SMS second step is on (its number is not shown). adminResetUserMfa turns off both
+          type: boolean
         status:
           enum:
             - pending_email
@@ -2217,6 +2221,7 @@ components:
         - status
         - locale
         - mfa_enabled
+        - sms_mfa_enabled
         - created_at
         - student
         - platform_roles
@@ -4977,7 +4982,7 @@ components:
       additionalProperties: false
       properties:
         code:
-          description: The current 6-digit TOTP code
+          description: The current 6-digit TOTP code of the app being set up
           maxLength: 16
           minLength: 1
           type: string
@@ -15775,6 +15780,22 @@ components:
           $ref: "#/components/schemas/ReauthDTO"
           description: "Re-authentication proof (03 §6.2): totp_code on an MFA account"
       type: object
+    ReauthWithRecoveryDTO:
+      additionalProperties: false
+      properties:
+        password:
+          description: Account password; always needed here
+          maxLength: 1024
+          type: string
+        recovery_code:
+          description: An unused recovery code, for a user without the app in use; spent by this call
+          maxLength: 32
+          type: string
+        totp_code:
+          description: Current code of the app in use; this or recovery_code
+          pattern: ^[0-9]{6}$
+          type: string
+      type: object
     ReceiptLinkDTO:
       additionalProperties: false
       properties:
@@ -19674,6 +19695,24 @@ components:
       required:
         - reason
       type: object
+    TOTPChangeDTO:
+      additionalProperties: false
+      properties:
+        expires_at:
+          description: Until then confirmTotpChange completes this change; the current app stays valid until it does
+          format: date-time
+          type: string
+        otpauth_uri:
+          description: otpauth:// URI for authenticator apps (QR code); shown once
+          type: string
+        secret_base32:
+          description: The TOTP secret for manual entry; shown once
+          type: string
+      required:
+        - expires_at
+        - otpauth_uri
+        - secret_base32
+      type: object
     TOTPEnrollmentDTO:
       additionalProperties: false
       properties:
@@ -20415,6 +20454,13 @@ components:
           type: string
       required:
         - token
+      type: object
+    TotpChangeInputBody:
+      additionalProperties: false
+      properties:
+        reauth:
+          $ref: "#/components/schemas/ReauthWithRecoveryDTO"
+          description: "Re-authentication proof (03 §6.2): password with totp_code or recovery_code"
       type: object
     TransferInputBody:
       additionalProperties: false
@@ -31269,7 +31315,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/admin/users/{user_id}:
     get:
-      description: "Status, roles, student verification and non-club memberships; no profile content and never a club membership (a sensitive one must not show). pending_actions lists the open four-eyes requests against the account (06 H-47: action, requester, reason, expiry), so the second platform_admin sees them."
+      description: "Status, second steps, roles, student verification and non-club memberships; no profile content and never a club membership (a sensitive one must not show). pending_actions lists the open four-eyes requests against the account (06 H-47: action, requester, reason, expiry), so the second platform_admin sees them."
       operationId: adminGetUser
       parameters:
         - description: User ID (an unknown or malformed ID is 404)
@@ -37045,6 +37091,89 @@ paths:
       tags:
         - identity
       x-koro-action: identity.mfa.enroll
+      x-koro-idempotency: optional
+      x-koro-rate-limit: reauth
+      x-koro-reauth: true
+      x-koro-surface: self
+      x-koro-terms-gate: exempt
+  /api/v1/me/mfa/totp/change:
+    post:
+      description: "For an account whose TOTP is on (else 409 identity.mfa_not_enabled): a new phone or app. The proof is reauth.password together with reauth.totp_code of the app in use or, without it, reauth.recovery_code (spent by this call; the holder gets a notice). A wrong proof does not say which part was wrong. Returns a new TOTP secret (only in this response). The app in use, the recovery codes and the sessions stay valid until confirmTotpChange completes the change, within 15 minutes and from this session; starting again replaces it. Also for roles that require MFA: it never goes off."
+      operationId: startTotpChange
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TotpChangeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TOTPChangeDTO"
+          description: OK
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Start moving TOTP to another authenticator app
+      tags:
+        - identity
+      x-koro-action: identity.mfa_change.request
+      x-koro-idempotency: optional
+      x-koro-rate-limit: reauth
+      x-koro-reauth: true
+      x-koro-surface: self
+      x-koro-terms-gate: exempt
+  /api/v1/me/mfa/totp/change/confirm:
+    post:
+      description: "reauth.password is the proof. The first code of the new app puts it in the place of the old one, which stops working with every earlier recovery code; returns ten new recovery codes (shown once). The SMS second step stays as it is. A wrong code is 422 identity.invalid_mfa_code (the change stays open); 409 identity.mfa_not_enrolled when there is no change to complete (expired, started again, or by another session). Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
+      operationId: confirmTotpChange
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryCodesDTO"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      summary: Complete moving TOTP to another authenticator app
+      tags:
+        - identity
+      x-koro-action: identity.mfa_change.confirm
       x-koro-idempotency: optional
       x-koro-rate-limit: reauth
       x-koro-reauth: true

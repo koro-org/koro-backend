@@ -73,7 +73,7 @@ func (w *identityWiring) matrixFixtures(fx *matrixFixtures) error {
 				return fmt.Errorf("role %s of %s: %w", r, p.Name, err)
 			}
 		}
-		if err := w.matrixTOTP(ctx, u); err != nil {
+		if err := w.matrixTOTP(ctx, u, p.Actor.SessionID); err != nil {
 			return fmt.Errorf("totp %s: %w", p.Name, err)
 		}
 		if err := w.matrixPhone(ctx, u, fmt.Sprintf("+9055500000%02d", i)); err != nil {
@@ -302,6 +302,9 @@ const (
 //	enrolled  every account has an unconfirmed enrollment (confirmTotp)
 //	enabled   every account has TOTP on (verifyMfa, disableTotp, …; R
 //	          proofs are TOTP codes; MFA logins answer a challenge)
+//	changing  enabled, and every persona's session has started a change of
+//	          its authenticator app to one with the same matrixTOTPSecret
+//	          (confirmTotpChange, BE-311)
 var matrixMFAModes sync.Map
 
 // matrixConfig implements matrixConfigurer: identity_mfa and
@@ -322,16 +325,17 @@ func (w *identityWiring) matrixConfig(_ *config.Modules, key string, v any) (boo
 	}
 	mode, _ := v.(string)
 	switch mode {
-	case "none", "enrolled", "enabled":
+	case "none", "enrolled", "enabled", "changing":
 	default:
-		return true, fmt.Errorf("identity_mfa %v: want none, enrolled or enabled", v)
+		return true, fmt.Errorf("identity_mfa %v: want none, enrolled, enabled or changing", v)
 	}
 	matrixMFAModes.Store(w, mode)
 	return true, nil
 }
 
-// matrixTOTP gives u the TOTP state of the identity_mfa config.
-func (w *identityWiring) matrixTOTP(ctx context.Context, u identity.User) error {
+// matrixTOTP gives u, signed in with session, the TOTP state of the
+// identity_mfa config.
+func (w *identityWiring) matrixTOTP(ctx context.Context, u identity.User, session uuid.UUID) error {
 	mode, _ := matrixMFAModes.Load(w)
 	if mode == nil || mode == "none" {
 		return nil
@@ -343,7 +347,7 @@ func (w *identityWiring) matrixTOTP(ctx context.Context, u identity.User) error 
 	if err := w.store.PutTOTP(ctx, identity.TOTP{UserID: u.ID, SecretEnc: sealed}); err != nil {
 		return err
 	}
-	if mode != "enabled" {
+	if mode == "enrolled" {
 		return nil
 	}
 	// Confirmed two steps before the container clock: the code of "now" is fresh.
@@ -356,7 +360,14 @@ func (w *identityWiring) matrixTOTP(ctx context.Context, u identity.User) error 
 		return err
 	}
 	cur.MFAEnabled = true
-	return w.store.UpdateUser(ctx, cur)
+	if err := w.store.UpdateUser(ctx, cur); err != nil || mode != "changing" {
+		return err
+	}
+	t, _, err := w.store.TOTP(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	return identity.SeedTOTPChange(ctx, w.challenges, t, session, sealed, matrixClock.Add(identity.TOTPChangeTTL), matrixClock)
 }
 
 // matrixPhoneCode is the code of the open phone verification of every

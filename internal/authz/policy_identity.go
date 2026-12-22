@@ -25,6 +25,8 @@ package authz
 //	identity.mfa.verify                    O (step-up of the current session)
 //	identity.mfa.disable                   O · R; k1 (MFA role → 409 in the service)
 //	identity.mfa_recovery.regenerate       O · R
+//	identity.mfa_change.request            O · R (BE-311: the password with a TOTP or recovery code)
+//	identity.mfa_change.confirm            O · R (BE-311: the password; no k1, MFA never goes off)
 //	identity.phone.change                  O · R (BE-172: add, change or remove the number)
 //	identity.phone.verify                  O (the SMS code proves the number)
 //	identity.sms_mfa.enable                O · R; k-sms (MFA role → 409 in the service: TOTP only)
@@ -74,6 +76,7 @@ func identityPolicy() Policy {
 				return r.Type == TypeSession && a.Owns(r)
 			case IdentityAccountReadOwn, IdentityAccountUpdateOwn, IdentityPasswordChange, IdentityEmailChangeRequest,
 				IdentityMfaEnroll, IdentityMfaConfirm, IdentityMfaVerify, IdentityMfaDisable, IdentityMfaRecoveryRegenerate,
+				IdentityMfaChangeRequest, IdentityMfaChangeConfirm,
 				IdentityPhoneChange, IdentityPhoneVerify, IdentitySmsMfaEnable, IdentitySmsMfaDisable,
 				IdentitySmsResetEnable, IdentitySmsResetDisable:
 				return r.Type == TypeUser && a.Owns(r)
@@ -103,6 +106,7 @@ func identityPolicy() Policy {
 			case IdentitySessionDeleteCurrent, IdentitySessionListOwn, IdentitySessionRevokeOwn, IdentitySessionRevokeOthers,
 				IdentityAccountReadOwn, IdentityAccountUpdateOwn, IdentityPasswordChange, IdentityEmailChangeRequest,
 				IdentityMfaEnroll, IdentityMfaConfirm, IdentityMfaVerify, IdentityMfaDisable, IdentityMfaRecoveryRegenerate,
+				IdentityMfaChangeRequest, IdentityMfaChangeConfirm,
 				IdentityPhoneChange, IdentityPhoneVerify, IdentitySmsMfaEnable, IdentitySmsMfaDisable,
 				IdentitySmsResetEnable, IdentitySmsResetDisable,
 				IdentityEduVerificationStart, IdentityEduVerificationSubmitDocument, IdentityEduVerificationReadOwn:

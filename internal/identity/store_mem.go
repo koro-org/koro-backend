@@ -934,6 +934,19 @@ func (m *MemStore) ConfirmTOTP(_ context.Context, userID uuid.UUID, step int64, 
 	return true, nil
 }
 
+// ReplaceTOTP implements Store.
+func (m *MemStore) ReplaceTOTP(_ context.Context, t TOTP, was time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur, ok := m.totp[t.UserID]; !ok || cur.ConfirmedAt == nil || cur.since() != was.UnixMicro() {
+		return false, nil
+	}
+	n := t.clone()
+	n.CreatedAt = m.stamp() // a new enrollment, as in PutTOTP
+	m.totp[t.UserID] = n
+	return true, nil
+}
+
 // UseTOTPStep implements Store.
 func (m *MemStore) UseTOTPStep(_ context.Context, userID uuid.UUID, step int64) (bool, error) {
 	m.mu.Lock()
@@ -989,6 +1002,18 @@ func (m *MemStore) UseRecoveryCode(_ context.Context, userID uuid.UUID, hash []b
 		if r.userID == userID && r.usedAt == nil && bytes.Equal(r.hash, hash) {
 			r.usedAt = &at
 			m.recovery[id] = r
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RecoveryCodeUnused implements Store.
+func (m *MemStore) RecoveryCodeUnused(_ context.Context, userID uuid.UUID, hash []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.recovery {
+		if r.userID == userID && r.usedAt == nil && bytes.Equal(r.hash, hash) {
 			return true, nil
 		}
 	}

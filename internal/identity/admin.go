@@ -64,6 +64,9 @@ type AdminUser struct {
 	Student     *EduVerification // nil: no active student verification
 	// StudentStatus is none, verified or lapsed (03 §2.1).
 	StudentStatus authz.StudentStatus
+	// SMSMFAEnabled: the SMS second step is on (BE-311). Staff see that it is,
+	// never the number.
+	SMSMFAEnabled bool
 	// ShowBirthDate: only the dpo column of 04 §V.5 sees the birth date.
 	ShowBirthDate bool
 	// PendingActions are the open four-eyes requests against the account
@@ -177,7 +180,7 @@ func (s *service) AdminUser(ctx context.Context, a authz.Actor, id uuid.UUID) (A
 }
 
 // adminView completes an account with its roles, its non-club
-// memberships and its student verification.
+// memberships, its student verification and its SMS second step.
 func (s *service) adminView(ctx context.Context, a authz.Actor, u User) (AdminUser, error) {
 	roles, err := s.roles().PlatformRoles(ctx, u.ID)
 	if err != nil {
@@ -194,6 +197,11 @@ func (s *service) adminView(ctx context.Context, a authz.Actor, u User) (AdminUs
 		return AdminUser{}, err
 	}
 	out.Student, out.StudentStatus = st.Active, st.Status
+	ph, found, err := s.phones().Phone(ctx, u.ID)
+	if err != nil {
+		return AdminUser{}, err
+	}
+	out.SMSMFAEnabled = found && ph.SMSMFAEnabledAt != nil
 	if out.PendingActions, err = s.openAccountActions(ctx, u.ID); err != nil {
 		return AdminUser{}, err
 	}

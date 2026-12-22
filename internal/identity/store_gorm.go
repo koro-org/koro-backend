@@ -793,6 +793,19 @@ func (s gormStore) ConfirmTOTP(ctx context.Context, userID uuid.UUID, step int64
 	return res.RowsAffected == 1, nil
 }
 
+// ReplaceTOTP implements Store.
+//
+// cross-org: MFA secrets belong to a user, not an org.
+func (s gormStore) ReplaceTOTP(ctx context.Context, t TOTP, was time.Time) (bool, error) {
+	// created_at: a new enrollment, as in PutTOTP.
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE mfa_totp SET secret_enc = ?, confirmed_at = ?, last_used_step = ?, created_at = DEFAULT
+		WHERE user_id = ? AND confirmed_at = ?`, t.SecretEnc, t.ConfirmedAt, t.LastUsedStep, t.UserID, was)
+	if res.Error != nil {
+		return false, fmt.Errorf("identity: replace totp: %w", db.Translate(res.Error))
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // UseTOTPStep implements Store: one conditional UPDATE, so two requests
 // with the same code cannot both pass (05 §14.1 replay guard).
 //
@@ -848,6 +861,18 @@ func (s gormStore) UseRecoveryCode(ctx context.Context, userID uuid.UUID, hash [
 		return false, fmt.Errorf("identity: use recovery code: %w", db.Translate(res.Error))
 	}
 	return res.RowsAffected == 1, nil
+}
+
+// RecoveryCodeUnused implements Store (mfa_recovery_codes_code_hash_uq).
+//
+// cross-org: recovery codes belong to a user, not an org.
+func (s gormStore) RecoveryCodeUnused(ctx context.Context, userID uuid.UUID, hash []byte) (bool, error) {
+	var n int64
+	err := db.Conn(ctx, s.orm).Model(&recoveryRow{}).Where("user_id = ? AND code_hash = ? AND used_at IS NULL", userID, hash).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("identity: recovery code unused: %w", err)
+	}
+	return n == 1, nil
 }
 
 // RecoveryCodesLeft implements Store (mfa_recovery_codes_user_idx).

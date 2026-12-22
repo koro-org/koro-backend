@@ -49,6 +49,7 @@ func (r *refuseTerms) CheckTerms(context.Context, uuid.UUID) error {
 var termsAlwaysOpen = []string{
 	"identity.session.delete_current", "identity.session.revoke_own", "identity.session.revoke_others",
 	"identity.mfa.enroll", "identity.mfa.confirm", "identity.mfa.disable", "identity.mfa.verify", "identity.mfa_recovery.regenerate",
+	"identity.mfa_change.request", "identity.mfa_change.confirm", // BE-311
 	"identity.password.change", "identity.email_change.request",
 	"identity.phone.change", "identity.phone.verify", "identity.sms_mfa.enable", "identity.sms_mfa.disable", // BE-178
 	"identity.sms_reset.enable", "identity.sms_reset.disable", // BE-186

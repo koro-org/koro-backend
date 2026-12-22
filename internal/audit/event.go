@@ -85,7 +85,9 @@ const (
 	// access read; the event then appears in that user's
 	// listMySecurityEvents.
 	MetaSubjectUserID = "subject_user_id"
-	// MetaReauth ("password" | "totp"): the re-authentication kind (03 §6.2).
+	// MetaReauth ("password" | "totp" | "recovery_code"): the re-authentication
+	// kind (03 §6.2). A recovery code proves only the change of the holder's
+	// authenticator app, always together with the password (BE-311).
 	MetaReauth = "reauth"
 	// MetaReplaced (bool): identity.session.delete_current of a session that
 	// a sign-in closed because its request carried it (BE-302), not a
@@ -339,8 +341,8 @@ func checkConventions(m map[string]any) error {
 			return bad(MetaSubjectUserID, "a lower-case UUID")
 		}
 	}
-	if v, ok := m[MetaReauth]; ok && v != "password" && v != "totp" {
-		return bad(MetaReauth, `"password" or "totp"`)
+	if v, ok := m[MetaReauth]; ok && v != "password" && v != "totp" && v != "recovery_code" {
+		return bad(MetaReauth, `"password", "totp" or "recovery_code"`)
 	}
 	if v, ok := m[MetaTicketRef]; ok {
 		s, isStr := v.(string)

@@ -283,6 +283,29 @@ operations:
     note: 03 §5.1 k1 - a user holding an MFA role cannot turn TOTP off (409 identity.mfa_required_by_role)
     expect: { anonymous: 401, "@no_mfa_role": 204, "@mfa_roles": 409 }
 
+  startTotpChange:
+    method: POST
+    path: /api/v1/me/mfa/totp/change
+    action: identity.mfa_change.request
+    config: { identity_mfa: enabled }
+    body: bodies/identity/mfa_change.json
+    note: BE-311, O · R - reauth.password with reauth.totp_code (or recovery_code); no k1, TOTP never goes off
+    expect: { anonymous: 401, "@signed_in": 200 }
+    variants:
+      - name: not_enabled
+        config: { identity_mfa: none }
+        note: nothing to change from (identity.mfa_not_enabled); enrollTotp turns TOTP on
+        expect: { anonymous: 401, "@signed_in": 409 }
+
+  confirmTotpChange:
+    method: POST
+    path: /api/v1/me/mfa/totp/change/confirm
+    action: identity.mfa_change.confirm
+    config: { identity_mfa: changing }
+    body: bodies/identity/mfa_confirm.json
+    note: BE-311, O · R - the first code of the new app and reauth.password; no k1, TOTP never goes off
+    expect: { anonymous: 401, "@signed_in": 200 }
+
   regenerateRecoveryCodes:
     method: POST
     path: /api/v1/me/mfa/recovery-codes

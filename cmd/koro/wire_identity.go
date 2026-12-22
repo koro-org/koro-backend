@@ -49,7 +49,8 @@ import (
 //	         BE-055/T-185: OpenBao Transit or the local KEK); the column
 //	         mfa_totp.secret_enc is declared for crypto.rewrap
 //	challenges nil → Redis (c.infra.redis; 5-minute MFA login challenges,
-//	         06 H-16); without Redis (openapi) MFA answers 503. memChallenges
+//	         06 H-16, and the open changes of an authenticator app, BE-311);
+//	         without Redis (openapi) MFA answers 503. memChallenges
 //	         (tests) → identity.MemChallenges on the container clock
 //	domains  nil → hooks.domainResolver, read at call time (directory,
 //	         BE-020); both nil → every domain is unknown: 422
@@ -431,9 +432,10 @@ func (n noticeLookup) NoticeByID(ctx context.Context, id uuid.UUID) (identity.No
 }
 
 // redisChallenges is identity.ChallengeStore over the queue's Redis
-// (06 H-16: MFA login challenges live 5 minutes in Redis). Keys are
-// already digests (identity never hands over a usable challenge ID); Take
-// is GETDEL, so a challenge is used at most once even under concurrency.
+// (06 H-16: MFA login challenges live 5 minutes in Redis; the open change of
+// an authenticator app 15, BE-311). Keys are already digests or account IDs
+// (identity never hands over a usable challenge ID); Take is GETDEL, so a
+// challenge is used at most once even under concurrency.
 type redisChallenges struct{ rdb redis.UniversalClient }
 
 const redisChallengePrefix = "koro:"
@@ -445,8 +447,17 @@ func (r redisChallenges) Put(ctx context.Context, key string, value []byte, ttl 
 	return r.rdb.Set(ctx, redisChallengePrefix+key, value, ttl).Err()
 }
 
+func (r redisChallenges) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	return redisValue(r.rdb.Get(ctx, redisChallengePrefix+key))
+}
+
 func (r redisChallenges) Take(ctx context.Context, key string) ([]byte, bool, error) {
-	b, err := r.rdb.GetDel(ctx, redisChallengePrefix+key).Bytes()
+	return redisValue(r.rdb.GetDel(ctx, redisChallengePrefix+key))
+}
+
+// redisValue is the value a command read; found=false when there is no key.
+func redisValue(cmd *redis.StringCmd) (value []byte, found bool, err error) {
+	b, err := cmd.Bytes()
 	switch {
 	case errors.Is(err, redis.Nil):
 		return nil, false, nil

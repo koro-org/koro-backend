@@ -147,30 +147,39 @@ func (s *service) verifyTOTP(ctx context.Context, userID uuid.UUID, raw string) 
 	if err := s.mfaReady(); err != nil {
 		return false, err
 	}
-	code, ok := normalizeTOTP(raw)
-	if !ok {
-		return false, nil
-	}
 	t, found, err := s.mfa().TOTP(ctx, userID)
 	if err != nil || !found || t.ConfirmedAt == nil {
 		return false, err
 	}
-	secret, err := s.openSecret(ctx, t)
-	if err != nil {
-		return false, err
-	}
-	step, ok, err := matchStep(secret, code, s.now())
+	step, ok, err := s.matchTOTP(ctx, t, raw)
 	if err != nil || !ok {
 		return false, err
 	}
-	used, err := s.mfa().UseTOTPStep(ctx, userID, step)
-	if err != nil {
-		return false, err
+	return s.useTOTPStep(ctx, userID, step)
+}
+
+// matchTOTP returns the step whose code of t's secret is raw, as typed; ok=false
+// when it is none of the accepted ones. It uses no step up.
+func (s *service) matchTOTP(ctx context.Context, t TOTP, raw string) (step int64, ok bool, err error) {
+	code, ok := normalizeTOTP(raw)
+	if !ok {
+		return 0, false, nil
 	}
-	if !used {
+	secret, err := s.openSecret(ctx, t)
+	if err != nil {
+		return 0, false, err
+	}
+	return matchStep(secret, code, s.now())
+}
+
+// useTOTPStep records step as used for the confirmed TOTP of userID;
+// used=false: it or a later one was used before (replay).
+func (s *service) useTOTPStep(ctx context.Context, userID uuid.UUID, step int64) (bool, error) {
+	used, err := s.mfa().UseTOTPStep(ctx, userID, step)
+	if err == nil && !used {
 		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "replayed totp code refused", slog.String("user_id", userID.String()))
 	}
-	return used, nil
+	return used, err
 }
 
 // reasonInvalidMFACode is the audit reason of a refused second-factor code
@@ -315,16 +324,9 @@ func (s *service) EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthPro
 	if err != nil {
 		return TOTPEnrollment{}, err
 	}
-	key, err := totp.Generate(totp.GenerateOpts{
-		Issuer: totpIssuer, AccountName: u.Email, Period: totpPeriod, SecretSize: totpSecretSize,
-		Digits: totpDigits, Algorithm: otp.AlgorithmSHA1, Rand: rand.Reader,
-	})
+	enr, sealed, err := s.newTOTPKey(ctx, u)
 	if err != nil {
-		return TOTPEnrollment{}, fmt.Errorf("identity: totp key: %w", err)
-	}
-	sealed, err := s.d.Secrets.Seal(ctx, TOTPSecretPurpose(u.ID), []byte(key.Secret()))
-	if err != nil {
-		return TOTPEnrollment{}, fmt.Errorf("identity: seal totp secret: %w", err)
+		return TOTPEnrollment{}, err
 	}
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
 		if err := s.mfa().PutTOTP(ctx, TOTP{UserID: u.ID, SecretEnc: sealed}); err != nil {
@@ -336,7 +338,24 @@ func (s *service) EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthPro
 	if err != nil {
 		return TOTPEnrollment{}, err
 	}
-	return TOTPEnrollment{Secret: key.Secret(), URI: key.URL()}, nil
+	return enr, nil
+}
+
+// newTOTPKey returns a new TOTP secret for u: as its holder sees it, once, and
+// sealed for the store.
+func (s *service) newTOTPKey(ctx context.Context, u User) (TOTPEnrollment, []byte, error) {
+	key, err := totp.Generate(totp.GenerateOpts{
+		Issuer: totpIssuer, AccountName: u.Email, Period: totpPeriod, SecretSize: totpSecretSize,
+		Digits: totpDigits, Algorithm: otp.AlgorithmSHA1, Rand: rand.Reader,
+	})
+	if err != nil {
+		return TOTPEnrollment{}, nil, fmt.Errorf("identity: totp key: %w", err)
+	}
+	sealed, err := s.d.Secrets.Seal(ctx, TOTPSecretPurpose(u.ID), []byte(key.Secret()))
+	if err != nil {
+		return TOTPEnrollment{}, nil, fmt.Errorf("identity: seal totp secret: %w", err)
+	}
+	return TOTPEnrollment{Secret: key.Secret(), URI: key.URL()}, sealed, nil
 }
 
 // ConfirmTOTP implements Service (confirmTotp, R by 06 H-46): the password
@@ -374,25 +393,9 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	if err != nil {
 		return fail(err)
 	}
-	if u.locked(s.now()) {
-		return fail(problem.ErrRateLimited)
-	}
-	secret, err := s.openSecret(ctx, t)
+	step, err := s.firstCode(ctx, a, authz.IdentityMfaConfirm, u, t, raw)
 	if err != nil {
 		return fail(err)
-	}
-	step, ok, err := func() (int64, bool, error) {
-		code, ok := normalizeTOTP(raw)
-		if !ok {
-			return 0, false, nil
-		}
-		return matchStep(secret, code, s.now())
-	}()
-	if err != nil {
-		return fail(err)
-	}
-	if !ok {
-		return fail(s.mfaCodeFailed(ctx, u, codeDenied(authz.IdentityMfaConfirm, resourceUser, u.ID, a, nil)))
 	}
 	codes, hashes, err := newRecoveryCodes(u.ID)
 	if err != nil {
@@ -408,18 +411,8 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 		if !confirmed {
 			return ErrMFANotEnrolled // a concurrent confirmation won
 		}
-		cur.MFAEnabled, cur.FailedLogins, cur.LockedUntil = true, 0, nil
-		if err := s.users().UpdateUser(ctx, cur); err != nil {
-			return err
-		}
-		if err := s.mfa().ReplaceRecoveryCodes(ctx, u.ID, hashes, now); err != nil {
-			return err
-		}
-		if _, err := s.sessions().MarkSessionMFA(ctx, u.ID, a.SessionID, now); err != nil {
-			return err
-		}
 		var n int
-		if renewed, n, err = s.renewSession(ctx, mine, now); err != nil {
+		if renewed, n, err = s.settleTOTP(ctx, cur, mine, hashes, now); err != nil {
 			return err
 		}
 		s.notifyUser(ctx, u.ID, NoticeMFAEnabled)
@@ -431,6 +424,42 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "mfa enabled", slog.String("user_id", u.ID.String()))
 	return codes, renewed, nil
+}
+
+// firstCode returns the step of raw, the first code of the authenticator
+// whose secret t holds: it shows that the app is set up before the account
+// depends on it. A wrong one is the denied record of act and counts like every
+// wrong code (mfaCodeFailed).
+func (s *service) firstCode(ctx context.Context, a authz.Actor, act authz.Action, u User, t TOTP, raw string) (int64, error) {
+	if u.locked(s.now()) {
+		return 0, problem.ErrRateLimited
+	}
+	step, ok, err := s.matchTOTP(ctx, t, raw)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, s.mfaCodeFailed(ctx, u, codeDenied(act, resourceUser, u.ID, a, nil))
+	}
+	return step, nil
+}
+
+// settleTOTP is what a newly confirmed authenticator means for the account
+// cur, in the transaction that confirmed it: MFA is on, hashes are its
+// recovery codes instead of the earlier ones, the session mine is
+// MFA-verified and goes on alone with a new token (renewSession).
+func (s *service) settleTOTP(ctx context.Context, cur User, mine Session, hashes [][]byte, now time.Time) (SessionRenewal, int, error) {
+	cur.MFAEnabled, cur.FailedLogins, cur.LockedUntil = true, 0, nil
+	if err := s.users().UpdateUser(ctx, cur); err != nil {
+		return SessionRenewal{}, 0, err
+	}
+	if err := s.mfa().ReplaceRecoveryCodes(ctx, cur.ID, hashes, now); err != nil {
+		return SessionRenewal{}, 0, err
+	}
+	if _, err := s.sessions().MarkSessionMFA(ctx, cur.ID, mine.ID, now); err != nil {
+		return SessionRenewal{}, 0, err
+	}
+	return s.renewSession(ctx, mine, now)
 }
 
 // VerifyMFA implements Service (verifyMfa): step-up of the current session

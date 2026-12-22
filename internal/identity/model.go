@@ -323,13 +323,23 @@ type RoleQuery struct {
 
 // TOTP is one mfa_totp row (02 §5.5). The secret exists only sealed
 // (crypto.Envelope, purpose identity.mfa_secret); the plaintext lives in
-// memory for one verification and in the enrollTotp response, nowhere else.
+// memory for one verification and in the enrollTotp and startTotpChange
+// responses, nowhere else.
 type TOTP struct {
 	UserID       uuid.UUID
 	SecretEnc    []byte
 	ConfirmedAt  *time.Time // nil: enrollment not confirmed yet (MFA still off)
 	LastUsedStep *int64     // replay guard: the last accepted 30-second step
 	CreatedAt    time.Time
+}
+
+// since tells one confirmed TOTP of an account from the next one: when it was
+// confirmed (µs); 0 when none is.
+func (t TOTP) since() int64 {
+	if t.ConfirmedAt == nil {
+		return 0
+	}
+	return t.ConfirmedAt.UnixMicro()
 }
 
 func (t TOTP) clone() TOTP {

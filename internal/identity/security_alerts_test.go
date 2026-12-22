@@ -21,6 +21,7 @@ var alertKinds = []string{
 	identity.NoticePasswordChanged, identity.NoticeEmailChangeRequested, identity.NoticeEmailChanged,
 	identity.NoticeMFAEnabled, identity.NoticeMFADisabled, identity.NoticeRecoveryCodeUsed,
 	identity.NoticeRecoveryCodesRegenerated, identity.NoticeMFAReset,
+	identity.NoticeMFAChanged, identity.NoticeMFAChangeRecoveryCode,
 	identity.NoticePhoneVerified, identity.NoticePhoneRemoved, identity.NoticeSMSMFAEnabled,
 	identity.NoticeSMSMFADisabled, identity.NoticeSMSResetEnabled, identity.NoticeSMSResetDisabled,
 }

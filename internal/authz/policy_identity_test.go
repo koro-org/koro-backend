@@ -59,6 +59,8 @@ func TestIdentityPolicy_MFAAndAdminMatrix(t *testing.T) {
 		{"mfa.verify", authz.IdentityMfaVerify, self, map[string]error{"anonymous": forbidden}, nil},
 		{"mfa.disable", authz.IdentityMfaDisable, self, map[string]error{"anonymous": forbidden}, nil},
 		{"mfa_recovery.regenerate", authz.IdentityMfaRecoveryRegenerate, self, map[string]error{"anonymous": forbidden}, nil},
+		{"mfa_change.request", authz.IdentityMfaChangeRequest, self, map[string]error{"anonymous": forbidden}, nil},
+		{"mfa_change.confirm", authz.IdentityMfaChangeConfirm, self, map[string]error{"anonymous": forbidden}, nil},
 		{"user.search", authz.IdentityUserSearch, func(authztest.Persona) authz.Resource { return adminSurface },
 			map[string]error{"support": nil, "dpo": nil, "platform_admin": nil}, forbidden},
 		{"user.read", authz.IdentityUserRead, func(authztest.Persona) authz.Resource { return targetUser("student_b") },
@@ -108,14 +110,15 @@ func TestIdentityPolicy_EdgeCases(t *testing.T) {
 
 	// O: another user's account is invisible for the MFA actions, staff included.
 	for _, act := range []authz.Action{authz.IdentityMfaEnroll, authz.IdentityMfaConfirm, authz.IdentityMfaVerify,
-		authz.IdentityMfaDisable, authz.IdentityMfaRecoveryRegenerate} {
+		authz.IdentityMfaDisable, authz.IdentityMfaRecoveryRegenerate, authz.IdentityMfaChangeRequest, authz.IdentityMfaChangeConfirm} {
 		wantErr(t, authz.Can(ctx, pad, act, targetUser("student")), authz.ErrNotFound, false)
 	}
 	// The MFA O cells never require an MFA session: an admin enrolls without one (03 §6.4-2).
 	noMFA := pad
 	noMFA.MFAVerified = false
 	self := ownAccount(authztest.Persona{Actor: noMFA})
-	for _, act := range []authz.Action{authz.IdentityMfaEnroll, authz.IdentityMfaConfirm, authz.IdentityMfaVerify} {
+	for _, act := range []authz.Action{authz.IdentityMfaEnroll, authz.IdentityMfaConfirm, authz.IdentityMfaVerify,
+		authz.IdentityMfaChangeRequest, authz.IdentityMfaChangeConfirm} {
 		wantErr(t, authz.Can(ctx, noMFA, act, self), nil, false)
 	}
 	// k-mfa: the staff cells need an MFA-verified session.

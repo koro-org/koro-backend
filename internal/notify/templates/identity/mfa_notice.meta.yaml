@@ -1,4 +1,4 @@
-version: 3
+version: 4
 category: transactional
 preference: security
 channels: [email]

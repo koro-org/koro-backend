@@ -137,6 +137,9 @@ type Sessions interface {
 type ReauthProof struct {
 	Password string
 	TOTPCode string
+	// RecoveryCode is accepted by StartTOTPChange alone (BE-311); everywhere
+	// else it is no proof, as if it were not there.
+	RecoveryCode string
 }
 
 // String implements fmt.Stringer without revealing the proof.
@@ -255,6 +258,17 @@ type Service interface {
 	VerifyMFA(ctx context.Context, a authz.Actor, code string) error
 	// DisableTOTP is disableTotp (R; 409 for MFA roles, k1).
 	DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) (SessionRenewal, error)
+	// StartTOTPChange is startTotpChange (R; BE-311): a new secret, returned
+	// only here, for the holder of a new phone or app. The proof is the
+	// password with the TOTP code or a recovery code (spent here). The
+	// authenticator, the recovery codes and the sessions stay as they are
+	// until ConfirmTOTPChange; an earlier start ends.
+	StartTOTPChange(ctx context.Context, a authz.Actor, proof ReauthProof) (TOTPChange, error)
+	// ConfirmTOTPChange is confirmTotpChange (R: the password; BE-311): the
+	// first code of the new app makes it the account's authenticator in place
+	// of the old one, with ten new recovery codes. Not for a role holder to
+	// turn MFA off: it never is.
+	ConfirmTOTPChange(ctx context.Context, a authz.Actor, code string, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
 	// RegenerateRecoveryCodes is regenerateRecoveryCodes (R).
 	RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
 
@@ -392,7 +406,8 @@ type Deps struct {
 	Memberships MembershipsFunc
 	// Secrets seals and opens TOTP secrets (crypto.Envelope over
 	// CRYPTO_KEKS; 05 §14.1). Challenges keeps the 5-minute login
-	// challenges of MFA accounts (Redis; 06 H-16). Either nil (the worker)
+	// challenges of MFA accounts (Redis; 06 H-16) and the open changes of an
+	// authenticator app (BE-311). Either nil (the worker)
 	// → every MFA operation, the login and the re-authentication of an MFA
 	// account answer 503 identity.mfa_unavailable (fail closed).
 	Secrets    SecretBox

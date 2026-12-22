@@ -80,10 +80,11 @@ var (
 	ErrMFARequiredByRole = problem.New(problem.Conflict, "identity.mfa_required_by_role", "Multi-factor authentication is required by your role")
 	// ErrMFAAlreadyEnabled: enrollTotp on an account whose TOTP is on.
 	ErrMFAAlreadyEnabled = problem.New(problem.Conflict, "identity.mfa_already_enabled", "Multi-factor authentication is already enabled")
-	// ErrMFANotEnrolled: confirmTotp without an open enrollment.
+	// ErrMFANotEnrolled: confirmTotp without an open enrollment,
+	// confirmTotpChange without a change it can complete (openTOTPChange).
 	ErrMFANotEnrolled = problem.New(problem.Conflict, "identity.mfa_not_enrolled", "No TOTP enrollment to confirm")
-	// ErrMFANotEnabled: verifyMfa, disableTotp or regenerateRecoveryCodes
-	// on an account without TOTP.
+	// ErrMFANotEnabled: verifyMfa, disableTotp, regenerateRecoveryCodes or a
+	// change of the authenticator app on an account without TOTP.
 	ErrMFANotEnabled = problem.New(problem.Conflict, "identity.mfa_not_enabled", "Multi-factor authentication is not enabled")
 	// ErrInvalidMFACode: a wrong, expired or replayed TOTP code on
 	// confirmTotp or verifyMfa (the session is not touched).

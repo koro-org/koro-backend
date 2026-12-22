@@ -30,10 +30,31 @@ type PasswordChange struct {
 // String keeps the passwords out of %v.
 func (PasswordChange) String() string { return "identity.PasswordChange([REDACTED])" }
 
-// Proof kinds written to audit metadata.reauth (03 §6.2).
+// Proof kinds written to audit metadata.reauth (03 §6.2), next to
+// factorRecoveryCode.
 const (
 	proofPassword = "password"
 	proofTOTP     = "totp"
+)
+
+// proofRule is the proof an R operation asks for (03 §6.2). On an account
+// without TOTP every rule is the password alone.
+type proofRule uint8
+
+const (
+	// proofOfAccount: the TOTP code on an MFA account.
+	proofOfAccount proofRule = iota
+	// proofWithPassword: the password and the TOTP code
+	// (identity.password.change).
+	proofWithPassword
+	// proofWithRecovery: the password and the TOTP code or, in its place, a
+	// recovery code (identity.mfa_change.request, BE-311): whoever changes the
+	// authenticator app may not have the old one any more. The code is only
+	// found here; whileProven spends it.
+	proofWithRecovery
+	// proofPasswordOnly: the password also on an MFA account
+	// (identity.mfa_change.confirm): the step before proved the second factor.
+	proofPasswordOnly
 )
 
 // Verify implements Reauthenticator: the R operations of the other modules
@@ -45,23 +66,27 @@ const (
 // identity's own (whileProven; BE-277). It only reads the account, so it
 // shares the row's lock (audit.Proven).
 func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error) {
-	p, err := s.verify(ctx, userID, proof, false)
+	p, err := s.verify(ctx, userID, proof, proofOfAccount)
 	if err != nil {
 		return audit.Proven{}, err
 	}
 	return audit.NewProven(p.account.ID, p.kind, func(ctx context.Context) error {
-		_, err := s.stillProven(ctx, p.account, s.users().ShareLockUser)
-		return reauthOver(err)
+		_, err := s.holdProven(ctx, p.account, p.totp, s.users().ShareLockUser)
+		return err
 	}), nil
 }
 
-// verify checks a re-authentication proof of userID: the TOTP code on an
-// MFA account, the password otherwise; withPassword (identity.password.change,
-// 03 §6.2) asks for the password always and the TOTP code on top on an MFA
-// account. It audits nothing: identity's own R operations hand a failure
-// to audit.ReauthFailed (reauth), the other modules do the same with
-// Verify's (BE-075).
-func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProof, withPassword bool) (proven, error) {
+// verify checks a re-authentication proof of userID against rule. It audits
+// nothing: identity's own R operations hand a failure to audit.ReauthFailed
+// (reauth), the other modules do the same with Verify's (BE-075).
+//
+// A proof of two parts gets one verdict: both must be there, both are
+// compared, and a wrong one is the same refusal and the same single failure
+// whichever it was. Only a proof that is right as a whole clears the lockout
+// counter, and only then is its TOTP code used up. On an MFA account the
+// password alone clears nothing (proofPasswordOnly): the counter also stands
+// for wrong codes.
+func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProof, rule proofRule) (proven, error) {
 	u, err := s.users().User(ctx, userID)
 	switch {
 	case isNotFound(err):
@@ -72,15 +97,43 @@ func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProo
 	if u.Status != StatusActive {
 		return proven{}, ErrReauthFailed
 	}
-	if withPassword || !u.MFAEnabled {
-		if proof.Password == "" {
-			return proven{}, ErrReauthRequired
-		}
-		if err := s.checkPassword(ctx, u, proof.Password); err != nil || !u.MFAEnabled {
-			return proven{account: u, kind: proofPassword}, err
+	byPassword := rule != proofOfAccount || !u.MFAEnabled
+	byCode := rule != proofPasswordOnly && u.MFAEnabled
+	if rule != proofWithRecovery {
+		proof.RecoveryCode = "" // accepted nowhere else (03 §6.2)
+	}
+	if byPassword && proof.Password == "" || byCode && proof.TOTPCode == "" && proof.RecoveryCode == "" {
+		return proven{}, ErrReauthRequired
+	}
+	if byCode {
+		if err := s.mfaReady(); err != nil {
+			return proven{}, err
 		}
 	}
-	return proven{account: u, kind: proofTOTP}, s.checkTOTP(ctx, u, proof.TOTPCode)
+	p, right := proven{account: u, kind: proofPassword}, true
+	if byPassword {
+		if right, err = s.passwordMatches(ctx, u, proof.Password); err != nil {
+			return proven{}, err
+		}
+	}
+	if byCode {
+		if u.locked(s.now()) {
+			return proven{}, problem.ErrRateLimited
+		}
+		if right, err = s.codeMatches(ctx, &p, proof, right); err != nil {
+			return proven{}, err
+		}
+	}
+	if !right {
+		return proven{}, s.reauthFailed(ctx, u)
+	}
+	if u.MFAEnabled && !byCode {
+		return p, nil
+	}
+	if err := s.resetFailures(ctx, u); err != nil {
+		return proven{}, err
+	}
+	return p, nil
 }
 
 // proven is an accepted re-authentication proof: the account as it was read
@@ -88,9 +141,11 @@ func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProo
 // denied record (reauthDenied). It stands for that account only: the
 // operation writes through whileProven.
 type proven struct {
-	account User
-	kind    string
-	denied  audit.Event
+	account  User
+	kind     string
+	denied   audit.Event
+	totp     int64  // the TOTP the code was checked with (TOTP.since); 0: the password alone
+	recovery []byte // hash of the recovery code to spend; nil: none
 }
 
 // reauth checks the proof of one of identity's own R operations after
@@ -101,12 +156,12 @@ type proven struct {
 // without a verdict (an overloaded hasher, a store down) writes nothing
 // and goes back unchanged (audit.ReauthFailed; BE-070, BE-072, BE-075).
 func (s *service) reauth(ctx context.Context, a authz.Actor, proof ReauthProof, denied audit.Event) (proven, error) {
-	return s.reauthWith(ctx, a, proof, false, denied)
+	return s.reauthWith(ctx, a, proof, proofOfAccount, denied)
 }
 
-// reauthWith is reauth with verify's withPassword.
-func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthProof, withPassword bool, denied audit.Event) (proven, error) {
-	p, err := s.verify(ctx, a.UserID, proof, withPassword)
+// reauthWith is reauth of another rule.
+func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthProof, rule proofRule, denied audit.Event) (proven, error) {
+	p, err := s.verify(ctx, a.UserID, proof, rule)
 	if err != nil {
 		return proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
 	}
@@ -117,34 +172,58 @@ func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthPro
 // whileProven runs write, the business transaction of the R operation that
 // p was accepted for, in tx (WithTx or WithSerializableTx). The proof is
 // checked before the transaction (argon2id), so the account is read again
-// under the lock of its row first (lockProven, BE-269): when its password
+// under the lock of its row first (holdProven, BE-269): when its password
 // changed since or it is no longer active, nothing is written and the
 // answer is a refused proof's, 403 identity.reauth_failed with the
 // operation's denied record; when it was locked out since, a locked
 // account's, 429 with the same record. It is no wrong proof: the lockout
-// does not count it. write gets the locked account; the account comes first in the
-// lock order of every R operation (closeResetProofs).
+// does not count it. The recovery code of p is spent here, so of two requests
+// with one code the second is refused the same way, and a write that fails
+// leaves the code unused. write gets the locked account; the account comes
+// first in the lock order of every R operation (closeResetProofs).
 func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Context, func(context.Context) error) error,
 	write func(ctx context.Context, cur User) error) error {
 	var cur User
 	held := audit.NewProven(p.account.ID, p.kind, func(ctx context.Context) error {
 		var err error
-		cur, err = s.lockProven(ctx, p.account)
-		return reauthOver(err)
+		if cur, err = s.holdProven(ctx, p.account, p.totp, s.users().LockUser); err != nil || p.recovery == nil {
+			return err
+		}
+		spent, err := s.mfa().UseRecoveryCode(ctx, cur.ID, p.recovery, s.now())
+		if err == nil && !spent {
+			err = ErrReauthFailed
+		}
+		return err
 	}).DeniedAs(s.d.Audit, s.d.Log, p.denied)
 	return held.WithTx(ctx, db.TxFunc(tx), func(ctx context.Context) error { return write(ctx, cur) })
 }
 
-// reauthOver is the refusal of an R operation whose proof stillProven found
-// over: a refused proof's, or a locked account's. Other errors stay.
-func reauthOver(err error) error {
+// holdProven locks the account read, as it was when its proof was accepted,
+// (lock: LockUser or ShareLockUser) in the transaction carried by ctx and
+// returns it as it is now. A proof that is over is refused like a wrong one,
+// or like any proof of a locked account (stillProven). So is a code of a TOTP
+// (since: proven.totp; 0: no code was given) that is not the account's any
+// more: another authenticator took its place meanwhile (BE-311).
+func (s *service) holdProven(ctx context.Context, read User, since int64, lock func(context.Context, uuid.UUID) (User, error)) (User, error) {
+	cur, err := s.stillProven(ctx, read, lock)
 	switch {
 	case errors.Is(err, errAccountChanged):
-		return ErrReauthFailed
+		return User{}, ErrReauthFailed
 	case errors.Is(err, errAccountLocked):
-		return problem.ErrRateLimited
+		return User{}, problem.ErrRateLimited
+	case err != nil:
+		return User{}, err
 	}
-	return err
+	if since != 0 {
+		t, _, err := s.mfa().TOTP(ctx, cur.ID)
+		if err != nil {
+			return User{}, err
+		}
+		if t.since() != since {
+			return User{}, ErrReauthFailed
+		}
+	}
+	return cur, nil
 }
 
 // reauthDenied is the denied record of a refused proof of act on a
@@ -154,63 +233,66 @@ func reauthDenied(act authz.Action, resType string, resID *uuid.UUID, meta map[s
 	return audit.Event{Action: string(act), ResourceType: resType, ResourceID: resID, Metadata: meta}
 }
 
-// checkPassword verifies the password of a signed-in user (re-authentication,
-// current_password). A locked account is refused before any comparison; a
-// wrong password counts towards the lockout and the reauth class (failures
-// only, 04 §1.9) and becomes 429 once either is exhausted. An overloaded
-// hasher is 503 and no verdict: nothing is counted or reset (BE-070).
-func (s *service) checkPassword(ctx context.Context, u User, pw string) error {
+// passwordMatches compares the password of a signed-in user
+// (re-authentication, current_password). A locked account is refused before
+// any comparison (429). An overloaded hasher is 503 and no verdict: nothing
+// is counted or reset (BE-070).
+func (s *service) passwordMatches(ctx context.Context, u User, pw string) (bool, error) {
 	if s.d.Hasher == nil {
-		return ErrUnavailable
+		return false, ErrUnavailable
 	}
 	if u.locked(s.now()) {
 		if err := s.d.Hasher.VerifyDummy(ctx, pw); err != nil {
-			return err
+			return false, err
 		}
-		return problem.ErrRateLimited
+		return false, problem.ErrRateLimited
 	}
-	ok := false
-	if u.PasswordHash != "" {
-		var err error
-		ok, _, err = s.d.Hasher.Verify(ctx, pw, u.PasswordHash)
-		switch {
-		case hasherBusy(err):
-			return err
-		case err != nil:
-			s.d.Log.LogAttrs(ctx, slog.LevelError, "stored password hash is unusable", slog.String("user_id", u.ID.String()),
-				slog.String("err", err.Error()))
-			ok = false
-		}
-	} else if err := s.d.Hasher.VerifyDummy(ctx, pw); err != nil {
-		return err
+	if u.PasswordHash == "" {
+		return false, s.d.Hasher.VerifyDummy(ctx, pw)
 	}
-	if ok {
-		return s.resetFailures(ctx, u)
+	ok, _, err := s.d.Hasher.Verify(ctx, pw, u.PasswordHash)
+	switch {
+	case hasherBusy(err):
+		return false, err
+	case err != nil:
+		s.d.Log.LogAttrs(ctx, slog.LevelError, "stored password hash is unusable", slog.String("user_id", u.ID.String()),
+			slog.String("err", err.Error()))
+		return false, nil
 	}
-	return s.reauthFailed(ctx, u)
+	return ok, nil
 }
 
-// checkTOTP verifies the TOTP code of an MFA account (03 §6.2: recovery
-// codes are not accepted for re-authentication). A code is accepted once
-// (replay guard); a wrong one counts like a wrong password.
-func (s *service) checkTOTP(ctx context.Context, u User, code string) error {
-	if code == "" {
-		return ErrReauthRequired
-	}
-	if err := s.mfaReady(); err != nil {
-		return err
-	}
-	if u.locked(s.now()) {
-		return problem.ErrRateLimited
-	}
-	ok, err := s.verifyTOTP(ctx, u.ID, code)
+// codeMatches compares the second-factor code of proof with the TOTP of p's
+// account or, without a TOTP code, with its unused recovery codes, and notes
+// in p what it was checked with. right is the verdict on the rest of the
+// proof: the step of a TOTP code is used up (replay guard) only when the
+// whole proof is right; a recovery code is never used up here (whileProven).
+func (s *service) codeMatches(ctx context.Context, p *proven, proof ReauthProof, right bool) (bool, error) {
+	id := p.account.ID
+	t, _, err := s.mfa().TOTP(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if ok {
-		return s.resetFailures(ctx, u)
+	p.totp = t.since()
+	if p.totp == 0 {
+		return false, nil // no confirmed TOTP: no code of it is right
 	}
-	return s.reauthFailed(ctx, u)
+	if proof.TOTPCode == "" {
+		p.kind = factorRecoveryCode
+		code, ok := normalizeRecovery(proof.RecoveryCode)
+		if !ok {
+			return false, nil
+		}
+		p.recovery = recoveryHash(id, code)
+		unused, err := s.mfa().RecoveryCodeUnused(ctx, id, p.recovery)
+		return right && unused, err
+	}
+	p.kind = proofTOTP
+	step, ok, err := s.matchTOTP(ctx, t, proof.TOTPCode)
+	if err != nil || !ok || !right {
+		return false, err
+	}
+	return s.useTOTPStep(ctx, id, step)
 }
 
 // reauthFailed records a wrong proof: the lockout counter and the reauth
@@ -241,7 +323,7 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 	if s.d.Hasher == nil {
 		return ErrUnavailable
 	}
-	p, err := s.reauthWith(ctx, a, ReauthProof{Password: in.CurrentPassword, TOTPCode: in.TOTPCode}, true,
+	p, err := s.reauthWith(ctx, a, ReauthProof{Password: in.CurrentPassword, TOTPCode: in.TOTPCode}, proofWithPassword,
 		reauthDenied(authz.IdentityPasswordChange, resourceUser, &a.UserID, nil))
 	if err != nil {
 		return err

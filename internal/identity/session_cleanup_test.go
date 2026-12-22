@@ -193,6 +193,14 @@ func secondStepChanges() []secondStepChange {
 				return e.svc.DisableTOTP(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
 			}
 		}},
+		{"another authenticator", authz.IdentityMfaChangeConfirm, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
+			_, a, secret, _ := e.mfaUser(t, email)
+			c := e.startChange(t, a, byCode(e.nextCode(t, secret)))
+			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
+				_, r, err := e.svc.ConfirmTOTPChange(ctx, a, totpCode(t, c.Secret, e.clk.Now()), pwProof)
+				return r, err
+			}
+		}},
 		{"new recovery codes", authz.IdentityMfaRecoveryRegenerate, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
 			_, a, secret, _ := e.mfaUser(t, email)
 			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
@@ -443,9 +451,10 @@ func TestSecondStep_EndedSessionChangesNothing(t *testing.T) {
 				other := e.foreignSession(t, a.UserID, identity.ClientWeb)
 				tasks := len(e.q.Tasks())
 				// Right before the write: a change with a proof locks the row a
-				// first time to accept it, the new number's code does not.
+				// first time to accept it; the new number's code does not, nor
+				// does the password alone on an MFA account.
 				skip := 1
-				if tc.action == authz.IdentityPhoneVerify {
+				if tc.action == authz.IdentityPhoneVerify || tc.action == authz.IdentityMfaChangeConfirm {
 					skip = 0
 				}
 				ran := false
@@ -514,7 +523,7 @@ func TestSignIn_SecondStepChangedMeanwhile(t *testing.T) {
 			return a, password(e), func(ctx context.Context) error { return renewErr(change(ctx)) }
 		}},
 		{"password, SMS step turned on", 0, identity.ErrInvalidCredentials, func(t *testing.T, e *reauthEnv) (authz.Actor, signIn, func(context.Context) error) {
-			a, change := secondStepChanges()[3].setup(t, e, email)
+			a, change := secondStepChanges()[4].setup(t, e, email)
 			return a, password(e), func(ctx context.Context) error { return renewErr(change(ctx)) }
 		}},
 		{"recovery code, codes replaced", 0, identity.ErrMFALoginFailed, func(t *testing.T, e *reauthEnv) (authz.Actor, signIn, func(context.Context) error) {
@@ -522,6 +531,15 @@ func TestSignIn_SecondStepChangedMeanwhile(t *testing.T) {
 			ch := e.passwordStep(t, email, identity.ClientWeb)
 			return a, second(e, identity.MFALogin{ChallengeID: ch.ID, RecoveryCode: codes[0]}), func(ctx context.Context) error {
 				_, r, err := e.svc.RegenerateRecoveryCodes(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
+				return renewErr(r, err)
+			}
+		}},
+		{"TOTP code, another authenticator", 0, identity.ErrMFALoginFailed, func(t *testing.T, e *reauthEnv) (authz.Actor, signIn, func(context.Context) error) {
+			_, a, secret, _ := e.mfaUser(t, email)
+			c := e.startChange(t, a, byCode(e.nextCode(t, secret)))
+			ch := e.passwordStep(t, email, identity.ClientWeb)
+			return a, second(e, identity.MFALogin{ChallengeID: ch.ID, TOTPCode: e.nextCode(t, secret)}), func(ctx context.Context) error {
+				_, r, err := e.svc.ConfirmTOTPChange(ctx, a, totpCode(t, c.Secret, e.clk.Now()), pwProof)
 				return renewErr(r, err)
 			}
 		}},
@@ -542,11 +560,11 @@ func TestSignIn_SecondStepChangedMeanwhile(t *testing.T) {
 			}
 		}},
 		{"SMS code, step turned off", 0, identity.ErrMFALoginFailed, func(t *testing.T, e *reauthEnv) (authz.Actor, signIn, func(context.Context) error) {
-			a, change := secondStepChanges()[4].setup(t, e, email)
+			a, change := secondStepChanges()[5].setup(t, e, email)
 			return a, smsStep(t, e, e.sms), func(ctx context.Context) error { return renewErr(change(ctx)) }
 		}},
 		{"SMS code, number removed", 0, identity.ErrMFALoginFailed, func(t *testing.T, e *reauthEnv) (authz.Actor, signIn, func(context.Context) error) {
-			a, change := secondStepChanges()[5].setup(t, e, email)
+			a, change := secondStepChanges()[6].setup(t, e, email)
 			return a, smsStep(t, e, e.sms), func(ctx context.Context) error { return renewErr(change(ctx)) }
 		}},
 	} {

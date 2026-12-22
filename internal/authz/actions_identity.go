@@ -26,6 +26,8 @@ const (
 	IdentityMfaVerify                     Action = "identity.mfa.verify"
 	IdentityMfaDisable                    Action = "identity.mfa.disable"
 	IdentityMfaRecoveryRegenerate         Action = "identity.mfa_recovery.regenerate"
+	IdentityMfaChangeRequest              Action = "identity.mfa_change.request"
+	IdentityMfaChangeConfirm              Action = "identity.mfa_change.confirm"
 	IdentityPhoneChange                   Action = "identity.phone.change"
 	IdentityPhoneVerify                   Action = "identity.phone.verify"
 	IdentitySmsMfaEnable                  Action = "identity.sms_mfa.enable"
@@ -75,6 +77,8 @@ var identityActions = []Action{
 	IdentityMfaVerify,
 	IdentityMfaDisable,
 	IdentityMfaRecoveryRegenerate,
+	IdentityMfaChangeRequest,
+	IdentityMfaChangeConfirm,
 	IdentityPhoneChange,
 	IdentityPhoneVerify,
 	IdentitySmsMfaEnable,

@@ -132,6 +132,11 @@ func (s *sessionsHTTP) login(d *device, u identity.User) {
 	}
 }
 
+// changeProof is the body of startTotpChange: the password and one code.
+func (s *sessionsHTTP) changeProof(kind, code string) string {
+	return `{"reauth":{"password":"` + matrixReauthPassword + `","` + kind + `":"` + code + `"}}`
+}
+
 // code is the TOTP code of a new step of secret.
 func (s *sessionsHTTP) code(secret string) string {
 	s.t.Helper()
@@ -149,8 +154,9 @@ const pwReauth = `"reauth":{"password":"` + matrixReauthPassword + `"}`
 // second step on, the account's sessions on other devices are refused at
 // their next request (401) and the holder's own goes on, with a new
 // credential the answer itself carries; the earlier credential stops working
-// too. The same when the recovery codes are replaced and when the second step
-// goes off. On the web and in the mobile app.
+// too. The same when another authenticator app takes over (BE-311), when the
+// recovery codes are replaced and when the second step goes off. On the web
+// and in the mobile app.
 func TestSession_OtherSessionsEndWithMFA(t *testing.T) {
 	t.Parallel()
 	for name, mobile := range map[string]bool{"web": false, "mobile": true} {
@@ -204,6 +210,39 @@ func TestSession_OtherSessionsEndWithMFA(t *testing.T) {
 			if codes, _ := a.body["recovery_codes"].([]any); len(codes) != 10 {
 				t.Fatalf("recovery codes: %d", len(codes))
 			}
+			// Another authenticator app (BE-311): the new one's secret is the
+			// account's from here on.
+			var next string
+			a = step("confirmTotpChange", func() answer {
+				const path = "/api/v1/me/mfa/totp/change"
+				if r := mine.want(http.StatusForbidden, http.MethodPost, path, "{"+pwReauth+"}"); r.body["code"] != "identity.reauth_required" {
+					t.Fatalf("a change with the password alone = %v", r.body["code"])
+				}
+				if r := mine.want(http.StatusForbidden, http.MethodPost, path, s.changeProof("recovery_code", "aaaaa-aaaaa-aaaaa-aaaaa-aaaaaa")); r.body["code"] != "identity.reauth_failed" {
+					t.Fatalf("a change with an unknown recovery code = %v", r.body["code"])
+				}
+				mine.want(http.StatusUnprocessableEntity, http.MethodPost, path, s.changeProof("totp_code", "12345"))
+				before := mine.cred
+				c := mine.want(http.StatusOK, http.MethodPost, path, s.changeProof("totp_code", s.code(secret)))
+				next, _ = c.body["secret_base32"].(string)
+				if uri, _ := c.body["otpauth_uri"].(string); next == "" || !strings.Contains(uri, "secret="+next) || c.body["expires_at"] == nil || len(c.body) > 4 {
+					t.Fatalf("startTotpChange answered %d members", len(c.body))
+				}
+				if mine.cred != before {
+					t.Fatal("the start renewed the session")
+				}
+				return mine.want(http.StatusOK, http.MethodPost, path+"/confirm", `{"code":"`+s.code(next)+`",`+pwReauth+`}`)
+			})
+			if codes, _ := a.body["recovery_codes"].([]any); len(codes) != 10 {
+				t.Fatalf("recovery codes after the change: %d", len(codes))
+			}
+			if r := mine.want(http.StatusConflict, http.MethodPost, "/api/v1/me/mfa/totp/change/confirm", `{"code":"`+s.code(next)+`",`+pwReauth+`}`); r.body["code"] != "identity.mfa_not_enrolled" {
+				t.Fatalf("the change a second time = %v", r.body["code"])
+			}
+			if strings.Contains(s.logs.String(), next) {
+				t.Fatal("the log holds the new secret")
+			}
+			secret = next
 			step("regenerateRecoveryCodes", func() answer {
 				return mine.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/recovery-codes", `{"reauth":{"totp_code":"`+s.code(secret)+`"}}`)
 			})
@@ -292,8 +331,8 @@ func TestSession_SecondStepNoticesNameTheClosedSessions(t *testing.T) {
 	}
 	for kind, mail := range map[string]string{
 		identity.NoticeMFAEnabled: "identity.mfa_notice", identity.NoticeMFADisabled: "identity.mfa_notice",
-		identity.NoticeRecoveryCodesRegenerated: "identity.mfa_notice",
-		identity.NoticeSMSMFAEnabled:            "identity.phone_notice", identity.NoticeSMSMFADisabled: "identity.phone_notice",
+		identity.NoticeRecoveryCodesRegenerated: "identity.mfa_notice", identity.NoticeMFAChanged: "identity.mfa_notice",
+		identity.NoticeSMSMFAEnabled: "identity.phone_notice", identity.NoticeSMSMFADisabled: "identity.phone_notice",
 	} {
 		for loc, sentence := range map[string]string{"tr": "iğer oturumların", "en": "our other sessions were signed out"} {
 			r, err := tpl.Render(mail, loc, notify.RenderInput{Data: map[string]any{"name": "Ada", "kind": kind, "phone_hint": "77", "link": "https://x.test"}})

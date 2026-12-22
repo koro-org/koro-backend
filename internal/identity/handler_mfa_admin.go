@@ -63,6 +63,29 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		Idempotency: op.IdempotencyOptional}, h.disableTOTP)
 
 	op.Register(api, "identity", huma.Operation{
+		OperationID: "startTotpChange", Method: http.MethodPost, Path: "/me/mfa/totp/change",
+		Summary: "Start moving TOTP to another authenticator app",
+		Description: "For an account whose TOTP is on (else 409 identity.mfa_not_enabled): a new phone or app. The proof is " +
+			"reauth.password together with reauth.totp_code of the app in use or, without it, reauth.recovery_code (spent by " +
+			"this call; the holder gets a notice). A wrong proof does not say which part was wrong. Returns a new TOTP secret " +
+			"(only in this response). The app in use, the recovery codes and the sessions stay valid until confirmTotpChange " +
+			"completes the change, within 15 minutes and from this session; starting again replaces it. Also for roles that " +
+			"require MFA: it never goes off.",
+	}, op.Meta{Action: string(authz.IdentityMfaChangeRequest), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
+		Idempotency: op.IdempotencyOptional}, h.startTOTPChange)
+
+	op.Register(api, "identity", huma.Operation{
+		OperationID: "confirmTotpChange", Method: http.MethodPost, Path: "/me/mfa/totp/change/confirm",
+		Summary: "Complete moving TOTP to another authenticator app",
+		Description: "reauth.password is the proof. The first code of the new app puts it in the place of the old one, which " +
+			"stops working with every earlier recovery code; returns ten new recovery codes (shown once). The SMS second step " +
+			"stays as it is. A wrong code is 422 identity.invalid_mfa_code (the change stays open); 409 " +
+			"identity.mfa_not_enrolled when there is no change to complete (expired, started again, or by another session). " +
+			renewedSessionDoc,
+	}, op.Meta{Action: string(authz.IdentityMfaChangeConfirm), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
+		Idempotency: op.IdempotencyOptional}, h.confirmTOTPChange)
+
+	op.Register(api, "identity", huma.Operation{
 		OperationID: "regenerateRecoveryCodes", Method: http.MethodPost, Path: "/me/mfa/recovery-codes",
 		Summary:     "Replace my recovery codes",
 		Description: "reauth.totp_code is the proof; the old codes stop working. " + renewedSessionDoc,
@@ -83,7 +106,7 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "adminGetUser", Method: http.MethodGet, Path: "/admin/users/{user_id}",
 		Summary: "Account summary for platform staff",
-		Description: "Status, roles, student verification and non-club memberships; no profile content and never a " +
+		Description: "Status, second steps, roles, student verification and non-club memberships; no profile content and never a " +
 			"club membership (a sensitive one must not show). pending_actions lists the open four-eyes requests " +
 			"against the account (06 H-47: action, requester, reason, expiry), so the second platform_admin sees them.",
 	}, op.Meta{Action: string(authz.IdentityUserRead), Surface: op.SurfaceAdmin}, h.getUser)
@@ -220,7 +243,11 @@ func (h handler) enrollTOTP(ctx context.Context, in *reauthOnlyInput) (*enrollOu
 	if err != nil {
 		return nil, err
 	}
-	return &enrollOutput{Body: TOTPEnrollmentDTO{OTPAuthURI: e.URI, SecretBase32: e.Secret}}, nil
+	return &enrollOutput{Body: toEnrollmentDTO(e)}, nil
+}
+
+func toEnrollmentDTO(e TOTPEnrollment) TOTPEnrollmentDTO {
+	return TOTPEnrollmentDTO{OTPAuthURI: e.URI, SecretBase32: e.Secret}
 }
 
 type codeInput struct {
@@ -231,7 +258,7 @@ type codeInput struct {
 
 type confirmInput struct {
 	Body struct {
-		Code   string             `json:"code" minLength:"1" maxLength:"16" doc:"The current 6-digit TOTP code"`
+		Code   string             `json:"code" minLength:"1" maxLength:"16" doc:"The current 6-digit TOTP code of the app being set up"`
 		Reauth *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (06 H-46): reauth.password"`
 	}
 }
@@ -247,6 +274,40 @@ func (h handler) confirmTOTP(ctx context.Context, in *confirmInput) (*recoveryCo
 		return nil, err
 	}
 	codes, renewed, err := h.svc.ConfirmTOTP(ctx, a, in.Body.Code, reauthProof(in.Body.Reauth))
+	if err != nil {
+		return nil, err
+	}
+	return &recoveryCodesOutput{RenewedSessionHeaders: renewedHeaders(renewed), Body: RecoveryCodesDTO{RecoveryCodes: codes}}, nil
+}
+
+type totpChangeInput struct {
+	Body struct {
+		Reauth *ReauthWithRecoveryDTO `json:"reauth,omitempty" doc:"Re-authentication proof (03 §6.2): password with totp_code or recovery_code"`
+	}
+}
+
+type totpChangeOutput struct {
+	Body TOTPChangeDTO
+}
+
+func (h handler) startTOTPChange(ctx context.Context, in *totpChangeInput) (*totpChangeOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, err := h.svc.StartTOTPChange(ctx, a, in.Body.Reauth.proof())
+	if err != nil {
+		return nil, err
+	}
+	return &totpChangeOutput{Body: TOTPChangeDTO{TOTPEnrollmentDTO: toEnrollmentDTO(c.TOTPEnrollment), ExpiresAt: c.ExpiresAt}}, nil
+}
+
+func (h handler) confirmTOTPChange(ctx context.Context, in *confirmInput) (*recoveryCodesOutput, error) {
+	a, err := authz.ActorFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	codes, renewed, err := h.svc.ConfirmTOTPChange(ctx, a, in.Body.Code, reauthProof(in.Body.Reauth))
 	if err != nil {
 		return nil, err
 	}

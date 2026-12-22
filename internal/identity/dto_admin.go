@@ -8,11 +8,32 @@ import (
 	"koro/internal/authz"
 )
 
-// TOTPEnrollmentDTO is the answer of enrollTotp: the only response that
-// ever carries the TOTP secret (04 §2.1).
+// TOTPEnrollmentDTO is the answer of enrollTotp and, within TOTPChangeDTO, of
+// startTotpChange: the only responses that ever carry a TOTP secret (04 §2.1).
 type TOTPEnrollmentDTO struct {
 	OTPAuthURI   string `json:"otpauth_uri" doc:"otpauth:// URI for authenticator apps (QR code); shown once"`
 	SecretBase32 string `json:"secret_base32" doc:"The TOTP secret for manual entry; shown once"`
+}
+
+// TOTPChangeDTO is the answer of startTotpChange (BE-311).
+type TOTPChangeDTO struct {
+	TOTPEnrollmentDTO
+	ExpiresAt time.Time `json:"expires_at" doc:"Until then confirmTotpChange completes this change; the current app stays valid until it does"`
+}
+
+// ReauthWithRecoveryDTO is the reauth member of startTotpChange: the shared
+// ReauthDTO with a recovery code, which no other operation accepts.
+type ReauthWithRecoveryDTO struct {
+	Password     string `json:"password,omitempty" maxLength:"1024" doc:"Account password; always needed here"`
+	TOTPCode     string `json:"totp_code,omitempty" pattern:"^[0-9]{6}$" doc:"Current code of the app in use; this or recovery_code"`
+	RecoveryCode string `json:"recovery_code,omitempty" maxLength:"32" doc:"An unused recovery code, for a user without the app in use; spent by this call"`
+}
+
+func (r *ReauthWithRecoveryDTO) proof() ReauthProof {
+	if r == nil {
+		return ReauthProof{}
+	}
+	return ReauthProof{Password: r.Password, TOTPCode: r.TOTPCode, RecoveryCode: r.RecoveryCode}
 }
 
 // RecoveryCodesDTO carries freshly generated recovery codes, shown once.
@@ -56,7 +77,8 @@ type AdminUserDTO struct {
 	LastName         string             `json:"last_name,omitempty"`
 	Status           string             `json:"status" enum:"pending_email,active,suspended,erased"`
 	Locale           string             `json:"locale" enum:"tr-TR,en-US"`
-	MFAEnabled       bool               `json:"mfa_enabled"`
+	MFAEnabled       bool               `json:"mfa_enabled" doc:"TOTP is on"`
+	SMSMFAEnabled    bool               `json:"sms_mfa_enabled" doc:"The SMS second step is on (its number is not shown). adminResetUserMfa turns off both"`
 	CreatedAt        time.Time          `json:"created_at"`
 	LastLoginAt      *time.Time         `json:"last_login_at,omitempty"`
 	SuspendedAt      *time.Time         `json:"suspended_at,omitempty"`
@@ -155,7 +177,7 @@ func toAdminUserDTO(v AdminUser) AdminUserDTO {
 	u := v.User
 	d := AdminUserDTO{
 		UserID: u.ID.String(), Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Status: string(u.Status),
-		Locale: u.Locale, MFAEnabled: u.MFAEnabled, CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt,
+		Locale: u.Locale, MFAEnabled: u.MFAEnabled, SMSMFAEnabled: v.SMSMFAEnabled, CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt,
 		SuspendedAt: u.SuspendedAt, SuspensionReason: u.SuspensionReason, Student: AdminStudentDTO{Status: "none"},
 		PlatformRoles: make([]string, 0, len(v.PlatformRoles)), Memberships: make([]MembershipDTO, 0, len(v.Memberships)),
 		PendingActions: make([]AccountActionDTO, len(v.PendingActions)),

@@ -97,6 +97,24 @@ scenarios:
     steps:
       - { persona: company_admin, operation: disableTotp, expect: 409, code: identity.mfa_required_by_role }
       - { persona: student, operation: disableTotp, expect: 204 }
+  mfa_change_reauth:
+    note: "BE-311: another authenticator app needs the password and a second factor; neither alone, and a refusal does not say which was wrong"
+    config: { identity_mfa: enabled }
+    steps:
+      - { persona: student, operation: startTotpChange, body: bodies/identity/mfa_reauth_totp.json, expect: 403, code: identity.reauth_required }
+      - { persona: student, operation: startTotpChange, body: bodies/identity/role_reauth.json, expect: 403, code: identity.reauth_required }
+      - { persona: student, operation: startTotpChange, body: bodies/identity/mfa_change_wrong_password.json, expect: 403, code: identity.reauth_failed }
+      - { persona: student, operation: startTotpChange, body: bodies/identity/mfa_change_wrong_code.json, expect: 403, code: identity.reauth_failed }
+      - { persona: student, operation: confirmTotpChange, expect: 409, code: identity.mfa_not_enrolled }
+      - { persona: student, operation: startTotpChange, expect: 200 }
+  mfa_change_required_role:
+    note: "BE-311: an MFA role holder changes the app (once), and still cannot turn TOTP off (03 §5.1 k1)"
+    config: { identity_mfa: changing }
+    steps:
+      - { persona: company_admin, operation: confirmTotpChange, body: bodies/identity/mfa_confirm_no_reauth.json, expect: 403, code: identity.reauth_required }
+      - { persona: company_admin, operation: confirmTotpChange, expect: 200 }
+      - { persona: company_admin, operation: confirmTotpChange, expect: 409, code: identity.mfa_not_enrolled }
+      - { persona: company_admin, operation: disableTotp, expect: 409, code: identity.mfa_required_by_role }
   mfa_enroll_reauth:
     note: "06 H-46: a stolen session cannot start TOTP enrollment without the password"
     steps:

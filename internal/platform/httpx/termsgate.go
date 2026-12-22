@@ -91,6 +91,8 @@ var termsExemptOperations = map[string]string{
 	"enrollTotp":              "POST " + APIPrefix + "/me/mfa/totp",
 	"confirmTotp":             "POST " + APIPrefix + "/me/mfa/totp/confirm",
 	"disableTotp":             "POST " + APIPrefix + "/me/mfa/totp/disable",
+	"startTotpChange":         "POST " + APIPrefix + "/me/mfa/totp/change",         // BE-311
+	"confirmTotpChange":       "POST " + APIPrefix + "/me/mfa/totp/change/confirm", // BE-311
 	"regenerateRecoveryCodes": "POST " + APIPrefix + "/me/mfa/recovery-codes",
 	"changeMyPassword":        "POST " + APIPrefix + "/me/password",
 	"requestEmailChange":      "POST " + APIPrefix + "/me/email-change",

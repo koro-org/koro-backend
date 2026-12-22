@@ -38,8 +38,10 @@ import (
 // reset, the operator's bootstrap that removes it and an erasure all hold
 // that lock, and all of them close the account's sessions: none opens
 // after them on an earlier password. A change of the second step does the
-// same to a second step passed before it (openSession, factorState; BE-302);
-// the challenge itself stays: it asks for a factor the account has now.
+// same to a second step passed before it (openSession, factorState; BE-302).
+// The challenge itself ends with the authenticator that was on when it began
+// (overtaken, BE-311); any other change leaves it: it asks for a factor the
+// account has now.
 const (
 	// ChallengeTTL is the lifetime of a login challenge.
 	ChallengeTTL = 5 * time.Minute
@@ -83,7 +85,12 @@ type challenge struct {
 	Attempts       int        `json:"attempts"`
 	SMSSent        int        `json:"sms_sent,omitempty"` // codes sent by SMS for this challenge (BE-172)
 	CredentialMark string     `json:"credential_mark"`    // credentialMark of the password step
+	TOTP           int64      `json:"totp,omitempty"`     // TOTP.since at the password step; 0: none (or a release before BE-311)
 }
+
+// overtaken reports whether the authenticator that was on when the challenge
+// began is no longer the account's: another one replaced it or it went off.
+func (c challenge) overtaken(now loginFactors) bool { return c.TOTP != 0 && c.TOTP != now.state.totp }
 
 // credentialMark binds challenge id to the stored password hash of its
 // account: the SHA-256 of both. The store holds neither the hash nor the
@@ -158,7 +165,8 @@ func (s *service) beginMFA(ctx context.Context, u User, f loginFactors, client C
 	if err != nil {
 		return LoginResult{}, err
 	}
-	c := challenge{UserID: u.ID, Client: client, DeviceLabel: label, ExpiresAt: s.now().Add(ChallengeTTL), CredentialMark: credentialMark(id, password)}
+	c := challenge{UserID: u.ID, Client: client, DeviceLabel: label, ExpiresAt: s.now().Add(ChallengeTTL), CredentialMark: credentialMark(id, password),
+		TOTP: f.state.totp}
 	b, err := json.Marshal(c)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("identity: challenge: %w", err)
@@ -230,8 +238,8 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if !f.any() {
-		return LoginResult{}, s.refuseSecondStep(reasonChanged) // the second step went off meanwhile
+	if !f.any() || c.overtaken(f) {
+		return LoginResult{}, s.refuseSecondStep(reasonChanged) // the second step went off, or its app is another one
 	}
 	kind, ok := in.factor(), false
 	switch {
@@ -343,6 +351,18 @@ func (m *MemChallenges) Put(_ context.Context, key string, value []byte, ttl tim
 	defer m.mu.Unlock()
 	m.items[key] = memChallenge{value: append([]byte(nil), value...), expires: m.clock.Now().Add(ttl)}
 	return nil
+}
+
+// Get implements ChallengeStore.
+func (m *MemChallenges) Get(_ context.Context, key string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it, ok := m.items[key]
+	if !ok || !m.clock.Now().Before(it.expires) {
+		delete(m.items, key)
+		return nil, false, nil
+	}
+	return append([]byte(nil), it.value...), true, nil
 }
 
 // Take implements ChallengeStore.

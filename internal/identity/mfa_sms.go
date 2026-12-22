@@ -41,7 +41,7 @@ type loginFactors struct {
 // factorState tells one state of an account's second step from another
 // (changedSince). The zero value is an account without a second step.
 type factorState struct {
-	totp  int64  // when TOTP was confirmed (µs)
+	totp  int64  // when TOTP was confirmed (TOTP.since)
 	codes int64  // when the unused recovery codes were issued (µs); 0: none left
 	sms   int64  // since when the SMS step is on (µs)
 	phone string // its number
@@ -81,13 +81,11 @@ func (f loginFactors) methods() []string {
 func (s *service) secondFactors(ctx context.Context, u User) (loginFactors, error) {
 	f := loginFactors{TOTP: u.MFAEnabled}
 	if f.TOTP {
-		t, found, err := s.mfa().TOTP(ctx, u.ID)
+		t, _, err := s.mfa().TOTP(ctx, u.ID)
 		if err != nil {
 			return f, err
 		}
-		if found && t.ConfirmedAt != nil {
-			f.state.totp = t.ConfirmedAt.UnixMicro()
-		}
+		f.state.totp = t.since()
 		at, found, err := s.mfa().RecoveryCodesIssuedAt(ctx, u.ID)
 		if err != nil {
 			return f, err
@@ -177,7 +175,7 @@ func (s *service) sendLoginCode(ctx context.Context, id string, c *challenge, no
 	if err != nil {
 		return SMSCodeSent{}, err
 	}
-	if !f.SMS {
+	if !f.SMS || c.overtaken(f) {
 		return SMSCodeSent{}, ErrMFALoginFailed
 	}
 	if c.SMSSent >= maxChallengeSMS {

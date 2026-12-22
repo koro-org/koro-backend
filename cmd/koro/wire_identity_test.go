@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -727,7 +728,8 @@ func TestWire_IdentityEmailGoesThroughNotify(t *testing.T) {
 // TestWire_AdminMFAOverHTTP runs BE-016 end to end through the real
 // ActorResolver: an admin without MFA is refused on the role path
 // (authz.mfa_required), enrolls and confirms TOTP (the session steps up),
-// then signs in again in two steps (03 §6.4).
+// sees which accounts have which second step, then signs in again in two
+// steps (03 §6.4).
 func TestWire_AdminMFAOverHTTP(t *testing.T) {
 	t.Parallel()
 	e := newActorEnv(t)
@@ -791,6 +793,22 @@ func TestWire_AdminMFAOverHTTP(t *testing.T) {
 	if code, body = do(http.MethodGet, "/api/v1/admin/platform-roles", tok, ""); code != http.StatusOK {
 		t.Fatalf("admin call after the step-up = %d %v", code, body)
 	}
+	// The account summary tells the two second steps apart, never with the
+	// number (BE-311).
+	const number = "+905550000311"
+	bySMS := e.user(t, nil)
+	if err := e.store.PutPhone(t.Context(), identity.Phone{UserID: bySMS.ID, Number: number, VerifiedAt: now, SMSMFAEnabledAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[uuid.UUID][2]bool{u.ID: {true, false}, bySMS.ID: {false, true}, e.user(t, nil).ID: {false, false}} {
+		code, body = do(http.MethodGet, "/api/v1/admin/users/"+id.String(), tok, "")
+		if code != http.StatusOK || body["mfa_enabled"] != want[0] || body["sms_mfa_enabled"] != want[1] {
+			t.Fatalf("second steps = %d: %v, %v; want %v", code, body["mfa_enabled"], body["sms_mfa_enabled"], want)
+		}
+		if strings.Contains(fmt.Sprint(body), number[3:]) {
+			t.Fatal("the summary shows the number")
+		}
+	}
 	// A new sign-in takes two steps; the password step opens nothing.
 	code, body = do(http.MethodPost, "/api/v1/auth/sessions", "", login)
 	if code != http.StatusOK || body["mfa_required"] != true || body["token"] != nil || body["challenge_id"] == nil {
@@ -822,7 +840,8 @@ func TestIdentityTemplates_MFAAndRoleAlertsRender(t *testing.T) {
 	}
 	cases := map[string][]string{
 		"identity.mfa_notice": {identity.NoticeMFAEnabled, identity.NoticeMFADisabled, identity.NoticeRecoveryCodeUsed,
-			identity.NoticeRecoveryCodesRegenerated, identity.NoticeMFAReset},
+			identity.NoticeRecoveryCodesRegenerated, identity.NoticeMFAReset, identity.NoticeMFAChanged,
+			identity.NoticeMFAChangeRecoveryCode},
 		"identity.role_alert": {identity.AlertRoleRequested, identity.AlertRoleGranted, identity.AlertRoleRejected,
 			identity.AlertRoleRevokeRequested, identity.AlertRoleRevoked},
 		"identity.phone_notice": {identity.NoticePhoneVerified, identity.NoticePhoneRemoved, identity.NoticeSMSMFAEnabled,

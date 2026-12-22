@@ -164,6 +164,9 @@ type rOperation struct {
 	late   func(on bool) // overloads the proof check (hasher or TOTP read)
 	denied audittest.Row // the record of a refused proof
 	kind   string        // metadata.reauth of the success record
+	// writeOnly: only the write locks the account. The others lock it once
+	// before, to clear the failure counter with the accepted proof.
+	writeOnly bool
 }
 
 // password is an R operation of a password account: wrong and good
@@ -238,7 +241,9 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 		u.FailedLogins, u.LockedUntil = 5, &until
 	}
 	op.changed(t, e, "locked out before the proof was accepted", 0, lock, problem.ErrRateLimited)
-	op.changed(t, e, "locked out before the write", 1, lock, problem.ErrRateLimited)
+	if !op.writeOnly {
+		op.changed(t, e, "locked out before the write", 1, lock, problem.ErrRateLimited)
+	}
 
 	for _, refused := range []struct {
 		name  string
@@ -353,6 +358,16 @@ func (e *reauthEnv) phoneOperation(t *testing.T, act authz.Action, call func(ctx
 		denied: deniedRow(act, u.ID, "user", &u.ID, nil)})
 }
 
+// startOperation is startTotpChange (BE-311) by a, u's session.
+func (e *reauthEnv) startOperation(u identity.User, a authz.Actor) rOperation {
+	return rOperation{user: u.ID,
+		call: func(ctx context.Context, p identity.ReauthProof) error {
+			_, err := e.svc.StartTOTPChange(ctx, a, p)
+			return err
+		},
+		denied: deniedRow(authz.IdentityMfaChangeRequest, u.ID, "user", &u.ID, nil)}
+}
+
 func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 	t.Parallel()
 	goodPasswordHash() // the shared hasher outside the bubbles
@@ -417,6 +432,49 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 					return err
 				},
 				denied: deniedRow(authz.IdentityMfaConfirm, u.ID, "user", &u.ID, nil)})
+		}},
+		{"startTotpChange", func(t *testing.T, e *reauthEnv) rOperation {
+			u, a, secret, _ := e.mfaUser(t, "app@example.com")
+			return e.totpProof(t, e.startOperation(u, a), secret, true)
+		}},
+		{"startTotpChange recovery code", func(t *testing.T, e *reauthEnv) rOperation {
+			u, a, secret, codes := e.mfaUser(t, "app@example.com")
+			op := e.totpProof(t, e.startOperation(u, a), secret, true)
+			op.wrong = func() identity.ReauthProof { return byRecovery("aaaaa-aaaaa-aaaaa-aaaaa-aaaaaa") }
+			op.good = func() identity.ReauthProof { return byRecovery(codes[0]) } // the same one: a refusal leaves it unused
+			op.kind = "recovery_code"
+			return op
+		}},
+		{"confirmTotpChange", func(t *testing.T, e *reauthEnv) rOperation {
+			u, a, _, _ := e.mfaUser(t, "newapp@example.com")
+			row, _, err := e.store.TOTP(t.Context(), u.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+			sealed, err := testEnvelope().Seal(t.Context(), identity.TOTPSecretPurpose(u.ID), []byte(secret))
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := e.password(rOperation{user: u.ID,
+				call: func(ctx context.Context, p identity.ReauthProof) error {
+					_, _, err := e.svc.ConfirmTOTPChange(ctx, a, totpCode(t, secret, e.clk.Now()), p)
+					return err
+				},
+				denied: deniedRow(authz.IdentityMfaChangeConfirm, u.ID, "user", &u.ID, nil)})
+			// A change is open whenever a proof is made: the clock moves past
+			// its lifetime between the steps of run.
+			open := func(proof func() identity.ReauthProof) func() identity.ReauthProof {
+				return func() identity.ReauthProof {
+					if err := identity.SeedTOTPChange(t.Context(), e.chal, row, a.SessionID, sealed, e.clk.Now().Add(identity.TOTPChangeTTL), e.clk.Now()); err != nil {
+						t.Fatal(err)
+					}
+					return proof()
+				}
+			}
+			op.wrong, op.good = open(op.wrong), open(op.good)
+			op.writeOnly = true // the password alone clears no counter of an MFA account
+			return op
 		}},
 		{"disableTotp", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "disable@example.com")

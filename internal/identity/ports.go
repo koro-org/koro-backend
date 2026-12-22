@@ -137,12 +137,17 @@ type SecretBox interface {
 	Open(ctx context.Context, purpose string, sealed []byte) ([]byte, error)
 }
 
-// ChallengeStore keeps short-lived login challenges (Redis in production,
-// 06 H-16; cmd/koro adapts go-redis, identity never imports it). Keys are
-// digests of the challenge IDs, so the store never holds a usable ID.
+// ChallengeStore keeps short-lived login challenges and the open change of an
+// account's authenticator app (Redis in production, 06 H-16; cmd/koro adapts
+// go-redis, identity never imports it). The key of a challenge is the digest
+// of its ID, so the store never holds a usable ID; a change is keyed by its
+// account and holds the new secret sealed (SecretBox).
 type ChallengeStore interface {
-	// Put stores value under key for ttl (> 0).
+	// Put stores value under key for ttl (> 0), in place of an earlier one.
 	Put(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	// Get returns the value of key and leaves it. found=false when there is
+	// none or it expired.
+	Get(ctx context.Context, key string) (value []byte, found bool, err error)
 	// Take returns the value of key and removes it atomically (GETDEL):
 	// a challenge is used at most once. found=false when there is none or
 	// it expired.

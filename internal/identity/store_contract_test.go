@@ -558,13 +558,52 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 				t.Fatalf("UseTOTPStep(%d) = %v %v, want %v", c.step, used, err, c.want)
 			}
 		}
+		// Another authenticator (BE-311): over the confirmation it was read with
+		// only, to the microsecond, and as a new enrollment with its own step.
+		at, step := contractBase.Add(time.Hour), int64(7)
+		next := identity.TOTP{UserID: u.ID, SecretEnc: []byte("sealed-4"), ConfirmedAt: &at, LastUsedStep: &step, CreatedAt: contractStale}
+		for name, c := range map[string]struct {
+			user uuid.UUID
+			was  time.Time
+		}{"another confirmation": {u.ID, contractBase.Add(time.Microsecond)}, "another account": {uuid.NewV7(), contractBase}} {
+			x := next
+			x.UserID = c.user
+			if ok, err := s.ReplaceTOTP(ctx, x, c.was); ok || err != nil {
+				t.Fatalf("ReplaceTOTP over %s = %v, %v", name, ok, err)
+			}
+		}
+		if ok, err := s.ReplaceTOTP(ctx, next, contractBase); !ok || err != nil {
+			t.Fatalf("ReplaceTOTP = %v, %v", ok, err)
+		}
+		if ok, err := s.ReplaceTOTP(ctx, next, contractBase); ok || err != nil {
+			t.Fatalf("ReplaceTOTP twice = %v, %v", ok, err)
+		}
+		got, _, _ = s.TOTP(ctx, u.ID)
+		if string(got.SecretEnc) != "sealed-4" || got.ConfirmedAt == nil || !got.ConfirmedAt.Equal(at) || got.LastUsedStep == nil || *got.LastUsedStep != step ||
+			got.CreatedAt.Before(first.CreatedAt) {
+			t.Fatalf("TOTP after ReplaceTOTP = %+v", got)
+		}
+		if used, _ := s.UseTOTPStep(ctx, u.ID, step); used {
+			t.Fatal("the new authenticator's first step was accepted again")
+		}
 		hashes := [][]byte{token.Hash("code-1"), token.Hash("code-2")}
 		if err := s.ReplaceRecoveryCodes(ctx, u.ID, hashes, contractBase); err != nil {
 			t.Fatal(err)
 		}
+		unused := func(user uuid.UUID, hash []byte, want bool) {
+			t.Helper()
+			if ok, err := s.RecoveryCodeUnused(ctx, user, hash); ok != want || err != nil {
+				t.Fatalf("RecoveryCodeUnused = %v, %v; want %v", ok, err, want)
+			}
+		}
+		unused(u.ID, hashes[0], true)
+		unused(u.ID, hashes[0], true) // asking uses nothing up
+		unused(uuid.NewV7(), hashes[0], false)
+		unused(u.ID, token.Hash("code-9"), false)
 		if used, _ := s.UseRecoveryCode(ctx, u.ID, hashes[0], contractBase); !used {
 			t.Fatal("recovery code not accepted")
 		}
+		unused(u.ID, hashes[0], false)
 		if used, _ := s.UseRecoveryCode(ctx, u.ID, hashes[0], contractBase); used {
 			t.Fatal("recovery code accepted twice")
 		}

@@ -28,10 +28,10 @@ func TestSend_SecurityAlertsReachInboxAndPush(t *testing.T) {
 			alerts = append(alerts, id)
 		}
 	}
-	// The 14 alerts of BE-205 and the new sign-in alert (BE-209), which
-	// also serves its e-mail.
-	if len(alerts) != 15 {
-		t.Fatalf("found %d security alert templates, want 15: %v", len(alerts), alerts)
+	// The 14 alerts of BE-205, the new sign-in alert (BE-209), which also
+	// serves its e-mail, and the two of another authenticator app (BE-311).
+	if len(alerts) != 17 {
+		t.Fatalf("found %d security alert templates, want 17: %v", len(alerts), alerts)
 	}
 	uid := newID()
 	for _, ch := range notify.PrefChannels() {

@@ -14,8 +14,9 @@ import (
 // Resolver is the test httpx.ActorResolver of the authz matrix: it maps
 // bearer tokens to actors, so the full HTTP stack runs without identity
 // (BE-014). It follows the production contract: unknown tokens and cookie
-// credentials are problem.ErrUnauthenticated, and the actor goes into ctx
-// with authz.WithActor and obs.WithActorID.
+// credentials are problem.ErrUnauthenticated, the actor carries the digest of
+// the request's credential and goes into ctx with authz.WithActor and
+// obs.WithActorID.
 type Resolver struct {
 	mu     sync.RWMutex
 	actors map[[sha256.Size]byte]authz.Actor
@@ -53,5 +54,6 @@ func (r *Resolver) Resolve(ctx context.Context, cred httpx.Credential) (context.
 	if !ok {
 		return nil, problem.ErrUnauthenticated
 	}
+	a.Credential = authz.NewCredentialDigest(cred.TokenHash)
 	return obs.WithActorID(authz.WithActor(ctx, a), a.UserID.String()), nil
 }

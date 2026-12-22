@@ -263,13 +263,22 @@ func recoveryHash(userID uuid.UUID, code string) []byte {
 	return h.Sum(nil)
 }
 
-// useRecoveryCode consumes one recovery code of userID (single use).
-func (s *service) useRecoveryCode(ctx context.Context, userID uuid.UUID, raw string) (bool, error) {
+// findRecoveryCode returns the hash of raw, as typed, when it is an unused
+// recovery code of userID; nil when it is none. It uses nothing up: whoever
+// accepts the code spends it in the transaction it is spent for
+// (openSession, whileProven), so a refusal after this leaves it to its
+// holder.
+func (s *service) findRecoveryCode(ctx context.Context, userID uuid.UUID, raw string) ([]byte, error) {
 	code, ok := normalizeRecovery(raw)
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
-	return s.mfa().UseRecoveryCode(ctx, userID, recoveryHash(userID, code), s.now())
+	hash := recoveryHash(userID, code)
+	unused, err := s.mfa().RecoveryCodeUnused(ctx, userID, hash)
+	if err != nil || !unused {
+		return nil, err
+	}
+	return hash, nil
 }
 
 // requiresMFA reports whether the user holds an MFA role (03 §6.4, k1;
@@ -363,7 +372,14 @@ func (s *service) newTOTPKey(ctx context.Context, u User) (TOTPEnrollment, []byt
 // ten recovery codes are issued and the current session becomes MFA
 // verified (04 §2.1). Every other session closes and the current one gets a
 // new token (renewSession).
-func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, proof ReauthProof) (RecoveryCodes, SessionRenewal, error) {
+//
+// An authenticator is a second step like the SMS one, and its codes prove
+// what the code of the current number does (asksChangeCode). So while the SMS
+// step is on, setting one up is a change of the second step and takes that
+// code too: phoneCode, as in StartPhoneVerification (BE-314). It is asked for
+// here and not by enrollTotp: a secret that is not confirmed changes nothing
+// about the account, and one SMS covers the whole setup.
+func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, proof ReauthProof, phoneCode string) (RecoveryCodes, SessionRenewal, error) {
 	fail := func(err error) (RecoveryCodes, SessionRenewal, error) { return nil, SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityMfaConfirm, ownUser(a)); err != nil {
 		return fail(err)
@@ -393,6 +409,14 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	if err != nil {
 		return fail(err)
 	}
+	phone, _, err := s.phones().Phone(ctx, u.ID)
+	if err != nil {
+		return fail(err)
+	}
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityMfaConfirm, phone, p.kind, phoneCode)
+	if err != nil {
+		return fail(err)
+	}
 	step, err := s.firstCode(ctx, a, authz.IdentityMfaConfirm, u, t, raw)
 	if err != nil {
 		return fail(err)
@@ -403,21 +427,28 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	}
 	var renewed SessionRenewal
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
+		// As it is under the lock: the SMS step may have gone on since.
+		if phone, _, err = s.phones().Phone(ctx, u.ID); err != nil {
+			return err
+		}
+		if err := s.takeChangeCode(ctx, &cur, phone, p.kind, changeCode); err != nil {
+			return err
+		}
 		now := s.now()
-		confirmed, err := s.mfa().ConfirmTOTP(ctx, u.ID, step, now)
+		confirmed, err := s.mfa().ConfirmTOTP(ctx, u.ID, t.SecretEnc, step, now)
 		if err != nil {
 			return err
 		}
 		if !confirmed {
-			return ErrMFANotEnrolled // a concurrent confirmation won
+			return ErrMFANotEnrolled // confirmed meanwhile, or enrolled again: the code was of the earlier secret
 		}
 		var n int
 		if renewed, n, err = s.settleTOTP(ctx, cur, mine, hashes, now); err != nil {
 			return err
 		}
 		s.notifyUser(ctx, u.ID, NoticeMFAEnabled)
-		return s.d.Audit.Log(ctx, event(authz.IdentityMfaConfirm, audit.Success, resourceUser, u.ID,
-			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount, "sessions_revoked": n}).By(a))
+		return s.d.Audit.Log(ctx, event(authz.IdentityMfaConfirm, audit.Success, resourceUser, u.ID, withChangeCode(
+			map[string]any{audit.MetaReauth: p.kind, "recovery_code_count": recoveryCodeCount, "sessions_revoked": n}, changeCode)).By(a))
 	})
 	if err != nil {
 		return fail(err)
@@ -555,12 +586,17 @@ func (s *service) DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthPr
 }
 
 // dropMFA deletes the TOTP secret and recovery codes of userID and turns
-// mfa_enabled off, in the transaction carried by ctx.
+// mfa_enabled off, in the transaction carried by ctx. No session stays
+// MFA-verified: what it was verified with is gone, and a role that asks for
+// the second factor asks for a new one (BE-314).
 func (s *service) dropMFA(ctx context.Context, userID uuid.UUID) error {
 	if _, err := s.mfa().DeleteTOTP(ctx, userID); err != nil {
 		return err
 	}
 	if _, err := s.mfa().DeleteRecoveryCodes(ctx, userID); err != nil {
+		return err
+	}
+	if err := s.sessions().ClearSessionsMFA(ctx, userID); err != nil {
 		return err
 	}
 	cur, err := s.users().LockUser(ctx, userID)

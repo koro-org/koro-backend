@@ -147,8 +147,9 @@ func Register(api huma.API, svc Service) {
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "requestEmailChange", Method: http.MethodPost, Path: "/me/email-change", DefaultStatus: http.StatusAccepted,
 		Summary: "Change my e-mail address",
-		Description: "A confirmation link goes to the new address, a notice to the current one. A new password ends an " +
-			"unconfirmed change: ask for it again.",
+		Description: "A confirmation link goes to the new address, a notice to the current one. The answer, its time (at " +
+			"least 0.5 s past the proof) and the notice are the same when another account has the address; that one gets no " +
+			"link. A new request or a new password ends an unconfirmed change: ask for it again.",
 	}, op.Meta{Action: string(authz.IdentityEmailChangeRequest), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.emailChange)
 

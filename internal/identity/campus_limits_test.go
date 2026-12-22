@@ -38,7 +38,7 @@ func (r sessionActors) Resolve(ctx context.Context, cred httpx.Credential) (cont
 		return nil, err
 	}
 	return authz.WithActor(ctx, authz.Actor{Kind: authz.KindUser, UserID: p.UserID, SessionID: p.SessionID,
-		StudentStatus: authz.StudentNone}), nil
+		Credential: authz.NewCredentialDigest(cred.TokenHash), StudentStatus: authz.StudentNone}), nil
 }
 
 // tokenActors resolves test tokens to fixed actors (no session rows).

@@ -140,7 +140,7 @@ func TestTOTPChange(t *testing.T) {
 			ctx := t.Context()
 			u := e.smsMFAUser(t, f, email, testPhone)
 			_, a := e.login2(t, f, email)
-			secret, codes := e.enableMFA(t, a)
+			secret, codes := e.enableMFA(t, a, e.changeCode(t, f, a, testPhone))
 			steady.on = true
 			e.clk.Advance(time.Minute)
 			other := e.foreignSession(t, u.ID, identity.ClientWeb)
@@ -703,7 +703,7 @@ func TestTOTPChange_EndsSignInsUnderWay(t *testing.T) {
 	ctx, anon := t.Context(), authz.Anonymous()
 	u := e.smsMFAUser(t, f, email, testPhone)
 	_, a := e.login2(t, f, email)
-	secret, _ := e.enableMFA(t, a)
+	secret, _ := e.enableMFA(t, a, e.changeCode(t, f, a, testPhone))
 	c := e.startChange(t, a, byCode(e.nextCode(t, secret)))
 	var open []string
 	for range 4 {

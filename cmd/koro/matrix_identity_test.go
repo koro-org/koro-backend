@@ -61,7 +61,7 @@ func (w *identityWiring) matrixFixtures(fx *matrixFixtures) error {
 		if err := w.store.InsertUser(ctx, u); err != nil {
 			return fmt.Errorf("account %s: %w", p.Name, err)
 		}
-		if err := insertMatrixSession(ctx, w.store, p.Actor.SessionID, u.ID, now); err != nil {
+		if err := insertMatrixSession(ctx, w.store, p.Actor.SessionID, u.ID, token.Hash(p.Token), now); err != nil {
 			return fmt.Errorf("session %s: %w", p.Name, err)
 		}
 		// The persona's platform roles in effect, as bootstrap rows (02 §5.7),
@@ -126,7 +126,11 @@ func (w *identityWiring) matrixFixtures(fx *matrixFixtures) error {
 			if err != nil {
 				return err
 			}
-			if err := insertMatrixSession(ctx, w.store, id, owner, now); err != nil {
+			_, hash, err := token.New() // nobody's request carries it
+			if err != nil {
+				return err
+			}
+			if err := insertMatrixSession(ctx, w.store, id, owner, hash, now); err != nil {
 				return fmt.Errorf("fixture %s: %w", f.Name, err)
 			}
 		case "email_token":
@@ -230,11 +234,10 @@ func (w *identityWiring) matrixFixtures(fx *matrixFixtures) error {
 	return nil
 }
 
-func insertMatrixSession(ctx context.Context, s identity.Store, id, userID uuid.UUID, now time.Time) error {
-	_, hash, err := token.New()
-	if err != nil {
-		return err
-	}
+// insertMatrixSession opens a session with the credential whose digest is
+// hash: a persona's bearer token, so that the operations that renew the
+// session find the request's credential on it (BE-314).
+func insertMatrixSession(ctx context.Context, s identity.Store, id, userID uuid.UUID, hash []byte, now time.Time) error {
 	return s.InsertSession(ctx, identity.Session{
 		ID: id, UserID: userID, TokenHash: hash, ClientKind: identity.ClientMobile, CreatedAt: now, LastSeenAt: now,
 		IdleExpiresAt: now.Add(365 * 24 * time.Hour), AbsoluteExpiresAt: now.Add(730 * 24 * time.Hour), DeviceLabel: "Matris",
@@ -352,7 +355,7 @@ func (w *identityWiring) matrixTOTP(ctx context.Context, u identity.User, sessio
 	}
 	// Confirmed two steps before the container clock: the code of "now" is fresh.
 	step := matrixClock.Unix()/30 - 2
-	if _, err := w.store.ConfirmTOTP(ctx, u.ID, step, u.CreatedAt); err != nil {
+	if _, err := w.store.ConfirmTOTP(ctx, u.ID, sealed, step, u.CreatedAt); err != nil {
 		return err
 	}
 	cur, err := w.store.User(ctx, u.ID)

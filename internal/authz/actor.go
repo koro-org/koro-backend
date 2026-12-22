@@ -101,6 +101,7 @@ type Actor struct {
 	Kind          Kind
 	UserID        uuid.UUID
 	SessionID     uuid.UUID
+	Credential    CredentialDigest // what the request came with; a session that was renewed since has another one
 	PlatformRoles []PlatformRole
 	Memberships   []Membership
 	StudentStatus StudentStatus

@@ -408,7 +408,7 @@ func TestSMSMFA_NotOfferedNextToTOTPForMFARole(t *testing.T) {
 	e, f := smsEnv(t)
 	u := e.smsMFAUser(t, f, "both@example.com", testPhone)
 	_, a := e.login2(t, f, "both@example.com")
-	e.enableMFA(t, a)
+	e.enableMFA(t, a, e.changeCode(t, f, a, testPhone))
 	ch := e.passwordStep(t, "both@example.com", identity.ClientMobile)
 	if strings.Join(ch.Methods, ",") != "totp,recovery_code,sms" {
 		t.Fatalf("methods without a role = %v", ch.Methods)

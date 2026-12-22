@@ -252,8 +252,8 @@ type Service interface {
 	// the current session becomes MFA verified. Like every change of the
 	// second step (the operations that answer a SessionRenewal), it closes
 	// the account's other sessions and gives the current one a new token
-	// (BE-302).
-	ConfirmTOTP(ctx context.Context, a authz.Actor, code string, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
+	// (BE-302). phoneCode as in StartPhoneVerification (BE-314).
+	ConfirmTOTP(ctx context.Context, a authz.Actor, code string, proof ReauthProof, phoneCode string) (RecoveryCodes, SessionRenewal, error)
 	// VerifyMFA is verifyMfa: step-up of the current session.
 	VerifyMFA(ctx context.Context, a authz.Actor, code string) error
 	// DisableTOTP is disableTotp (R; 409 for MFA roles, k1).
@@ -273,12 +273,12 @@ type Service interface {
 	RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
 
 	// SendPhoneChangeCode is sendPhoneChangeCode (R; BE-186): a code by SMS
-	// to the current number for a change of the phone factor.
+	// to the current number for a change of the second step.
 	SendPhoneChangeCode(ctx context.Context, a authz.Actor, proof ReauthProof) (SMSCodeSent, error)
 	// StartPhoneVerification is startPhoneVerification (R; BE-172): a code
 	// by SMS to the number (202 whether or not another account holds it).
 	// phoneCode is the code of the current number, when the change asks for
-	// one (BE-186; also RemovePhone, DisableSMSMFA).
+	// one (BE-186; also RemovePhone, DisableSMSMFA and ConfirmTOTP).
 	StartPhoneVerification(ctx context.Context, a authz.Actor, phone string, proof ReauthProof, phoneCode string) (SMSCodeSent, error)
 	// ConfirmPhoneVerification is confirmPhoneVerification: the code makes
 	// its number the caller's. The renewal is zero unless the number replaced

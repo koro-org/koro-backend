@@ -237,8 +237,16 @@ func TestPhoneChange_CodeOfItsOwnSession(t *testing.T) {
 	u := e.smsMFAUser(t, f, email, testPhone)
 	_, a := e.login2(t, f, email)
 	_, b := e.login2(t, f, email)
+	enr, err := e.svc.EnrollTOTP(ctx, b, pwProof)
+	if err != nil {
+		t.Fatal(err)
+	}
 	code := e.changeCode(t, f, a, testPhone)
 	for name, change := range map[string]func() error{
+		"authenticator": func() error {
+			_, r, err := e.svc.ConfirmTOTP(ctx, b, totpCode(t, enr.Secret, e.clk.Now()), pwProof, code)
+			return renewErr(r, err)
+		},
 		"start":   func() error { _, err := e.svc.StartPhoneVerification(ctx, b, testPhone2, pwProof, code); return err },
 		"remove":  func() error { return renewErr(e.svc.RemovePhone(ctx, b, pwProof, code)) },
 		"disable": func() error { return renewErr(e.svc.DisableSMSMFA(ctx, b, pwProof, code)) },

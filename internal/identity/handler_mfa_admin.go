@@ -34,7 +34,9 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		OperationID: "enrollTotp", Method: http.MethodPost, Path: "/me/mfa/totp",
 		Summary: "Start TOTP enrollment",
 		Description: "reauth.password is the proof (06 H-46). Returns a new TOTP secret (only in this response; stored " +
-			"encrypted). An earlier unconfirmed enrollment is replaced. 409 identity.mfa_already_enabled when TOTP is on.",
+			"encrypted). An earlier unconfirmed enrollment is replaced. 409 identity.mfa_already_enabled when TOTP is on. " +
+			"While the SMS second step is on, confirmTotp also takes a code of the current number: send it with " +
+			"sendPhoneChangeCode (this call does not take one).",
 	}, op.Meta{Action: string(authz.IdentityMfaEnroll), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.enrollTOTP)
 
@@ -43,7 +45,9 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		Summary: "Confirm TOTP enrollment",
 		Description: "reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and " +
 			"returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code " +
-			"is 422 identity.invalid_mfa_code. " + renewedSessionDoc,
+			"is 422 identity.invalid_mfa_code; 409 identity.mfa_not_enrolled when there is no enrollment to confirm, or " +
+			"another one replaced the one whose code this is. " + phoneCodeDoc + " The code stays usable when the call fails " +
+			"for another reason, so one SMS is enough for the setup. " + renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityMfaConfirm), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.confirmTOTP)
 
@@ -258,6 +262,14 @@ type codeInput struct {
 
 type confirmInput struct {
 	Body struct {
+		Code      string             `json:"code" minLength:"1" maxLength:"16" doc:"The current 6-digit TOTP code of the app being set up"`
+		Reauth    *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (06 H-46): reauth.password"`
+		PhoneCode string             `json:"phone_code,omitempty" maxLength:"16" doc:"The code of sendPhoneChangeCode, while the SMS second step is on"`
+	}
+}
+
+type changeConfirmInput struct {
+	Body struct {
 		Code   string             `json:"code" minLength:"1" maxLength:"16" doc:"The current 6-digit TOTP code of the app being set up"`
 		Reauth *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (06 H-46): reauth.password"`
 	}
@@ -273,7 +285,7 @@ func (h handler) confirmTOTP(ctx context.Context, in *confirmInput) (*recoveryCo
 	if err != nil {
 		return nil, err
 	}
-	codes, renewed, err := h.svc.ConfirmTOTP(ctx, a, in.Body.Code, reauthProof(in.Body.Reauth))
+	codes, renewed, err := h.svc.ConfirmTOTP(ctx, a, in.Body.Code, reauthProof(in.Body.Reauth), in.Body.PhoneCode)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +314,7 @@ func (h handler) startTOTPChange(ctx context.Context, in *totpChangeInput) (*tot
 	return &totpChangeOutput{Body: TOTPChangeDTO{TOTPEnrollmentDTO: toEnrollmentDTO(c.TOTPEnrollment), ExpiresAt: c.ExpiresAt}}, nil
 }
 
-func (h handler) confirmTOTPChange(ctx context.Context, in *confirmInput) (*recoveryCodesOutput, error) {
+func (h handler) confirmTOTPChange(ctx context.Context, in *changeConfirmInput) (*recoveryCodesOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err

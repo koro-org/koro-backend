@@ -431,6 +431,7 @@ func (s *service) setPasswordBySMS(ctx context.Context, u User, proof SMSCode, h
 		if !consumed {
 			return spent
 		}
+		cur.FailedLogins, cur.LockedUntil = 0, nil
 		n, err := s.setPassword(ctx, cur, hash, nil, now)
 		if err != nil {
 			return err

@@ -214,6 +214,10 @@ var (
 	errAccountLocked = errors.New("identity: the account was locked since its proof was accepted")
 )
 
+// errRecoveryCodeUsed: another request spent the sign-in's recovery code
+// since it was looked up (openSession). It is a wrong code by now.
+var errRecoveryCodeUsed = errors.New("identity: the recovery code was used since it was looked up")
+
 // proofOver reports whether stillProven refused.
 func proofOver(err error) bool {
 	return errors.Is(err, errAccountChanged) || errors.Is(err, errAccountLocked)
@@ -253,12 +257,13 @@ func (s *service) stillProven(ctx context.Context, u User, lock func(context.Con
 
 // signIn is a sign-in whose last factor was accepted.
 type signIn struct {
-	caller  authz.Actor // the request's actor: the session it carries is replaced
-	client  ClientKind
-	label   string      // device label
-	newHash string      // replaces the password hash when its parameters changed ("" keeps it)
-	factor  string      // the second factor: totp, recovery_code or sms; "" password only
-	factors factorState // the second step as it was before the last factor was checked
+	caller   authz.Actor // the request's actor: the session it carries is replaced
+	client   ClientKind
+	label    string      // device label
+	newHash  string      // replaces the password hash when its parameters changed ("" keeps it)
+	factor   string      // the second factor: totp, recovery_code or sms; "" password only
+	recovery []byte      // hash of the recovery code to spend (findRecoveryCode); nil: none
+	factors  factorState // the second step as it was before the last factor was checked
 }
 
 // openSession opens a session of u after the last factor (password, or
@@ -275,7 +280,9 @@ type signIn struct {
 // than this sign-in passed (errAccountChanged): that change closed the
 // account's other sessions, and this one would have been among them
 // (renewSession; BE-302). The session the request came with closes in the
-// same transaction (replaceSession).
+// same transaction (replaceSession). So is the recovery code of the sign-in
+// spent, and its holder told (03 §6.4-4): a code goes with the session it
+// opened, and a sign-in that opens none leaves it unused (BE-314).
 func (s *service) openSession(ctx context.Context, u User, in signIn) (LoginResult, error) {
 	now := s.now()
 	roles, err := s.roles().PlatformRoles(ctx, u.ID)
@@ -313,6 +320,16 @@ func (s *service) openSession(ctx context.Context, u User, in signIn) (LoginResu
 			return err
 		} else if f.state.changedSince(in.factors) {
 			return errAccountChanged
+		}
+		if in.recovery != nil {
+			used, err := s.mfa().UseRecoveryCode(ctx, cur.ID, in.recovery, now)
+			if err != nil {
+				return err
+			}
+			if !used {
+				return errRecoveryCodeUsed
+			}
+			s.notifyUser(ctx, cur.ID, NoticeRecoveryCodeUsed)
 		}
 		// Before the insert and under the row lock: the session is compared
 		// with the account's earlier ones only (BE-209).

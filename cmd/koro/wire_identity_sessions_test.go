@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,15 @@ type answer struct {
 
 func (d *device) do(method, path, body string) answer {
 	d.t.Helper()
-	req := httptest.NewRequestWithContext(d.t.Context(), method, path, strings.NewReader(body))
+	if body == "" {
+		return d.send(method, path, nil)
+	}
+	return d.send(method, path, strings.NewReader(body))
+}
+
+func (d *device) send(method, path string, body io.Reader) answer {
+	d.t.Helper()
+	req := httptest.NewRequestWithContext(d.t.Context(), method, path, body)
 	req.Header.Set("X-Koro-Client", "web")
 	if d.mobile {
 		req.Header.Set("X-Koro-Client", "mobile")
@@ -51,7 +60,7 @@ func (d *device) do(method, path, body string) answer {
 	default:
 		req.Header.Set("Cookie", httpx.SessionCookieName+"="+d.cred)
 	}
-	if body != "" {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
@@ -249,6 +258,59 @@ func TestSession_OtherSessionsEndWithMFA(t *testing.T) {
 			step("disableTotp", func() answer {
 				return mine.want(http.StatusNoContent, http.MethodPost, "/api/v1/me/mfa/totp/disable", `{"reauth":{"totp_code":"`+s.code(secret)+`"}}`)
 			})
+		})
+	}
+}
+
+// lateBody is a request body that arrives only after something else happened.
+type lateBody struct {
+	arrive func() string
+	r      io.Reader
+}
+
+func (b *lateBody) Read(p []byte) (int, error) {
+	if b.r == nil {
+		b.r = strings.NewReader(b.arrive())
+	}
+	return b.r.Read(p)
+}
+
+// TestSession_RenewedWhileARequestArrives (BE-314): a request is authenticated
+// before its body is read. When the holder renews the session in between, the
+// request's credential is not the session's any more: 401, no new credential
+// in the answer, and the holder's goes on working. On the web and in the mobile
+// app.
+func TestSession_RenewedWhileARequestArrives(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v1/me/mfa/recovery-codes"
+	for name, mobile := range map[string]bool{"web": false, "mobile": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSessionsHTTP(t)
+			mine := s.device(mobile)
+			s.login(mine, s.u)
+			secret, _ := mine.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp", "{"+pwReauth+"}").body["secret_base32"].(string)
+			mine.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+s.code(secret)+`",`+pwReauth+`}`)
+			body := func() string { return `{"reauth":{"totp_code":"` + s.code(secret) + `"}}` }
+
+			early := *mine
+			arrived := false
+			a := early.send(http.MethodPost, path, &lateBody{arrive: func() string {
+				arrived = true
+				mine.want(http.StatusOK, http.MethodPost, path, body())
+				return body()
+			}})
+			if !arrived || early.cred == mine.cred {
+				t.Fatalf("the session was not renewed while the body arrived (%v)", arrived)
+			}
+			if a.code != http.StatusUnauthorized || a.body["code"] != "unauthenticated" || a.body["recovery_codes"] != nil {
+				t.Fatalf("the earlier request = %d %v, want 401", a.code, a.body["code"])
+			}
+			if c, h := a.rec.Header().Get("Set-Cookie"), a.rec.Header().Get(identity.HeaderSessionToken); c != "" || h != "" {
+				t.Fatal("the refusal carries a credential")
+			}
+			mine.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
+			mine.want(http.StatusOK, http.MethodPost, path, body())
 		})
 	}
 }

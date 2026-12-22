@@ -84,7 +84,7 @@ func TestSessionCleanup_Postgres(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if _, r, err := s.svc.ConfirmTOTP(ctx, s.a, totpCode(t, enr.Secret, s.clk.Now()), pwProof); !errors.Is(err, identity.ErrUnauthenticated) || r.Token != "" {
+		if _, r, err := s.svc.ConfirmTOTP(ctx, s.a, totpCode(t, enr.Secret, s.clk.Now()), pwProof, ""); !errors.Is(err, identity.ErrUnauthenticated) || r.Token != "" {
 			t.Fatalf("ConfirmTOTP = %v, want 401", err)
 		}
 		for what, sql := range map[string]string{

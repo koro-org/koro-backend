@@ -462,7 +462,7 @@ func TestSubmitEduDocument_QueuesForAdmin(t *testing.T) {
 	dpo := e.staff(t, "dpo@example.com", authz.PlatformDPO)
 	problemtest.WantErr(t, func() error { _, err := e.svc.EduQueue(ctx, dpo, identity.EduQuery{}); return err }(), authz.ErrForbidden)
 	// The queue counter of the platform panel (BE-192): the same gate, one pending document.
-	counter, ok := e.svc.(identity.EduQueueStatistics)
+	counter, ok := e.mod.Service.(identity.EduQueueStatistics)
 	if !ok {
 		t.Fatal("identity.Service does not offer EduQueueStatistics")
 	}

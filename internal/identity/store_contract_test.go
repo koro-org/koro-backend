@@ -536,10 +536,14 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		if used, _ := s.UseTOTPStep(ctx, u.ID, 10); used {
 			t.Fatal("an unconfirmed TOTP accepted a step")
 		}
-		if ok, err := s.ConfirmTOTP(ctx, u.ID, 100, contractBase); !ok || err != nil {
+		// Only the secret the first code was checked with (BE-314).
+		if ok, err := s.ConfirmTOTP(ctx, u.ID, []byte("sealed-1"), 100, contractBase); ok || err != nil {
+			t.Fatalf("ConfirmTOTP of a replaced enrollment = %v %v", ok, err)
+		}
+		if ok, err := s.ConfirmTOTP(ctx, u.ID, []byte("sealed-2"), 100, contractBase); !ok || err != nil {
 			t.Fatalf("ConfirmTOTP = %v %v", ok, err)
 		}
-		if ok, _ := s.ConfirmTOTP(ctx, u.ID, 101, contractBase); ok {
+		if ok, _ := s.ConfirmTOTP(ctx, u.ID, []byte("sealed-2"), 101, contractBase); ok {
 			t.Fatal("confirmed twice")
 		}
 		got, found, _ := s.TOTP(ctx, u.ID)
@@ -800,6 +804,28 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		}
 		if x, _ := s.Session(ctx, sess.ID); x.MFAVerifiedAt == nil || !x.MFAVerifiedAt.Equal(at) {
 			t.Fatalf("mfa_verified_at %v", x.MFAVerifiedAt)
+		}
+		// Cleared (BE-314): every unrevoked session of the account, no other
+		// one's; a session that ended keeps what it was.
+		second, ended, theirs := contractSession(v.ID, contractBase), contractSession(v.ID, contractBase), contractSession(u.ID, contractBase)
+		for _, x := range []identity.Session{second, ended, theirs} {
+			if err := s.InsertSession(ctx, x); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.MarkSessionMFA(ctx, x.UserID, x.ID, at); !ok || err != nil {
+				t.Fatalf("MarkSessionMFA = %v, %v", ok, err)
+			}
+		}
+		if ok, err := s.RevokeSession(ctx, v.ID, ended.ID, at, identity.RevokeLogout); !ok || err != nil {
+			t.Fatalf("RevokeSession = %v, %v", ok, err)
+		}
+		if err := s.ClearSessionsMFA(ctx, v.ID); err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[uuid.UUID]bool{sess.ID: false, second.ID: false, ended.ID: true, theirs.ID: true} {
+			if x, err := s.Session(ctx, id); err != nil || (x.MFAVerifiedAt != nil) != want {
+				t.Fatalf("after ClearSessionsMFA: verified %v (%v), want %v", x.MFAVerifiedAt, err, want)
+			}
 		}
 	})
 	t.Run("admin search role filters", func(t *testing.T) {

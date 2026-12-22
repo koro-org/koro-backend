@@ -736,6 +736,18 @@ func (s gormStore) MarkSessionMFA(ctx context.Context, userID, id uuid.UUID, at 
 	return res.RowsAffected == 1, nil
 }
 
+// ClearSessionsMFA implements Store.
+//
+// cross-org: sessions belong to a user, not an org.
+func (s gormStore) ClearSessionsMFA(ctx context.Context, userID uuid.UUID) error {
+	res := db.Conn(ctx, s.orm).Exec(`UPDATE sessions SET mfa_verified_at = NULL
+		WHERE user_id = ? AND revoked_at IS NULL AND mfa_verified_at IS NOT NULL`, userID)
+	if res.Error != nil {
+		return fmt.Errorf("identity: clear session mfa: %w", db.Translate(res.Error))
+	}
+	return nil
+}
+
 // RotateSessionToken implements Store.
 //
 // cross-org: sessions belong to a user, not an org.
@@ -784,9 +796,9 @@ func (s gormStore) PutTOTP(ctx context.Context, t TOTP) error {
 // ConfirmTOTP implements Store.
 //
 // cross-org: MFA secrets belong to a user, not an org.
-func (s gormStore) ConfirmTOTP(ctx context.Context, userID uuid.UUID, step int64, at time.Time) (bool, error) {
+func (s gormStore) ConfirmTOTP(ctx context.Context, userID uuid.UUID, secretEnc []byte, step int64, at time.Time) (bool, error) {
 	res := db.Conn(ctx, s.orm).Exec(`UPDATE mfa_totp SET confirmed_at = ?, last_used_step = ?
-		WHERE user_id = ? AND confirmed_at IS NULL`, at, step, userID)
+		WHERE user_id = ? AND confirmed_at IS NULL AND secret_enc = ?`, at, step, userID, secretEnc)
 	if res.Error != nil {
 		return false, fmt.Errorf("identity: confirm totp: %w", db.Translate(res.Error))
 	}

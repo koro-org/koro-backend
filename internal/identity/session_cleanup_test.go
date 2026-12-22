@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -183,7 +184,7 @@ func secondStepChanges() []secondStepChange {
 				t.Fatal(err)
 			}
 			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
-				_, r, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof)
+				_, r, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof, "")
 				return r, err
 			}
 		}},
@@ -212,14 +213,14 @@ func secondStepChanges() []secondStepChange {
 			a := withNumber(t, e, email)
 			return a, func(ctx context.Context) (identity.SessionRenewal, error) { return e.svc.EnableSMSMFA(ctx, a, pwProof) }
 		}},
-		{"SMS step off", authz.IdentitySmsMfaDisable, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
+		{smsStepOff, authz.IdentitySmsMfaDisable, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
 			a := withStep(t, e, email)
 			code := e.changeCode(t, e.sms, a, testPhone)
 			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
 				return e.svc.DisableSMSMFA(ctx, a, pwProof, code)
 			}
 		}},
-		{"number of the SMS step removed", authz.IdentityPhoneChange, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
+		{smsNumberRemoved, authz.IdentityPhoneChange, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
 			a := withStep(t, e, email)
 			code := e.changeCode(t, e.sms, a, testPhone)
 			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
@@ -238,8 +239,28 @@ func secondStepChanges() []secondStepChange {
 				return r, err
 			}
 		}},
+		{totpNextToSMS, authz.IdentityMfaConfirm, func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
+			a := withStep(t, e, email)
+			enr, err := e.svc.EnrollTOTP(t.Context(), a, pwProof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := e.changeCode(t, e.sms, a, testPhone)
+			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
+				_, r, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof, code)
+				return r, err
+			}
+		}},
 	}
 }
+
+// The changes of an account with the SMS step on whose proof is the password
+// and the code of the current number.
+const (
+	smsStepOff       = "SMS step off"
+	smsNumberRemoved = "number of the SMS step removed"
+	totpNextToSMS    = "TOTP on next to the SMS step"
+)
 
 // foreignSession opens a session of user next to the public flow: whoever
 // holds it got it before the change under test.
@@ -314,7 +335,7 @@ func TestSecondStep_ChangeEndsTheOtherSessions(t *testing.T) {
 
 			// The number is on its own once the step is off: nothing about the
 			// sign-in changes any more, the token stays.
-			if tc.name == "SMS step off" {
+			if tc.name == smsStepOff {
 				r, err := e.svc.RemovePhone(t.Context(), a, pwProof, "")
 				if err != nil || r != (identity.SessionRenewal{}) {
 					t.Fatalf("removing the number without the step = %v, %v; want no renewal", r, err)
@@ -369,7 +390,7 @@ func TestSecondStep_NoChangeKeepsTheSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept("after an enrollment that is not confirmed")
-	_, r, err = e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), wrong)
+	_, r, err = e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), wrong, "")
 	problemtest.WantErr(t, renewErr(r, err), identity.ErrReauthFailed)
 	kept("after a wrong proof for TOTP")
 
@@ -450,11 +471,13 @@ func TestSecondStep_EndedSessionChangesNothing(t *testing.T) {
 				a, change := tc.setup(t, e, "ada@example.com")
 				other := e.foreignSession(t, a.UserID, identity.ClientWeb)
 				tasks := len(e.q.Tasks())
-				// Right before the write: a change with a proof locks the row a
-				// first time to accept it; the new number's code does not, nor
-				// does the password alone on an MFA account.
+				// Right before the write: a proof that clears the lockout
+				// counter locks the row a first time to do so; the new number's
+				// code does not, nor does the password alone on an account with
+				// a second step.
 				skip := 1
-				if tc.action == authz.IdentityPhoneVerify || tc.action == authz.IdentityMfaChangeConfirm {
+				if tc.action == authz.IdentityPhoneVerify || tc.action == authz.IdentityMfaChangeConfirm ||
+					slices.Contains([]string{smsStepOff, smsNumberRemoved, totpNextToSMS}, tc.name) {
 					skip = 0
 				}
 				ran := false

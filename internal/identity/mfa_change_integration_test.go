@@ -27,7 +27,7 @@ func newPGChange(t *testing.T) *pgChange {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codes, _, err := s.svc.ConfirmTOTP(t.Context(), s.a, totpCode(t, enr.Secret, s.clk.Now()), pwProof)
+	codes, _, err := s.svc.ConfirmTOTP(t.Context(), s.a, totpCode(t, enr.Secret, s.clk.Now()), pwProof, "")
 	if err != nil {
 		t.Fatal(err)
 	}

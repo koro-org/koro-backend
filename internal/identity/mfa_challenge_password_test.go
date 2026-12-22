@@ -74,7 +74,7 @@ func TestCompleteMFALogin_EndsWithThePassword(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), identity.ReauthProof{Password: otherPassword}); err != nil {
+			if _, _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), identity.ReauthProof{Password: otherPassword}, ""); err != nil {
 				t.Fatal(err)
 			}
 			return enr.Secret

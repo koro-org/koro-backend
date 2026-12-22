@@ -16,9 +16,11 @@ type mfaStore interface {
 	// PutTOTP writes a new, unconfirmed enrollment, replacing an earlier
 	// unconfirmed one. A confirmed row stays: ErrMFAAlreadyEnabled.
 	PutTOTP(ctx context.Context, t TOTP) error
-	// ConfirmTOTP confirms the open enrollment of userID at at and records
-	// step as used; confirmed=false when there is no open enrollment.
-	ConfirmTOTP(ctx context.Context, userID uuid.UUID, step int64, at time.Time) (confirmed bool, err error)
+	// ConfirmTOTP confirms the open enrollment of userID whose sealed secret
+	// is secretEnc, the one the first code was checked with, at at and
+	// records step as used; confirmed=false when there is no such open
+	// enrollment (any more).
+	ConfirmTOTP(ctx context.Context, userID uuid.UUID, secretEnc []byte, step int64, at time.Time) (confirmed bool, err error)
 	// ReplaceTOTP puts another confirmed secret in the place of the one of
 	// t.UserID that was confirmed at was (BE-311): one conditional UPDATE, so
 	// the account has the old one or the new one, never none. t's

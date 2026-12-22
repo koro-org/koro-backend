@@ -8,9 +8,10 @@ import (
 // AnswerFloor is the least time an answer of the operations that look an
 // account up by an address takes, counted from that lookup:
 // requestPasswordReset (both channels), confirmPasswordResetSms
-// (BE-195) and verifyPasswordResetSmsCode (BE-240), resendEmailVerification, registerAccount and
-// startEduVerification (BE-200); and the refusals of createSession (BE-269),
-// whose floor starts after the argon2id comparison every one of them pays
+// (BE-195) and verifyPasswordResetSmsCode (BE-240), resendEmailVerification,
+// registerAccount and startEduVerification (BE-200), requestEmailChange
+// (BE-314); and the refusals of createSession (BE-269), whose floor starts
+// after the argon2id comparison every one of them pays
 // (a sign-in that succeeds answers at once). The answer of these operations is the
 // same whatever the state of the account the address names; the floor
 // makes their duration independent of that state too. It covers the work

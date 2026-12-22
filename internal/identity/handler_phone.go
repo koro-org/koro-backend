@@ -12,18 +12,23 @@ import (
 	"koro/internal/platform/httpx/op"
 )
 
+// phoneCodeDoc is the rule of phone_code (checkChangeCode) in the
+// descriptions of the operations that take it.
+const phoneCodeDoc = "While the SMS second step is on and the proof is the password, phone_code must carry the code of " +
+	"sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used " +
+	"or expired one, counted towards the account lockout)."
+
 // registerPhone adds the BE-172, BE-186 and BE-240 operations: the caller's
 // phone number, the SMS second step of sign-in and the password reset by SMS.
 func registerPhone(api huma.API, h handler) {
-	const phoneCodeRule = "While the SMS second step is on and the proof is the password, phone_code must carry the code of " +
-		"sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used " +
-		"or expired one, counted towards the account lockout). A totp_code proof needs no phone_code."
+	const phoneCodeRule = phoneCodeDoc + " A totp_code proof needs no phone_code."
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "sendPhoneChangeCode", Method: http.MethodPost, Path: "/me/phone/change-code", DefaultStatus: http.StatusAccepted,
 		Summary: "Send a code to my current number",
 		Description: "reauth is the proof. A 6-digit code goes by SMS to the account's number (valid 10 minutes); " +
-			"startPhoneVerification, removeMyPhone and disableSmsMfa take it as phone_code while the SMS second step is on. " +
+			"startPhoneVerification, removeMyPhone, disableSmsMfa and confirmTotp take it as phone_code while the SMS second " +
+			"step is on, from the session that asked for it. " +
 			"409 identity.phone_not_verified without a number; 409 identity.phone_code_not_required when the step is off or " +
 			"the proof is a totp_code. Without the phone, an admin's MFA reset turns the step off. Sends are limited (429); " +
 			"503 identity.sms_unavailable without an SMS provider or while the platform's SMS budget is spent (with Retry-After).",

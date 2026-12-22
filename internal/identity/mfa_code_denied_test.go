@@ -57,6 +57,13 @@ func (s *lateCodeStore) TOTP(ctx context.Context, userID uuid.UUID) (identity.TO
 	return s.Store.TOTP(ctx, userID)
 }
 
+func (s *lateCodeStore) RecoveryCodeUnused(ctx context.Context, userID uuid.UUID, hash []byte) (bool, error) {
+	if err := waitLate(ctx, &s.recovery); err != nil {
+		return false, fmt.Errorf("identity: recovery code: %w", err)
+	}
+	return s.Store.RecoveryCodeUnused(ctx, userID, hash)
+}
+
 func (s *lateCodeStore) UseRecoveryCode(ctx context.Context, userID uuid.UUID, hash []byte, at time.Time) (bool, error) {
 	if err := waitLate(ctx, &s.recovery); err != nil {
 		return false, fmt.Errorf("identity: use recovery code: %w", err)
@@ -82,11 +89,6 @@ func newCodeEnv(t *testing.T) *codeEnv {
 	ls := &lateCodeStore{}
 	e := newEnv(t, func(d *identity.Deps) { ls.Store, d.Store = d.Store, ls })
 	return &codeEnv{env: e, late: ls}
-}
-
-func (e *codeEnv) failures(t *testing.T, userID uuid.UUID) int {
-	t.Helper()
-	return (&reauthEnv{env: e.env}).failures(t, userID)
 }
 
 func (e *codeEnv) wrongCode(t *testing.T, secret string) string {
@@ -283,7 +285,7 @@ func TestMFACodeDenied_ActorReasonAndOwnSecurityEvents(t *testing.T) {
 			return codeOperation{user: u.ID,
 				attempt: func(_ *testing.T, c string) func(ctx context.Context) error {
 					return func(ctx context.Context) error {
-						_, _, err := e.svc.ConfirmTOTP(ctx, a, c, pwProof)
+						_, _, err := e.svc.ConfirmTOTP(ctx, a, c, pwProof, "")
 						return err
 					}
 				},

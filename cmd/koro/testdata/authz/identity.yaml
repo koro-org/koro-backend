@@ -265,6 +265,16 @@ operations:
     body: bodies/identity/mfa_confirm.json
     note: O · R (06 H-46) - the code and reauth.password
     expect: { anonymous: 401, "@signed_in": 200 }
+    variants:
+      - name: sms_mfa_without_code
+        config: { identity_mfa: enrolled, identity_phone: sms_mfa }
+        note: BE-314 - the SMS second step on - identity.phone_code_required
+        expect: { anonymous: 401, "@signed_in": 403 }
+      - name: sms_mfa_with_code
+        config: { identity_mfa: enrolled, identity_phone: sms_mfa }
+        body: bodies/identity/mfa_confirm_phone_code.json
+        note: BE-314 - the open code of the current number
+        expect: { anonymous: 401, "@signed_in": 200 }
 
   verifyMfa:
     method: POST

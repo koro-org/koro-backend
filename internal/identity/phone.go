@@ -18,10 +18,11 @@ import (
 //     its holder types the SMS code (confirmPhoneVerification). Whether
 //     another account holds the number is told only then, to the holder.
 //   - While the SMS second step is on and the proof is the password, a change
-//     of the phone factor (a new number, removing it, turning the step off)
-//     also takes a code of the current number (sendPhoneChangeCode; BE-186).
-//     A TOTP proof is enough on its own. Without the phone, an admin's MFA
-//     reset (k2) turns the step off.
+//     of the second step (a new number, removing it, turning the step off,
+//     setting up an authenticator app) also takes a code of the current
+//     number (sendPhoneChangeCode; BE-186, BE-314). A TOTP proof is enough on
+//     its own. Without the phone, an admin's MFA reset (k2) turns the step
+//     off.
 //   - Both codes answer only in the session that asked for them (sessionRef).
 //   - A new number ends what belonged to the old one: its open codes and the
 //     password reset by SMS (BE-186).
@@ -76,15 +77,15 @@ const (
 // action identity.phone.change.
 const stepPhoneChangeCode = "phone_change_code"
 
-// asksChangeCode reports whether a change of p proved with a proof of kind
-// also takes a code of the current number.
+// asksChangeCode reports whether a change of the second step of p's account
+// proved with a proof of kind also takes a code of the current number.
 func (p Phone) asksChangeCode(kind string) bool {
 	return p.SMSMFAEnabledAt != nil && kind != proofTOTP
 }
 
-// checkChangeCode checks the code of the current number that a change of p
-// by act asks for, after the proof of kind. It returns the code's ID to
-// consume in the change's transaction, the nil UUID when none is asked for.
+// checkChangeCode checks the code of the current number that a change by act
+// asks for, after the proof of kind. It returns the code's ID for
+// takeChangeCode, the nil UUID when none is asked for.
 // 403 identity.phone_code_required without one; a wrong one is 422
 // identity.invalid_sms_code and counts like a wrong TOTP code (the account
 // lockout, the reauth class, a denied record by a).
@@ -115,10 +116,17 @@ func (s *service) checkChangeCode(ctx context.Context, a authz.Actor, act authz.
 	return uuid.Nil(), invalid(ErrInvalidSMSCode, "body.phone_code", "is wrong, used or expired")
 }
 
-// consumeChangeCode uses the code checkChangeCode returned in the
-// transaction carried by ctx (single use); the nil UUID: none was asked for.
-func (s *service) consumeChangeCode(ctx context.Context, id uuid.UUID) error {
+// takeChangeCode uses the code checkChangeCode returned (id; the nil UUID:
+// none was asked for) in the transaction of the change, whose caller locked
+// the account cur and read p, its number, under that lock. The step may have
+// gone on since checkChangeCode saw it off: then the change needs a code
+// after all. The code is single use. It is the account's second factor, so it
+// clears the lockout counter that the password alone leaves (clearsFailures).
+func (s *service) takeChangeCode(ctx context.Context, cur *User, p Phone, kind string, id uuid.UUID) error {
 	if id == uuid.Nil() {
+		if p.asksChangeCode(kind) {
+			return ErrPhoneCodeRequired
+		}
 		return nil
 	}
 	consumed, err := s.phones().ConsumeSMSCode(ctx, id, s.now())
@@ -128,7 +136,11 @@ func (s *service) consumeChangeCode(ctx context.Context, id uuid.UUID) error {
 	if !consumed {
 		return invalid(ErrInvalidSMSCode, "body.phone_code", "is wrong, used or expired")
 	}
-	return nil
+	if cur.FailedLogins == 0 && cur.LockedUntil == nil {
+		return nil
+	}
+	cur.FailedLogins, cur.LockedUntil = 0, nil
+	return s.users().UpdateUser(ctx, *cur)
 }
 
 // withChangeCode names the code of the current number in an audit record's
@@ -152,7 +164,7 @@ func (s *service) closeAllSMSCodes(ctx context.Context, userID uuid.UUID, at tim
 }
 
 // SendPhoneChangeCode implements Service (sendPhoneChangeCode, R): a code goes
-// by SMS to the current number (10 minutes) for a change of the phone factor.
+// by SMS to the current number (10 minutes) for a change of the second step.
 // 409 identity.phone_not_verified without a number,
 // identity.phone_code_not_required when the change would not ask for it.
 func (s *service) SendPhoneChangeCode(ctx context.Context, a authz.Actor, proof ReauthProof) (SMSCodeSent, error) {
@@ -228,8 +240,11 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 		return SMSCodeSent{}, err
 	}
 	var sent SMSCodeSent
-	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
-		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
+	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, acc User) error {
+		if cur, _, err = s.phones().Phone(ctx, a.UserID); err != nil {
+			return err
+		}
+		if err := s.takeChangeCode(ctx, &acc, cur, pr.kind, changeCode); err != nil {
 			return err
 		}
 		c, err := s.issueSMSCode(ctx, a.UserID, SMSPhoneVerify, sessionRef(a), number, time.Time{})
@@ -362,19 +377,15 @@ func (s *service) RemovePhone(ctx context.Context, a authz.Actor, proof ReauthPr
 		return SessionRenewal{}, err
 	}
 	var renewed SessionRenewal
-	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
-		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
+	err = s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
+		if p, found, err = s.phones().Phone(ctx, a.UserID); err != nil {
 			return err
 		}
-		// As it is under the lock: the step may have gone on since p was read.
-		if p, found, err = s.phones().Phone(ctx, a.UserID); err != nil {
+		if err := s.takeChangeCode(ctx, &cur, p, pr.kind, changeCode); err != nil {
 			return err
 		}
 		if !found {
 			return ErrPhoneNotVerified // removed meanwhile
-		}
-		if changeCode == uuid.Nil() && p.asksChangeCode(pr.kind) {
-			return ErrPhoneCodeRequired
 		}
 		if _, err := s.phones().DeletePhone(ctx, a.UserID); err != nil {
 			return err
@@ -486,13 +497,15 @@ func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr prov
 	}
 	hint := MaskPhone(p.Number)
 	var renewed SessionRenewal
-	err := s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
-		if cur, found, err := s.phones().Phone(ctx, a.UserID); err != nil {
+	err := s.whileProven(ctx, pr, s.d.Tx.WithTx, func(ctx context.Context, acc User) error {
+		cur, found, err := s.phones().Phone(ctx, a.UserID)
+		if err != nil {
 			return err
-		} else if found && (cur.SMSMFAEnabledAt != nil) == on {
+		}
+		if found && (cur.SMSMFAEnabledAt != nil) == on {
 			return nil
 		}
-		if err := s.consumeChangeCode(ctx, changeCode); err != nil {
+		if err := s.takeChangeCode(ctx, &acc, cur, pr.kind, changeCode); err != nil {
 			return err
 		}
 		if on {

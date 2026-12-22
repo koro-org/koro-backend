@@ -878,6 +878,19 @@ func (m *MemStore) MarkSessionMFA(_ context.Context, userID, id uuid.UUID, at ti
 	return true, nil
 }
 
+// ClearSessionsMFA implements Store.
+func (m *MemStore) ClearSessionsMFA(_ context.Context, userID uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.sessions {
+		if s.UserID == userID && s.RevokedAt == nil {
+			s.MFAVerifiedAt = nil
+			m.sessions[id] = s
+		}
+	}
+	return nil
+}
+
 // RotateSessionToken implements Store.
 func (m *MemStore) RotateSessionToken(_ context.Context, userID, id uuid.UUID, old, hash []byte) (bool, error) {
 	m.mu.Lock()
@@ -922,11 +935,11 @@ func (m *MemStore) PutTOTP(_ context.Context, t TOTP) error {
 }
 
 // ConfirmTOTP implements Store.
-func (m *MemStore) ConfirmTOTP(_ context.Context, userID uuid.UUID, step int64, at time.Time) (bool, error) {
+func (m *MemStore) ConfirmTOTP(_ context.Context, userID uuid.UUID, secretEnc []byte, step int64, at time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t, ok := m.totp[userID]
-	if !ok || t.ConfirmedAt != nil {
+	if !ok || t.ConfirmedAt != nil || !bytes.Equal(t.SecretEnc, secretEnc) {
 		return false, nil
 	}
 	t.ConfirmedAt, t.LastUsedStep = &at, &step

@@ -242,11 +242,13 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 		return LoginResult{}, s.refuseSecondStep(reasonChanged) // the second step went off, or its app is another one
 	}
 	kind, ok := in.factor(), false
+	var recovery []byte // the recovery code openSession spends
 	switch {
 	case kind == proofTOTP && f.TOTP:
 		ok, err = s.verifyTOTP(ctx, u.ID, in.TOTPCode)
 	case kind == factorRecoveryCode && f.TOTP:
-		ok, err = s.useRecoveryCode(ctx, u.ID, in.RecoveryCode)
+		recovery, err = s.findRecoveryCode(ctx, u.ID, in.RecoveryCode)
+		ok = recovery != nil
 	case kind == factorSMS && f.SMS:
 		ok, err = s.useLoginSMSCode(ctx, u.ID, in.ChallengeID, f.Phone, in.SMSCode)
 	default: // a factor the account does not have counts as a wrong code
@@ -255,12 +257,16 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 		return LoginResult{}, err
 	}
 	try.judged = true
-	if !ok {
-		return LoginResult{}, s.mfaLoginFailed(ctx, codeDenied(authz.IdentitySessionCreate, resourceUser, u.ID, a,
-			map[string]any{"mfa": kind}), u, key, c)
+	wrongCode := func() error {
+		return s.mfaLoginFailed(ctx, codeDenied(authz.IdentitySessionCreate, resourceUser, u.ID, a, map[string]any{"mfa": kind}), u, key, c)
 	}
-	res, err := s.openSession(ctx, u, signIn{caller: a, client: c.Client, label: c.DeviceLabel, factor: kind, factors: f.state})
+	if !ok {
+		return LoginResult{}, wrongCode()
+	}
+	res, err := s.openSession(ctx, u, signIn{caller: a, client: c.Client, label: c.DeviceLabel, factor: kind, recovery: recovery, factors: f.state})
 	switch {
+	case errors.Is(err, errRecoveryCodeUsed):
+		return LoginResult{}, wrongCode()
 	case errors.Is(err, errAccountChanged):
 		return LoginResult{}, s.refuseSecondStep(reasonChanged)
 	case errors.Is(err, errAccountLocked):
@@ -273,7 +279,6 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 		if err != nil {
 			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "recovery codes not counted", slog.String("err", err.Error()))
 		}
-		s.notifyUser(ctx, u.ID, NoticeRecoveryCodeUsed)
 		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "recovery code used for sign-in", slog.String("user_id", u.ID.String()),
 			slog.Int("recovery_codes_left", left))
 	}

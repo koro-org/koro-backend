@@ -26,6 +26,9 @@ type sessionStore interface {
 	// MarkSessionMFA sets mfa_verified_at of an unrevoked session of userID
 	// (step-up, 03 §6.4-2); marked=false when there is none.
 	MarkSessionMFA(ctx context.Context, userID, id uuid.UUID, at time.Time) (marked bool, err error)
+	// ClearSessionsMFA clears mfa_verified_at of every unrevoked session of
+	// userID: the second factor they were verified with is gone (BE-314).
+	ClearSessionsMFA(ctx context.Context, userID uuid.UUID) error
 	// RotateSessionToken gives an unrevoked session of userID a new token:
 	// its stored hash goes from the one the caller saw (old) to hash.
 	// rotated=false when there is no such session or its token is another one

@@ -581,7 +581,7 @@ func TestPhoneChange_TakesTheCodeOfTheCurrentNumber(t *testing.T) {
 	}
 	e.sendSMS(t)
 	code := lastSMSCode(t, f, testPhone)
-	if m, _ := f.Last(testPhone); !strings.HasPrefix(m.Text, "Koro telefon degisikligi onay kodun: ") || len(m.Text) > sms.MaxText {
+	if m, _ := f.Last(testPhone); !strings.HasPrefix(m.Text, "Koro guvenlik degisikligi onay kodun: ") || len(m.Text) > sms.MaxText {
 		t.Fatalf("SMS text %q", m.Text)
 	}
 	wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1_000_000)
@@ -660,7 +660,7 @@ func TestPhoneChange_TOTPProofIsEnough(t *testing.T) {
 	ctx := t.Context()
 	u := e.smsMFAUser(t, f, "totp.step@example.com", testPhone)
 	_, a := e.login2(t, f, "totp.step@example.com")
-	secret, _ := e.enableMFA(t, a)
+	secret, _ := e.enableMFA(t, a, e.changeCode(t, f, a, testPhone))
 	e.clk.Advance(time.Minute)
 	_, err := e.svc.SendPhoneChangeCode(ctx, a, identity.ReauthProof{TOTPCode: totpCode(t, secret, e.clk.Now())})
 	problemtest.WantErr(t, err, identity.ErrPhoneCodeNotRequired)

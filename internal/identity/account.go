@@ -84,9 +84,7 @@ func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProo
 // A proof of two parts gets one verdict: both must be there, both are
 // compared, and a wrong one is the same refusal and the same single failure
 // whichever it was. Only a proof that is right as a whole clears the lockout
-// counter, and only then is its TOTP code used up. On an MFA account the
-// password alone clears nothing (proofPasswordOnly): the counter also stands
-// for wrong codes.
+// counter (clearsFailures), and only then is its TOTP code used up.
 func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProof, rule proofRule) (proven, error) {
 	u, err := s.users().User(ctx, userID)
 	switch {
@@ -128,13 +126,30 @@ func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProo
 	if !right {
 		return proven{}, s.reauthFailed(ctx, u)
 	}
-	if u.MFAEnabled && !byCode {
-		return p, nil
-	}
-	if err := s.resetFailures(ctx, u); err != nil {
+	if p.clears, err = s.clearsFailures(ctx, u, byCode); err != nil {
 		return proven{}, err
 	}
+	if p.clears {
+		if err := s.resetFailures(ctx, u); err != nil {
+			return proven{}, err
+		}
+	}
 	return p, nil
+}
+
+// clearsFailures reports whether a right proof of u clears the lockout
+// counter. One rule for every operation: on an account with a second step
+// (TOTP or the SMS step) the password alone clears nothing, because the
+// counter also stands for wrong codes and only a right one answers for those
+// (BE-311, BE-314). There a code clears it: a TOTP code or a recovery code as
+// part of the proof (byCode), the code of the current number (takeChangeCode),
+// a completed sign-in (openSession).
+func (s *service) clearsFailures(ctx context.Context, u User, byCode bool) (bool, error) {
+	if byCode || u.MFAEnabled {
+		return byCode, nil
+	}
+	p, _, err := s.phones().Phone(ctx, u.ID)
+	return err == nil && p.SMSMFAEnabledAt == nil, err
 }
 
 // proven is an accepted re-authentication proof: the account as it was read
@@ -145,6 +160,7 @@ type proven struct {
 	account  User
 	kind     string
 	denied   audit.Event
+	clears   bool   // the proof clears the lockout counter (clearsFailures)
 	totp     int64  // the TOTP the code was checked with (TOTP.since); 0: the password alone
 	recovery []byte // hash of the recovery code to spend; nil: none
 }
@@ -283,13 +299,8 @@ func (s *service) codeMatches(ctx context.Context, p *proven, proof ReauthProof,
 	}
 	if proof.TOTPCode == "" {
 		p.kind = factorRecoveryCode
-		code, ok := normalizeRecovery(proof.RecoveryCode)
-		if !ok {
-			return false, nil
-		}
-		p.recovery = recoveryHash(id, code)
-		unused, err := s.mfa().RecoveryCodeUnused(ctx, id, p.recovery)
-		return right && unused, err
+		p.recovery, err = s.findRecoveryCode(ctx, id, proof.RecoveryCode)
+		return right && p.recovery != nil, err
 	}
 	p.kind = proofTOTP
 	step, ok, err := s.matchTOTP(ctx, t, proof.TOTPCode)
@@ -344,6 +355,9 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 	}
 	keep := a.SessionID
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
+		if p.clears {
+			cur.FailedLogins, cur.LockedUntil = 0, nil
+		}
 		n, err := s.setPassword(ctx, cur, hash, &keep, s.now())
 		if err != nil {
 			return err
@@ -361,13 +375,15 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 // setPassword sets hash as the password of cur, an account its caller locked
 // (LockUser), in the transaction carried by ctx, and returns how many
 // sessions closed. Every way to set a password ends here (changeMyPassword,
-// the e-mail link, the reset by SMS in one step or two; BE-241): the failed
-// sign-ins and the lock end, every open proof of a password reset and the
-// open change of the address close (closeResetProofs: a link or a code
-// someone asked for before the change must not undo it), every session but keep (nil: every one) closes with
-// password_change and the holder is told.
+// the e-mail link, the reset by SMS in one step or two; BE-241): every open
+// proof of a password reset and the open change of the address close
+// (closeResetProofs: a link or a code someone asked for before the change must
+// not undo it), every session but keep (nil: every one) closes with
+// password_change and the holder is told. Whether the failed sign-ins and the
+// lock end is the caller's: with a reset they do, with a change only when its
+// proof clears them (clearsFailures).
 func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *uuid.UUID, now time.Time) (int, error) {
-	cur.PasswordHash, cur.FailedLogins, cur.LockedUntil = hash, 0, nil
+	cur.PasswordHash = hash
 	if err := s.users().UpdateUser(ctx, cur); err != nil {
 		return 0, err
 	}
@@ -474,6 +490,7 @@ func (s *service) ConfirmPasswordReset(ctx context.Context, a authz.Actor, raw, 
 				return err
 			}
 		}
+		cur.FailedLogins, cur.LockedUntil = 0, nil
 		if meta["sessions_revoked"], err = s.setPassword(ctx, cur, hash, nil, now); err != nil {
 			return err
 		}
@@ -621,8 +638,12 @@ func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email s
 }
 
 // RequestEmailChange implements Service (requestEmailChange, R): a token
-// to the new address (24 h), a notice to the current one. A taken address
-// is answered like a free one (202) and gets nothing.
+// to the new address (24 h), a notice to the current one. The address of
+// another account gets nothing, and that is all that differs: the caller
+// sees the same answer (202) after the same time (AnswerFloor, from the
+// lookup on), the same notice and the same end of an earlier request, whose
+// link stops working. Only the audit record tells the two apart
+// (metadata.result, for staff).
 func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof) error {
 	if err := authz.Can(ctx, a, authz.IdentityEmailChangeRequest, ownUser(a)); err != nil {
 		return err
@@ -638,6 +659,8 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 	if err := s.limitAddress(ctx, ruleAuthEmail, scopeEmailChange, normalized); err != nil { // BE-264: its own address buckets
 		return err
 	}
+	wait := s.answerFloor()
+	defer wait(ctx)
 	return s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, u User) error {
 		if u.EmailNormalized == normalized {
 			return invalid(ErrInvalidEmail, "body.new_email", "is the current address")
@@ -649,14 +672,17 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 		}
 		if taken && other.ID != u.ID {
 			meta["result"] = "address_taken"
+			if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, PurposeEmailChange, s.now()); err != nil {
+				return err // as issueToken does
+			}
 		} else {
 			t, err := s.issueToken(ctx, u, PurposeEmailChange, target)
 			if err != nil {
 				return err
 			}
 			meta["token_id"] = t.ID.String()
-			s.notifyUser(ctx, u.ID, NoticeEmailChangeRequested)
 		}
+		s.notifyUser(ctx, u.ID, NoticeEmailChangeRequested)
 		return s.d.Audit.Log(ctx, event(authz.IdentityEmailChangeRequest, audit.Success, resourceUser, u.ID, meta).By(a))
 	})
 }

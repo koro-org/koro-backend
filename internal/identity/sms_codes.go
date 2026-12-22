@@ -66,7 +66,7 @@ func smsCodeTTL(p SMSPurpose) time.Duration {
 // there and nowhere else. It is a hash, so a row holds no challenge ID.
 //
 //   - sign-in (SMSLogin): the challenge (challengeRef);
-//   - a new number and a change of the phone factor (SMSPhoneVerify,
+//   - a new number and a change of the second step (SMSPhoneVerify,
 //     SMSPhoneChange): the session of the request (sessionRef). It keeps its
 //     ID when its token is renewed;
 //   - password reset (SMSPasswordReset): nothing (noRef). The request and the
@@ -100,8 +100,8 @@ var smsTexts = map[SMSPurpose][2]string{
 		"Your Koro sign-in code: %s. Valid for %d minutes; do not share it."},
 	SMSPasswordReset: {"Koro parola sifirlama kodun: %s. Kod %d dakika gecerlidir. Sen istemediysen dikkate alma.",
 		"Your Koro password reset code: %s. Valid for %d minutes. Ignore it if you did not ask for it."},
-	SMSPhoneChange: {"Koro telefon degisikligi onay kodun: %s. Kod %d dakika gecerlidir. Sen istemediysen parolani degistir.",
-		"Your Koro phone change code: %s. Valid for %d minutes. If this was not you, change your password."},
+	SMSPhoneChange: {"Koro guvenlik degisikligi onay kodun: %s. Kod %d dakika gecerlidir. Sen istemediysen parolani degistir.",
+		"Your Koro security change code: %s. Valid for %d minutes. If this was not you, change your password."},
 }
 
 // SMSCodeSent is the answer of an operation that sent a code: when it

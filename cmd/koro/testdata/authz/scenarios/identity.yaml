@@ -126,6 +126,14 @@ scenarios:
     steps:
       - { persona: student, operation: confirmTotp, body: bodies/identity/mfa_confirm_no_reauth.json, expect: 403, code: identity.reauth_required }
       - { persona: student, operation: confirmTotp, expect: 200 }
+  mfa_confirm_phone_code:
+    note: "BE-314: while the SMS second step is on, the TOTP confirmation takes the code of the current number too; a
+      refused confirmation leaves the code usable"
+    config: { identity_mfa: enrolled, identity_phone: sms_mfa }
+    steps:
+      - { persona: student, operation: confirmTotp, expect: 403, code: identity.phone_code_required }
+      - { persona: student, operation: confirmTotp, body: bodies/identity/mfa_confirm_phone_code_wrong.json, expect: 422, code: identity.invalid_sms_code }
+      - { persona: student, operation: confirmTotp, body: bodies/identity/mfa_confirm_phone_code.json, expect: 200 }
   four_eyes_suspend_privileged:
     note: "06 H-47: suspending a finance_admin opens a request (202); the requester cannot approve it, a second platform_admin does"
     steps:

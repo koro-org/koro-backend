@@ -128,7 +128,7 @@ func newReauthEnv(t *testing.T) *reauthEnv {
 }
 
 // failures is the lockout counter of userID.
-func (e *reauthEnv) failures(t *testing.T, userID uuid.UUID) int {
+func (e *env) failures(t *testing.T, userID uuid.UUID) int {
 	t.Helper()
 	u, err := e.store.User(t.Context(), userID)
 	if err != nil {
@@ -428,7 +428,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			}
 			return e.password(rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
-					_, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), p)
+					_, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), p, "")
 					return err
 				},
 				denied: deniedRow(authz.IdentityMfaConfirm, u.ID, "user", &u.ID, nil)})
@@ -499,7 +499,8 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 					_, err := e.svc.SendPhoneChangeCode(ctx, a, p)
 					return err
 				},
-				denied: deniedRow(authz.IdentityPhoneChange, u.ID, "user", &u.ID, map[string]any{"step": "phone_change_code"})})
+				denied:    deniedRow(authz.IdentityPhoneChange, u.ID, "user", &u.ID, map[string]any{"step": "phone_change_code"}),
+				writeOnly: true}) // the password alone clears nothing next to the SMS step
 		}},
 		{"startPhoneVerification", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.activeUser(t, "number@example.com")
@@ -524,7 +525,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"disableSmsMfa MFA account", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.smsMFAUser(t, e.sms, "smsoff@example.com", testPhone)
 			_, a := e.login2(t, e.sms, "smsoff@example.com")
-			secret, _ := e.enableMFA(t, a)
+			secret, _ := e.enableMFA(t, a, e.changeCode(t, e.sms, a, testPhone))
 			return e.totpProof(t, rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					return renewErr(e.svc.DisableSMSMFA(ctx, a, p, ""))

@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"time"
@@ -25,9 +24,14 @@ import (
 //
 // Each of them decides under the lock of the account's row, as openSession
 // does, so of two that arrive together the later one sees what the earlier
-// one did: a session that ended meanwhile changes nothing (callerSession,
-// RotateSessionToken), and a sign-in whose factors were accepted before the
-// change opens none after it (factorState).
+// one did: a session that ended or was renewed meanwhile changes nothing
+// (callerSession, RotateSessionToken), and a sign-in whose factors were
+// accepted before the change opens none after it (factorState).
+//
+// A request stands for its session only while the credential it came with is
+// the session's (authz.Actor.Credential; BE-314). The credential is checked
+// before the body is read, so a request may still be arriving when another one
+// renews the session.
 
 // SessionRenewal is the caller's session after an operation that changed how
 // the account signs in: the same session (ID, windows, step-up) with a new
@@ -48,7 +52,8 @@ func (SessionRenewal) String() string { return "identity.SessionRenewal([REDACTE
 func (SessionRenewal) GoString() string { return "identity.SessionRenewal([REDACTED])" }
 
 // callerSession returns the session the request came with. It may have ended
-// since the request was authenticated: ErrUnauthenticated.
+// since the request was authenticated, or have another credential than the
+// request's by now (renewSession): ErrUnauthenticated.
 func (s *service) callerSession(ctx context.Context, a authz.Actor) (Session, error) {
 	sess, err := s.sessions().Session(ctx, a.SessionID)
 	switch {
@@ -56,7 +61,7 @@ func (s *service) callerSession(ctx context.Context, a authz.Actor) (Session, er
 		return Session{}, ErrUnauthenticated
 	case err != nil:
 		return Session{}, err
-	case sess.UserID != a.UserID || sess.RevokedAt != nil:
+	case sess.UserID != a.UserID || sess.RevokedAt != nil || !a.Credential.Matches(sess.TokenHash):
 		return Session{}, ErrUnauthenticated
 	}
 	return sess, nil
@@ -64,7 +69,7 @@ func (s *service) callerSession(ctx context.Context, a authz.Actor) (Session, er
 
 // renewSession ends what the earlier way to sign in opened, in the
 // transaction carried by ctx, whose caller holds the account's row: the
-// session mine, as callerSession read it before the proof, gets a new token
+// session mine, as callerSession accepted it before the proof, gets a new token
 // and every other one closes with reason mfa_change. It returns how many
 // closed. ErrUnauthenticated (roll back) when mine ended or was renewed
 // meanwhile: the request's credential no longer stands for the account.
@@ -124,8 +129,7 @@ func (s *service) RevokeMyOtherSessions(ctx context.Context, a authz.Actor, proo
 	if err := authz.Can(ctx, a, authz.IdentitySessionRevokeOthers, authz.Resource{Type: authz.TypeSession, OwnerUserID: &me}); err != nil {
 		return err
 	}
-	mine, err := s.callerSession(ctx, a)
-	if err != nil {
+	if _, err := s.callerSession(ctx, a); err != nil {
 		return err
 	}
 	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySessionRevokeOthers, resourceUser, &a.UserID, nil))
@@ -134,12 +138,9 @@ func (s *service) RevokeMyOtherSessions(ctx context.Context, a authz.Actor, proo
 	}
 	n := 0
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
-		cur, err := s.callerSession(ctx, a)
+		mine, err := s.callerSession(ctx, a) // again under the lock: it may have ended or been renewed
 		if err != nil {
 			return err
-		}
-		if !bytes.Equal(cur.TokenHash, mine.TokenHash) {
-			return ErrUnauthenticated // renewed meanwhile: this request's credential ended
 		}
 		if n, err = s.sessions().RevokeUserSessions(ctx, a.UserID, &mine.ID, s.now(), RevokeLogout); err != nil {
 			return err

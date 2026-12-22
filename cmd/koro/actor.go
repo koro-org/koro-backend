@@ -28,7 +28,10 @@ import (
 //  3. IsMinor is computed at this request's instant (02 §5.1: never
 //     stored) by identity.MinorProtected: under 18, or a student (verified,
 //     lapsed or signed up as one) whose birth date is unknown (Q-52, BE-202,
-//     BE-269).
+//     BE-269);
+//  4. the actor keeps the digest of the credential itself: an operation that
+//     renews the session compares it with the session's at that moment
+//     (BE-314).
 //
 // Every rejection is the same problem.ErrUnauthenticated (the middleware
 // turns it into 401 on protected operations and into an anonymous actor on
@@ -58,7 +61,7 @@ func (r actorResolver) actor(ctx context.Context, cred httpx.Credential) (authz.
 		return authz.Actor{}, fmt.Errorf("actor: authenticate: %w", err)
 	}
 	a := authz.Actor{
-		Kind: authz.KindUser, UserID: p.UserID, SessionID: p.SessionID,
+		Kind: authz.KindUser, UserID: p.UserID, SessionID: p.SessionID, Credential: authz.NewCredentialDigest(cred.TokenHash),
 		PlatformRoles: p.PlatformRoles, Memberships: p.Memberships,
 		StudentStatus: authz.StudentNone, MFAVerified: p.MFAVerified,
 	}

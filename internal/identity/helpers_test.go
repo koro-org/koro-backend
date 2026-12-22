@@ -409,9 +409,79 @@ func newEnv(t *testing.T, opts ...func(*identity.Deps)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.mod, e.svc = mod, mod.Service
+	e.mod, e.svc = mod, holder{mod.Service, d.Store}
 	mod.Subscribe(e.subs)
 	return e
+}
+
+// holder is the service as the holder of a session meets it. A real client
+// stores the new credential of every answer and sends it next time (BE-302);
+// the tests keep one actor instead, so holder gives an actor without a
+// credential the one its session has when the operation starts. withCredential
+// is a request that came with another one.
+type holder struct {
+	identity.Service
+	store identity.Store
+}
+
+type credentialKey struct{}
+
+// withCredential makes the operations of ctx requests that came with the
+// credential of s, as it was read.
+func withCredential(ctx context.Context, s identity.Session) context.Context {
+	return context.WithValue(ctx, credentialKey{}, digestOf(s))
+}
+
+func (h holder) actor(ctx context.Context, a authz.Actor) authz.Actor {
+	if d, ok := ctx.Value(credentialKey{}).(authz.CredentialDigest); ok {
+		a.Credential = d
+		return a
+	}
+	if s, err := h.store.Session(ctx, a.SessionID); err == nil {
+		a.Credential = digestOf(s)
+	}
+	return a
+}
+
+// digestOf is what a request with the credential of s carries.
+func digestOf(s identity.Session) authz.CredentialDigest {
+	return authz.NewCredentialDigest([32]byte(s.TokenHash))
+}
+
+func (h holder) ConfirmTOTP(ctx context.Context, a authz.Actor, code string, p identity.ReauthProof, phoneCode string) (identity.RecoveryCodes, identity.SessionRenewal, error) {
+	return h.Service.ConfirmTOTP(ctx, h.actor(ctx, a), code, p, phoneCode)
+}
+
+func (h holder) DisableTOTP(ctx context.Context, a authz.Actor, p identity.ReauthProof) (identity.SessionRenewal, error) {
+	return h.Service.DisableTOTP(ctx, h.actor(ctx, a), p)
+}
+
+func (h holder) ConfirmTOTPChange(ctx context.Context, a authz.Actor, code string, p identity.ReauthProof) (identity.RecoveryCodes, identity.SessionRenewal, error) {
+	return h.Service.ConfirmTOTPChange(ctx, h.actor(ctx, a), code, p)
+}
+
+func (h holder) RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, p identity.ReauthProof) (identity.RecoveryCodes, identity.SessionRenewal, error) {
+	return h.Service.RegenerateRecoveryCodes(ctx, h.actor(ctx, a), p)
+}
+
+func (h holder) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, code string) (identity.PhoneView, identity.SessionRenewal, error) {
+	return h.Service.ConfirmPhoneVerification(ctx, h.actor(ctx, a), code)
+}
+
+func (h holder) RemovePhone(ctx context.Context, a authz.Actor, p identity.ReauthProof, phoneCode string) (identity.SessionRenewal, error) {
+	return h.Service.RemovePhone(ctx, h.actor(ctx, a), p, phoneCode)
+}
+
+func (h holder) EnableSMSMFA(ctx context.Context, a authz.Actor, p identity.ReauthProof) (identity.SessionRenewal, error) {
+	return h.Service.EnableSMSMFA(ctx, h.actor(ctx, a), p)
+}
+
+func (h holder) DisableSMSMFA(ctx context.Context, a authz.Actor, p identity.ReauthProof, phoneCode string) (identity.SessionRenewal, error) {
+	return h.Service.DisableSMSMFA(ctx, h.actor(ctx, a), p, phoneCode)
+}
+
+func (h holder) RevokeMyOtherSessions(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
+	return h.Service.RevokeMyOtherSessions(ctx, h.actor(ctx, a), p)
 }
 
 // workerCtx is a task context (notify refuses request contexts).

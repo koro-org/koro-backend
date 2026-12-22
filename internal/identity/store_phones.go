@@ -30,7 +30,7 @@ const (
 	SMSPhoneVerify   SMSPurpose = "phone_verify"   // the holder of a new number
 	SMSLogin         SMSPurpose = "login"          // the second step of a sign-in
 	SMSPasswordReset SMSPurpose = "password_reset" // a password reset by SMS
-	SMSPhoneChange   SMSPurpose = "phone_change"   // the holder of the current number, for a change of the phone factor (BE-186)
+	SMSPhoneChange   SMSPurpose = "phone_change"   // the holder of the current number, for a change of the second step (BE-186, BE-314)
 	// SMSResetGrant is not a code sent by SMS: the proof that a password_reset
 	// code was verified, the token of the second step of the reset (BE-240,
 	// 000198). Its CodeHash is the token's SHA-256.

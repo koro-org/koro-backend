@@ -45,14 +45,15 @@ func (e *env) nextCode(t *testing.T, secret string) string {
 	return totpCode(t, secret, e.clk.Now())
 }
 
-// enableMFA enrolls and confirms TOTP for the actor's account.
-func (e *env) enableMFA(t *testing.T, a authz.Actor) (string, identity.RecoveryCodes) {
+// enableMFA enrolls and confirms TOTP for the actor's account; phoneCode is
+// the code of the current number, for an account with the SMS step on.
+func (e *env) enableMFA(t *testing.T, a authz.Actor, phoneCode ...string) (string, identity.RecoveryCodes) {
 	t.Helper()
 	enr, err := e.svc.EnrollTOTP(t.Context(), a, pwProof)
 	if err != nil {
 		t.Fatalf("EnrollTOTP: %v", err)
 	}
-	codes, _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), pwProof)
+	codes, _, err := e.svc.ConfirmTOTP(t.Context(), a, totpCode(t, enr.Secret, e.clk.Now()), pwProof, strings.Join(phoneCode, ""))
 	if err != nil {
 		t.Fatalf("ConfirmTOTP: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestTOTP_SecretOnlyInEnrollResponse(t *testing.T) {
 	if err != nil || enr2.Secret == enr.Secret {
 		t.Fatalf("re-enrollment: %v (same secret: %v)", err, enr2.Secret == enr.Secret)
 	}
-	codes, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr2.Secret, e.clk.Now()), pwProof)
+	codes, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr2.Secret, e.clk.Now()), pwProof, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,13 +432,13 @@ func TestConfirmTotp_WrongCodeKeepsMFAOff(t *testing.T) {
 	ctx := t.Context()
 	u := e.activeUser(t, "confirm@example.com")
 	_, a := e.login(t, "confirm@example.com", identity.ClientMobile)
-	_, _, err := e.svc.ConfirmTOTP(ctx, a, "123456", pwProof)
+	_, _, err := e.svc.ConfirmTOTP(ctx, a, "123456", pwProof, "")
 	problemtest.WantErr(t, err, identity.ErrMFANotEnrolled)
 	enr, err := e.svc.EnrollTOTP(ctx, a, pwProof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = e.svc.ConfirmTOTP(ctx, a, "not-a-code", pwProof)
+	_, _, err = e.svc.ConfirmTOTP(ctx, a, "not-a-code", pwProof, "")
 	problemtest.WantErr(t, err, identity.ErrInvalidMFACode)
 	wantStatus(t, err, http.StatusUnprocessableEntity)
 	cur, _ := e.store.User(ctx, u.ID)
@@ -445,7 +446,7 @@ func TestConfirmTotp_WrongCodeKeepsMFAOff(t *testing.T) {
 		t.Fatalf("after a wrong code: mfa %v, failures %d", cur.MFAEnabled, cur.FailedLogins)
 	}
 	// The right code: MFA on, the current session MFA-verified, a notice.
-	if _, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof); err != nil {
+	if _, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof, ""); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := e.store.Session(ctx, a.SessionID)

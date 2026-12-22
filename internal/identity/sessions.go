@@ -94,7 +94,7 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Acto
 			return LoginResult{}, err
 		}
 		try.judged = true
-		return LoginResult{}, s.refuseSignIn(ctx, s.answerFloor(), u, "")
+		return LoginResult{}, s.refuseSignIn(ctx, s.answerFloor(), u, reasonUnknownAccount)
 	}
 	if u.locked(now) {
 		if err := s.d.Hasher.VerifyDummy(ctx, in.Password); err != nil {
@@ -121,8 +121,8 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Acto
 		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonInvalidCredentials)
 	case u.Status == StatusPendingEmail: // 03 §2.2-3: no session before the address is verified
 		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonNotVerified)
-	case u.Status != StatusActive: // suspended (03 §2.2-3)
-		return LoginResult{}, s.refuseSignIn(ctx, wait, u, "")
+	case u.Status != StatusActive: // 03 §2.2-3
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonSuspended)
 	}
 	newHash := ""
 	if rehash {
@@ -142,7 +142,7 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Acto
 	}
 	switch {
 	case errors.Is(err, errAccountChanged):
-		return LoginResult{}, s.refuseSignIn(ctx, wait, u, "")
+		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonChanged)
 	case errors.Is(err, errAccountLocked):
 		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonLocked)
 	}
@@ -356,18 +356,27 @@ func (s *service) recordFailure(ctx context.Context, userID uuid.UUID, denied au
 	})
 }
 
-// Reasons of a refused password step (createSession).
+// Reasons of a refused password step (createSession): of its denied record,
+// where it has one, and of koro_signin_failed_total (sign_in_failed.go).
 const (
 	reasonInvalidCredentials = "invalid_credentials" //nolint:gosec // G101: an audit reason code, not a credential
 	reasonLocked             = "locked"
 	// reasonNotVerified: the right password of an unverified account
 	// (BE-269). Nobody is told but the audit trail.
 	reasonNotVerified = "email_not_verified"
+
+	// Without a denied record: counted only.
+
+	// reasonUnknownAccount: no account has the address, or it has no password.
+	reasonUnknownAccount = "unknown_account"
+	reasonSuspended      = "suspended" // the right password of a suspended account
+	// reasonChanged: the account changed while the sign-in ran (errAccountChanged).
+	reasonChanged = "account_changed"
 )
 
 // refuseSignIn ends a refused password step after the argon2id comparison:
-// it writes the record of reason for u ("" writes nothing: no account, one
-// without a password or a suspended one) and answers
+// it counts reason, writes its record for u (none for reasonUnknownAccount,
+// reasonSuspended and reasonChanged) and answers
 // ErrInvalidCredentials after wait, the AnswerFloor started right after the
 // comparison (pace.go), so neither the answer nor its time tells the state
 // of the account, nor how far the sign-in got. A wrong password and
@@ -376,9 +385,10 @@ const (
 // again once the link is used).
 func (s *service) refuseSignIn(ctx context.Context, wait func(context.Context), u User, reason string) error {
 	defer wait(ctx)
+	s.signInFails.inc(signInPassword, reason)
 	var err error
 	switch reason {
-	case "":
+	case reasonUnknownAccount, reasonSuspended, reasonChanged:
 	case reasonNotVerified:
 		ctx, cancel := audit.VerdictContext(ctx)
 		defer cancel()

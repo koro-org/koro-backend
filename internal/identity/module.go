@@ -519,7 +519,8 @@ func New(d Deps) (Module, error) {
 		d.PasswordMinLen = DefaultPasswordMinLen
 	}
 	s := &service{d: d, smsBudget: newSMSBudgetRules(d.SMSBudget), smsCounts: newLabelCounters(),
-		signup: newSignupRules(d.SignupEmailBudget), signups: newLabelCounters(), signupMails: newLabelCounters()}
+		signup: newSignupRules(d.SignupEmailBudget), signups: newLabelCounters(), signupMails: newLabelCounters(),
+		signInFails: newLabelCounters(signInFailures...)}
 	s.students = eduStudents{s: s}
 	s.gate = newTermsGate(s)
 	return Module{Service: s, Students: s.students, Privacy: privacyProvider{s: s}, Sweeper: sweeper{retention: d.Store, edu: s.edu(), files: d.Files, tx: d.Tx}, TermsGate: s.gate, svc: s}, nil
@@ -536,6 +537,8 @@ type service struct {
 	signup      signupRules    // the sign-up e-mail budget's limiter rules (BE-265)
 	signups     *labelCounters // koro_signups_total (BE-265)
 	signupMails *labelCounters // koro_signup_emails_total (BE-265)
+
+	signInFails *labelCounters // koro_signin_failed_total (BE-305)
 }
 
 var _ Service = (*service)(nil)

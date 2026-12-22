@@ -337,6 +337,8 @@ func (r identityDestructions) Record(ctx context.Context, d privacy.Destruction)
 //	  accepted registrations
 //	koro_signup_emails_total{kind, outcome} (BE-265): the worker counts
 //	  the sign-up e-mails sent and deferred by the budget
+//	koro_signin_failed_total{step, reason} (BE-305): the API counts the
+//	  sign-ins refused for their credentials or account
 func (w *identityWiring) metrics(m *obs.Metrics) error {
 	return errors.Join(
 		identityCounter(m, "koro_sms_codes_total",
@@ -348,6 +350,9 @@ func (w *identityWiring) metrics(m *obs.Metrics) error {
 		identityCounter(m, "koro_signup_emails_total",
 			"E-mails an anonymous sign-up causes, by kind (verify, signup_attempt) and outcome (sent; deferred: the budget was spent, one more wait in the queue).",
 			[2]string{"kind", "outcome"}, w.mod.SignupEmailCounters),
+		identityCounter(m, "koro_signin_failed_total",
+			"Sign-ins refused with 401 by step (password, second_factor) and reason; an attempt over a rate limit is in koro_ratelimit_rejected_total.",
+			[2]string{"step", "reason"}, w.mod.SignInFailureCounters),
 	)
 }
 

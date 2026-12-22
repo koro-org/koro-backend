@@ -37,6 +37,7 @@ type Metrics struct {
 	authzDenied  *prometheus.CounterVec
 	rlRejected   *prometheus.CounterVec
 	profileReads *prometheus.CounterVec
+	crossOrigin  *prometheus.CounterVec
 }
 
 // NewMetrics returns a registry with the koro_* metrics registered.
@@ -70,12 +71,19 @@ func NewMetrics() *Metrics {
 			Name: "koro_profile_reads_total",
 			Help: "Student profiles, CVs and search rows returned to a reader, by kind and reader bucket (BE-167; scraping alarm).",
 		}, []string{"kind", "bucket"}),
+		crossOrigin: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "koro_cross_origin_rejected_total",
+			Help: "Requests refused with 403 because another site sent them, by channel (http: a state-changing request; websocket: a handshake) (BE-305).",
+		}, []string{"channel"}),
+	}
+	for _, channel := range []string{ChannelHTTP, ChannelWebSocket} {
+		m.crossOrigin.WithLabelValues(channel) // starts at 0, so increase() sees the first refusal
 	}
 	m.reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.httpRequests, m.httpDuration, m.httpInFlight, m.tasks, m.taskDuration, m.authzDenied, m.rlRejected,
-		m.profileReads,
+		m.profileReads, m.crossOrigin,
 	)
 	return m
 }
@@ -134,6 +142,22 @@ func (m *Metrics) RateLimitRejected(rule, action string) {
 		return
 	}
 	m.rlRejected.WithLabelValues(rule, action).Inc()
+}
+
+// Channels of koro_cross_origin_rejected_total.
+const (
+	ChannelHTTP      = "http"      // http.CrossOriginProtection (05 §10.7)
+	ChannelWebSocket = "websocket" // the Origin check of a handshake (realtime.Hub.CheckOrigin)
+)
+
+// CrossOriginRejected counts one request refused because another site sent
+// it. channel must be one of the Channel* constants; the origin, which the
+// sender chooses, never becomes a label.
+func (m *Metrics) CrossOriginRejected(channel string) {
+	if m == nil {
+		return
+	}
+	m.crossOrigin.WithLabelValues(channel).Inc()
 }
 
 // Profile read kinds: the kind label of koro_profile_reads_total (BE-167,

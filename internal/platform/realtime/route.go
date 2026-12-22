@@ -11,6 +11,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/platform/httpx"
+	"koro/internal/platform/obs"
 	"koro/internal/platform/problem"
 )
 
@@ -72,6 +73,7 @@ func serve(api huma.API, rt Route, hctx huma.Context) {
 		return
 	}
 	if err := rt.Hub.CheckOrigin(r); err != nil {
+		httpx.MetricsFrom(r.Context()).CrossOriginRejected(obs.ChannelWebSocket)
 		fail(http.StatusForbidden, "", err)
 		return
 	}

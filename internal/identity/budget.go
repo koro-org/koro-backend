@@ -62,7 +62,8 @@ func (s *service) spendBudget(ctx context.Context, rules []ratelimit.Rule, key s
 }
 
 // CounterSample is one value of an identity counter with two labels
-// (koro_sms_codes_total, koro_signups_total, koro_signup_emails_total).
+// (koro_sms_codes_total, koro_signups_total, koro_signup_emails_total,
+// koro_signin_failed_total).
 type CounterSample struct {
 	Labels [2]string
 	Value  uint64
@@ -77,7 +78,15 @@ type labelCounters struct {
 	m  map[[2]string]uint64
 }
 
-func newLabelCounters() *labelCounters { return &labelCounters{m: map[[2]string]uint64{}} }
+// newLabelCounters returns counters that hold the zeros series from the
+// start: a series born with its first event hides that event from increase().
+func newLabelCounters(zeros ...[2]string) *labelCounters {
+	c := &labelCounters{m: make(map[[2]string]uint64, len(zeros))}
+	for _, k := range zeros {
+		c.m[k] = 0
+	}
+	return c
+}
 
 func (c *labelCounters) inc(a, b string) {
 	c.mu.Lock()

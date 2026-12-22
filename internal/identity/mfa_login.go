@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -178,7 +179,7 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 		return LoginResult{}, fmt.Errorf("identity: take challenge: %w", err)
 	}
 	if !found {
-		return LoginResult{}, ErrMFALoginFailed
+		return LoginResult{}, s.refuseSecondStep(reasonUnknownChallenge)
 	}
 	var c challenge
 	if err := json.Unmarshal(raw, &c); err != nil {
@@ -186,24 +187,27 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 	}
 	now := s.now()
 	if !now.Before(c.ExpiresAt) {
-		return LoginResult{}, ErrMFALoginFailed
+		return LoginResult{}, s.refuseSecondStep(reasonUnknownChallenge)
 	}
 	u, err := s.users().User(ctx, c.UserID)
 	switch {
 	case isNotFound(err):
-		return LoginResult{}, ErrMFALoginFailed
+		return LoginResult{}, s.refuseSecondStep(reasonChanged)
 	case err != nil:
 		return LoginResult{}, err
 	}
-	if !c.standsFor(in.ChallengeID, u) || u.locked(now) {
-		return LoginResult{}, ErrMFALoginFailed
+	switch {
+	case !c.standsFor(in.ChallengeID, u):
+		return LoginResult{}, s.refuseSecondStep(reasonChanged)
+	case u.locked(now):
+		return LoginResult{}, s.refuseSecondStep(reasonLocked)
 	}
 	f, err := s.secondFactors(ctx, u)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	if !f.any() {
-		return LoginResult{}, ErrMFALoginFailed // the second step went off meanwhile
+		return LoginResult{}, s.refuseSecondStep(reasonChanged) // the second step went off meanwhile
 	}
 	kind, ok := in.factor(), false
 	switch {
@@ -224,10 +228,12 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 			map[string]any{"mfa": kind}), u, key, c)
 	}
 	res, err := s.openSession(ctx, u, signIn{caller: a, client: c.Client, label: c.DeviceLabel, factor: kind, factors: f.state})
-	if proofOver(err) {
-		return LoginResult{}, ErrMFALoginFailed
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errAccountChanged):
+		return LoginResult{}, s.refuseSecondStep(reasonChanged)
+	case errors.Is(err, errAccountLocked):
+		return LoginResult{}, s.refuseSecondStep(reasonLocked)
+	case err != nil:
 		return LoginResult{}, err
 	}
 	if kind == factorRecoveryCode {
@@ -250,6 +256,7 @@ func (s *service) secondStep(ctx context.Context, try *signInTry, a authz.Actor,
 // invalid_mfa_code — the owner's security events show it as a sign-in
 // attempt (BE-078); the answer is the same 401 as an unknown challenge.
 func (s *service) mfaLoginFailed(ctx context.Context, denied audit.Event, u User, key string, c challenge) error {
+	s.signInFails.inc(signInSecondFactor, reasonInvalidMFACode) // the verdict stands whatever the writes below do
 	ctx, cancel := audit.VerdictContext(ctx)
 	defer cancel()
 	if err := s.recordFailure(ctx, u.ID, denied); err != nil {

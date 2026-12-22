@@ -155,10 +155,11 @@ func UserAgentFrom(ctx context.Context) string {
 }
 
 // crossOrigin applies http.CrossOriginProtection (05 §10.7); rejections are
-// 403 csrf_rejected problems.
+// 403 csrf_rejected problems, counted in koro_cross_origin_rejected_total.
 func crossOrigin(cop *http.CrossOriginProtection, base string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := cop.Check(c.Request); err != nil {
+			metricsFrom(c.Request.Context()).CrossOriginRejected(obs.ChannelHTTP)
 			respondProblem(c, problem.ForCode(problem.CodeCSRFRejected, http.StatusForbidden, "", base))
 			return
 		}

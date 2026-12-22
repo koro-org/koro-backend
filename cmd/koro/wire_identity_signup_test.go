@@ -1,6 +1,9 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -116,7 +119,8 @@ func TestWire_UnverifiedAccountsCleanup(t *testing.T) {
 
 // TestWire_SignupEmailBudget (BE-265): the configuration's sign-up e-mail
 // budget defaults to identity's, and the API and the worker register
-// koro_signups_total and koro_signup_emails_total next to the SMS counter.
+// koro_signups_total and koro_signup_emails_total next to the SMS counter,
+// and koro_signin_failed_total with all its series at 0 (BE-305).
 func TestWire_SignupEmailBudget(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load[struct {
@@ -139,5 +143,16 @@ func TestWire_SignupEmailBudget(t *testing.T) {
 	}
 	if err := c.identity.metrics(m); err == nil {
 		t.Fatal("the identity counters registered twice on one registry")
+	}
+	// BE-305: the series exist before the first failed sign-in.
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, obs.MetricsPath, nil))
+	for _, want := range []string{
+		`koro_signin_failed_total{reason="unknown_account",step="password"} 0`,
+		`koro_signin_failed_total{reason="invalid_mfa_code",step="second_factor"} 0`,
+	} {
+		if !strings.Contains(rec.Body.String(), want+"\n") {
+			t.Errorf("metrics lack %s", want)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/httpx/op"
+	"koro/internal/platform/obs"
 )
 
 func TestHTTP_NoRoute_ReturnsProblemJSON(t *testing.T) {
@@ -199,6 +201,36 @@ func TestHTTP_CrossOriginProtection(t *testing.T) {
 	if got := post("/webhooks/test", crossSite); got != http.StatusOK {
 		t.Fatalf("webhook POST = %d, want 200 (bypass)", got)
 	}
+}
+
+// TestHTTP_CrossOriginRejection_Counted: a request another site sent is
+// counted by channel, never with its origin; both channels exist at 0 from
+// the start and an accepted request adds nothing.
+func TestHTTP_CrossOriginRejection_Counted(t *testing.T) {
+	t.Parallel()
+	m := obs.NewMetrics()
+	app := newTestApp(t, func(d *httpx.Deps) { d.Metrics = m })
+	want := func(byHTTP, byWebSocket int) {
+		t.Helper()
+		out := scrapeHandler(t, m)
+		for _, line := range []string{
+			fmt.Sprintf(`koro_cross_origin_rejected_total{channel="http"} %d`, byHTTP),
+			fmt.Sprintf(`koro_cross_origin_rejected_total{channel="websocket"} %d`, byWebSocket),
+		} {
+			if !strings.Contains(out, line+"\n") {
+				t.Errorf("metrics lack %s", line)
+			}
+		}
+		if strings.Contains(out, "evil") {
+			t.Error("the origin became a label")
+		}
+	}
+	want(0, 0)
+	for _, origin := range []string{"https://evil.example", "https://app.koro.test"} {
+		app.do(t, http.MethodPost, "/api/v1/unknown", nil, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": origin})
+	}
+	app.do(t, http.MethodPost, "/api/v1/unknown", nil, nil)
+	want(1, 0)
 }
 
 func TestHTTP_OpenAPIExposure(t *testing.T) {

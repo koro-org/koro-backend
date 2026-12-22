@@ -20,7 +20,7 @@ import http from 'k6/http';
 import { sleep } from 'k6';
 import { SharedArray } from 'k6/data';
 import { env, profile, enabledScenarios, totalSeconds } from './config.js';
-import { acceptTerms, call, clientIP, idemKey, json, login, must } from './api.js';
+import { acceptTerms, call, clientIP, idemKey, json, login, must, renewedToken } from './api.js';
 import { totp } from './totp.js';
 
 // Demo accounts of db/seed/seed.go (synthetic, @example.test).
@@ -128,13 +128,17 @@ function createEvent(token, org, title, startsAt, capacity) {
   return { id, form };
 }
 
+// enrolTOTP turns the second step on and returns the session's new token:
+// the confirmation renews it and `token` stops working (BE-302).
 function enrolTOTP(token) {
   const enr = must(call('POST', '/api/v1/me/mfa/totp', {
     token, name: 'setup_mfa', body: { reauth: { password: env.demoPassword } },
   }), 200, 'enrol TOTP');
-  must(call('POST', '/api/v1/me/mfa/totp/confirm', {
+  const res = call('POST', '/api/v1/me/mfa/totp/confirm', {
     token, name: 'setup_mfa', body: { code: totp(enr.secret_base32), reauth: { password: env.demoPassword } },
-  }), 200, 'confirm TOTP');
+  });
+  must(res, 200, 'confirm TOTP');
+  return renewedToken(res, 'confirm TOTP');
 }
 
 export function setup() {
@@ -229,8 +233,7 @@ export function setup() {
 
   // --- company: orders (MFA) and discovery ---
   if (want.has('orders') || want.has('discovery')) {
-    const owner = login(COMPANY_OWNER, env.demoPassword, SETUP_IP + 90001, 'setup_login');
-    enrolTOTP(owner);
+    const owner = enrolTOTP(login(COMPANY_OWNER, env.demoPassword, SETUP_IP + 90001, 'setup_login'));
     const org = membership(owner, 'company_owner');
     data.company = { org, owner };
     if (want.has('orders')) {

@@ -111,6 +111,21 @@ export function must(res, want, what) {
   return json(res);
 }
 
+// renewedToken returns the token an operation gave the caller's mobile
+// session in place of the one the request carried (identity
+// HeaderSessionToken, BE-302: every change of the second step). k6 spells
+// header names in Go's canonical form (X-Koro-Session-Token); the lookup
+// ignores case so that it does not depend on that. The error names the
+// headers, never their values.
+export function renewedToken(res, what) {
+  const name = Object.keys(res.headers).find((h) => h.toLowerCase() === 'x-koro-session-token');
+  if (!name || !res.headers[name]) {
+    throw new Error(`${what}: HTTP ${res.status} without the X-Koro-Session-Token header, so the session has no usable ` +
+      `token (headers: ${Object.keys(res.headers).join(', ')})`);
+  }
+  return res.headers[name];
+}
+
 // login signs in as a mobile client and returns the bearer token, with the
 // current terms of use accepted (acceptTerms). Setup passes another name,
 // so its sign-ins stay out of the auth thresholds.

@@ -67,6 +67,8 @@ Toplam ~500 VU (400 `browse` + açık modellerin uçuştaki VU'ları). `stress` 
 - `students.sql` listesindeki demo öğrencilerin (18+, doğrulaması etkin, ~280) hepsi mobil istemci olarak oturum açar
   (`X-Koro-Client: mobile`, Bearer token; cookie olmadığı için CSRF yok). Kulüp yöneticisi `demo.kulup`, şirket sahibi
   `demo.sirket` (TOTP kaydı + onayı: sipariş `company_admin` için MFA ister), İK `demo.ik` (keşif, MFA gerekmez).
+  TOTP onayı oturumun belirtecini yeniler, isteği yapan belirteç düşer (BE-302): hazırlık yanıtın `X-Koro-Session-Token`
+  başlığındaki yeni belirteçle sürer, başlık yoksa durur.
 - Ana kulübe kapasitesi 100 000 olan kayıt etkinlikleri: sayıları, koşunun bütün kayıtları farklı (öğrenci, etkinlik)
   çiftine düşecek kadar (`hız × süre / öğrenci + 1`, en çok 60). Çiftler biterse yanıt `409 events.already_registered`
   olur; beklenen yanıt sayılır, `koro_registration_repeats`'te görünür.

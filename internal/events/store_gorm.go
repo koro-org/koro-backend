@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 	"uuid"
 
 	"gorm.io/gorm"
@@ -199,30 +200,43 @@ func (s gormStore) DeleteDraft(ctx context.Context, orgID, id uuid.UUID) error {
 // starts_at is read in list order; the status list and the ends_at and city
 // conditions of listWhere must keep matching it).
 //
+// A text search the trigram index can serve is fenced (BE-306): OFFSET 0
+// keeps the order and the limit out of the planning of the inner query, so
+// the matches come from the trigram and full-text indexes and are sorted
+// afterwards. Without it the planner walks the list order hoping to fill the
+// page early, and reads every upcoming event when the matches have ended or
+// are not visible. A shorter text has no trigram: walking the list is then
+// the cheaper way, and stays the planner's choice.
+//
 // cross-org: the public event list spans every organiser; the viewer's
 // visibility (03 §3.6) is applied in the query.
 func (s gormStore) ListEvents(ctx context.Context, f ListFilter, after *After, limit int) ([]Event, error) {
 	if f.OrgIDs != nil && len(f.OrgIDs) == 0 {
 		return []Event{}, nil
 	}
-	q := listWhere(db.Conn(ctx, s.orm).Model(&Event{}).Select(eventCols), f)
+	conn := db.Conn(ctx, s.orm)
+	q := listWhere(conn.Model(&Event{}).Select(eventCols), f)
+	order := "starts_at, id"
 	if f.Sort == SortPublishedNew {
+		order = "published_at DESC, id DESC"
 		if after != nil {
 			q = q.Where("(published_at, id) < ( ?, ?)", after.At, after.ID)
 		}
-		q = q.Order("published_at DESC, id DESC")
-	} else {
-		if after != nil {
-			q = q.Where("(starts_at, id) > ( ?, ?)", after.At, after.ID)
-		}
-		q = q.Order("starts_at, id")
+	} else if after != nil {
+		q = q.Where("(starts_at, id) > ( ?, ?)", after.At, after.ID)
+	}
+	if utf8.RuneCountInString(f.Q) >= trigramLen {
+		q = conn.Table("(? OFFSET 0) AS events", q).Select(eventCols)
 	}
 	var out []Event
-	if err := q.Limit(limit).Find(&out).Error; err != nil {
+	if err := q.Order(order).Limit(limit).Find(&out).Error; err != nil {
 		return nil, wrap("list events", err)
 	}
 	return out, nil
 }
+
+// trigramLen is the shortest text pg_trgm finds a trigram in.
+const trigramLen = 3
 
 // CountEvents implements Store (BE-232).
 //

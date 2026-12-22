@@ -9,9 +9,11 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"gorm.io/gorm"
 
 	"koro/internal/events"
+	"koro/internal/platform/db"
 	"koro/internal/platform/testutil"
 )
 
@@ -57,5 +59,59 @@ func TestListEvents_ReadsTheCatalogIndex_Postgres(t *testing.T) {
 				t.Errorf("%s: index condition lacks %q:\n%s", c.name, want, plan)
 			}
 		}
+	}
+}
+
+// TestListEvents_SearchDoesNotWalkTheList_Postgres (BE-306): the matches of
+// a text search come from the trigram and full-text indexes and are sorted
+// afterwards. In list order the planner would read every upcoming event for
+// a word whose matches the visitor cannot see: here "Robotik" is a tenth of
+// the upcoming events, all of them members-only.
+func TestListEvents_SearchDoesNotWalkTheList_Postgres(t *testing.T) {
+	t.Parallel()
+	d := testutil.NewDB(t)
+	w := pgWorld(d)
+	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	if _, err := d.Pool.Exec(t.Context(), `INSERT INTO events (org_id, created_by, title, slug, category, format, starts_at, ends_at,
+			visibility, status, published_at)
+		SELECT $1, $2, CASE WHEN g % 10 = 0 THEN 'Robotik Atölyesi ' ELSE 'Satranç Turnuvası ' END || g, 'e-' || g, 'other', 'in_person',
+			$3::timestamptz + make_interval(hours => g), $3::timestamptz + make_interval(hours => g + 2),
+			CASE WHEN g % 10 = 0 THEN 'members' ELSE 'public' END, 'published', $3::timestamptz
+		FROM generate_series(1, 4000) g`, w.org(t), w.user(t), now); err != nil {
+		t.Fatal(err)
+	}
+	analyzeEvents(t, d)
+	for _, c := range []struct {
+		name string
+		f    events.ListFilter
+	}{
+		{"matches not visible", events.ListFilter{EndsAfter: &now, Q: "Robotik"}},
+		{"frequent word", events.ListFilter{EndsAfter: &now, Q: "satranç"}},
+		{"no match", events.ListFilter{EndsAfter: &now, Q: "zzqxw"}},
+		{"newest publication", events.ListFilter{EndsAfter: &now, Q: "Robotik", Sort: events.SortPublishedNew}},
+	} {
+		plan := testutil.Plan(t, d, func(ctx context.Context, orm *gorm.DB) error {
+			_, err := events.NewGormStore(orm).ListEvents(ctx, c.f, nil, 21)
+			return err
+		})
+		if strings.Contains(plan, "Index Scan using events_catalog_idx") || !strings.Contains(plan, "Sort Key") {
+			t.Errorf("%s: the plan walks the list order:\n%s", c.name, plan)
+		}
+	}
+}
+
+// analyzeEvents gives the planner the statistics of events, as its owner:
+// app_rw may not ANALYZE.
+func analyzeEvents(t *testing.T, d *db.DB) {
+	t.Helper()
+	cfg := d.Pool.Config().ConnConfig
+	cfg.User, cfg.Password = "app_owner", testutil.RolePassword
+	conn, err := pgx.ConnectConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), `ANALYZE events`); err != nil {
+		t.Fatal(err)
 	}
 }

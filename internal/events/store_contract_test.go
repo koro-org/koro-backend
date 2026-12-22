@@ -302,6 +302,27 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		if rest := ids(events.ListFilter{Viewer: everyone}, &events.After{At: uniEv.StartsAt, ID: uniEv.ID}, 2); !slices.Equal(rest, all[2:]) {
 			t.Fatalf("second page = %v", rest)
 		}
+		// A text search pages in the same order, short or not (BE-306).
+		for q, want := range map[string][]uuid.UUID{"si": all, "isi": {pub.ID, memEv.ID}} {
+			f := events.ListFilter{Viewer: everyone, Q: q}
+			n := len(want) - 1
+			if got := ids(f, nil, n); !slices.Equal(got, want[:n]) {
+				t.Errorf("search %q, first page = %v, want %v", q, got, want[:n])
+			}
+			last := pub
+			if n == 2 {
+				last = uniEv
+			}
+			if got := ids(f, &events.After{At: last.StartsAt, ID: last.ID}, 10); !slices.Equal(got, want[n:]) {
+				t.Errorf("search %q, second page = %v, want %v", q, got, want[n:])
+			}
+			f.Sort = events.SortPublishedNew
+			byPublication := ids(events.ListFilter{Viewer: everyone, Sort: events.SortPublishedNew}, nil, 10)
+			byPublication = slices.DeleteFunc(byPublication, func(id uuid.UUID) bool { return !slices.Contains(want, id) })
+			if got := ids(f, nil, 10); !slices.Equal(got, byPublication) {
+				t.Errorf("search %q by publication = %v, want %v", q, got, byPublication)
+			}
+		}
 		if got := ids(events.ListFilter{Viewer: everyone, Sort: events.SortPublishedNew}, nil, 10); len(got) != 3 {
 			t.Fatalf("by publication = %v", got)
 		}

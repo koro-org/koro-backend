@@ -1,6 +1,6 @@
 // handleSummary output (OPS-005): a Markdown report for the GitHub job
 // summary (and stdout) plus the raw summary JSON. Pure JS, no remote jslib.
-import { ENDPOINTS, LIST_TARGET_MS } from './config.js';
+import { ENDPOINTS, LIST_TARGET_MS, endpointFailed } from './config.js';
 
 function ms(v) {
   if (v === undefined || v === null || Number.isNaN(v)) return '–';
@@ -17,11 +17,13 @@ function val(m, key) {
 
 function thresholdRows(metrics) {
   const rows = [];
+  const perEndpoint = new Set(Object.keys(ENDPOINTS).map(endpointFailed));
   for (const name of Object.keys(metrics).sort()) {
     const th = metrics[name].thresholds;
     if (!th) continue;
     for (const expr of Object.keys(th)) {
       if (expr === 'max>=0') continue; // per-endpoint table only
+      if (perEndpoint.has(name) && th[expr].ok) continue; // its rate is in the per-endpoint table
       rows.push(`| ${th[expr].ok ? 'geçti' : '**KALDI**'} | \`${name}\` | \`${expr}\` |`);
     }
   }
@@ -63,13 +65,13 @@ export function markdown(data, meta) {
   lines.push('');
   lines.push('### Uçlar');
   lines.push('');
-  lines.push('| uç | tür | istek | p50 | p95 | p99 | max |');
-  lines.push('|---|---|---:|---:|---:|---:|---:|');
+  lines.push('| uç | tür | istek | beklenmeyen | p50 | p95 | p99 | max |');
+  lines.push('|---|---|---:|---:|---:|---:|---:|---:|');
   for (const name of Object.keys(ENDPOINTS)) {
     const t = m[`http_req_duration{name:${name}}`];
     const n = val(t, 'count');
     if (!n) continue;
-    lines.push(`| ${name} | ${ENDPOINTS[name]} | ${n} | ${ms(val(t, 'med'))} | ${ms(val(t, 'p(95)'))} | ${ms(val(t, 'p(99)'))} | ${ms(val(t, 'max'))} |`);
+    lines.push(`| ${name} | ${ENDPOINTS[name]} | ${n} | ${pct(val(m[endpointFailed(name)], 'rate'))} | ${ms(val(t, 'med'))} | ${ms(val(t, 'p(95)'))} | ${ms(val(t, 'p(99)'))} | ${ms(val(t, 'max'))} |`);
   }
   lines.push('');
   lines.push('### Akış göstergeleri');
@@ -77,7 +79,7 @@ export function markdown(data, meta) {
   const counter = (k) => val(m[k], 'count') || 0;
   const email = m.koro_signup_email_ms;
   lines.push(`- Doğrulama e-postası gecikmesi (outbox → worker → SMTP): p50 ${ms(val(email, 'med'))}, p95 ${ms(val(email, 'p(95)'))}, ` +
-    `max ${ms(val(email, 'max'))}; 30 sn'de gelmeyen: ${counter('koro_signup_email_missing')}`);
+    `max ${ms(val(email, 'max'))}; 30 sn'de gelmeyen: ${val(m.koro_signup_email_arrived, 'fails') || 0}`);
   lines.push(`- Tekrarlanan kayıt (409 already_registered, beklenen): ${counter('koro_registration_repeats')}`);
   lines.push(`- Check-in taraması: ${counter('koro_checkin_results')} (ilk tarama ok, sonrası already_checked_in)`);
   lines.push(`- Tükenen teklif (409 sold_out): ${counter('koro_orders_sold_out')} · keşif sonuç satırı: ${counter('koro_discovery_results')}`);

@@ -123,6 +123,23 @@ girişi identity ayrıca sayar (`auth_login_fail`, IP başına 30/dk, BE-272; `R
 
 İki kip de yalnız ortam değişkeniyle seçilir; sınır değerleri koddaki sabitlerdir (`ratelimit.Rules`).
 
+## Kayıt e-postası bütçesi
+
+Ürün, kaydın doğurduğu e-postaları platform genelinde sınırlar (BE-265; `internal/identity/signup_mail.go`): varsayılan
+300/saat ve 2000/gün, bir kaynağa (IP) en çok yarısı; bütçe dolunca kayıt yine 202 döner, e-posta kuyrukta bekler. Bu sınır
+`RATE_LIMIT_ENABLED=false` iken de geçerlidir. Senaryolar ise saatte 3600 (`pilot`, `soak`) ile 18 000 (`stress`) hızında
+kayıt açar; varsayılanla `pilot` yaklaşık 6. dakikadan sonra e-posta alamaz (22 Aralık koşusu: 649 kaydın 292'si).
+
+Bu yüzden `compose.yaml` ürün varsayılanından **bilerek ayrılır**: `IDENTITY_SIGNUP_EMAIL_BUDGET_PER_HOUR=36000`,
+`_PER_DAY=72000`. Saatlik değer en hızlı profilin iki katıdır; böylece tek kaynağın payı (18 000) da bütün kayıtlara yeter.
+Kaynak payı zaten takılmaz: k6 her kaydı ayrı IP'den açar. Koşu e-posta yolunun hızını ölçer, bütçeyi değil; bütçenin
+davranışı `internal/identity` testlerindedir. `config.js`'te kayıt hızı artarsa bu iki değer de artmalıdır.
+
+E-posta gelmezse önce `OPS-005-worker-metrics.txt` ve `OPS-005-api-metrics.txt`'te
+`koro_signup_emails_total{kind,outcome}`'a bakın: worker'da `deferred` platform bütçesi, api'de `dropped` kaynak payı
+demektir (worker logundaki `task deferred` satırı kuralın adını da yazar). Gelmeyen e-postayı bekleyen sanal kullanıcılar
+Mailpit'i saniyede birkaç kez yokladığından böyle bir koşunun **öteki süreleri de şişer**; başka koşuyla kıyaslamayın.
+
 ## Eşikler ve gerekçesi
 
 Kaynak: Teknik Rapor §8.5 ("500 eşzamanlı kullanıcıda okuma p95 < 300 ms, yazma p95 < 800 ms, hata < %1"). Ölçüm, bütün
@@ -133,13 +150,15 @@ sunucularında (ayrı makineler) pay vardır.
 |---|---|---|
 | `http_req_failed` | < %1 | Beklenmeyen her durum kodu (5xx, yanlış 4xx); beklenen 409/429 sayılmaz |
 | `checks` | > %99 | Gövde doğrulamaları (kayıt `confirmed`, tarama `ok`, referans = sipariş no …) |
+| `http_req_failed{name:…}` (uç başına) ve `checks{scenario:…}` (senaryo başına) | < %1, > %99 | Koşunun tamamındaki oranı okumalar belirler: `pilot`'ta 84 000 isteğin 675'i kayıttır, hepsi düşse iki genel eşik de geçer (BE-299) |
+| `koro_signup_email_arrived` | > %99 | Doğrulama e-postası 30 sn'de geldi. Gecikme eşiği yalnız gelenleri görür. Sınır raporun hata hedefidir (< %1): `pilot`'ta en çok 6 kayıp. Bütçe dolmayan iki pilot koşusunda (8 Kasım) 1349 e-postanın hepsi geldi; `smoke`'ta (~15 kayıt) tek kayıp koşuyu kırar |
 | okuma (`kind:read`) | p95 < 300 ms, p99 < 1 s | Rapor hedefi |
 | yazma (`kind:write`) | p95 < 800 ms, p99 < 2 s | Rapor hedefi |
 | kimlik (`kind:auth`: kayıt, e-posta onayı, giriş) | p95 < 1,5 s | argon2id bilerek yavaştır ve `PASSWORD_HASH_CONCURRENCY` (4) ile sınırlıdır; kayıt ayrıca en az `identity.AnswerFloor` (500 ms, BE-200) sürer |
 | `checkin` | p95 < 500 ms | Kapıda insan bekler; yazma eşiğinden sıkı |
 | `discovery_search` | p95 < 800 ms | En ağır okuma (aday taraması + sıralama + audit) |
 | süzgeçli liste (`kind:list`) ve her süzgeç ayrı (`events_filter_*`, `clubs_filter`) | p95 < 1 s | BA §6.3 "10 000 kayıtla yanıt süresi < 1 sn" (uyum denetimi E-5); süzgeç başına eşik, yavaş bir süzgeç hızlıların arkasına saklanmasın diye |
-| `koro_signup_email_ms` | p95 < 15 s | Doğrulama e-postası: outbox → worker → SMTP (aktarıcı 1 sn'de bir) |
+| `koro_signup_email_ms` | p95 < 15 s | Gelen doğrulama e-postası: outbox → worker → SMTP (aktarıcı 1 sn'de bir) |
 
 `http_req_failed` kalırsa hangi ucun hangi durumla düştüğü `OPS-005-k6.json.gz` artifact'ındadır: `http_req_failed` noktalarında değeri 1 olanları `name` ve `status` etiketine göre sayın (BE-201'de sorun, süzgeçli `events_list` sayfasının imlecinin süzgeçsiz istenmesiydi: 422 `page.invalid_cursor`).
 
@@ -148,7 +167,7 @@ Uç başına p50/p95/p99 tablosu, eşiği olmayan uçlar için de özette yer al
 
 ## Sonuç nasıl okunur
 
-- **Job summary:** eşik tablosu (geçti/KALDI), uç tablosu, akış göstergeleri (e-posta gecikmesi, tekrar kayıt, tükenen
+- **Job summary:** eşik tablosu (geçti/KALDI; uç başına hata eşiği yalnız kalırsa), uç tablosu (beklenmeyen yanıt oranıyla), akış göstergeleri (e-posta gecikmesi, tekrar kayıt, tükenen
   teklif, 429, süzgeçli liste: veri hacmi, yoklama, dönen satır, boş sayfa), kalan check'ler, `pg_stat_statements`'tan toplam süreye göre ilk 10 sorgu. İş, k6 bir eşik yüzünden
   çıkarsa (çıkış 99) kırmızı biter; artifact yine yüklenir.
 - **Artifact `OPS-005-loadtest-<run>-<deneme>`** (14 gün):

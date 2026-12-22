@@ -37,6 +37,14 @@ x-koro-env: &koro-env
   SMTP_PORT: "1025"
   # A tmpfs (below): the distroless image has no writable directory of its own.
   AUDIT_ROOT_ARCHIVE_DIR: /var/lib/koro-audit-roots
+  # Above every profile's sign-ups, on purpose unlike the product default
+  # (300/hour, 2000/day; BE-265): the run measures the mail path, not the
+  # budget (README "Kayıt e-postası bütçesi"). The fastest profile (stress)
+  # opens 5 accounts/s = 18000/hour; twice that, so that one source's share
+  # (half of the budget) covers it too. The job ends within 90 minutes
+  # (27000 accounts at most).
+  IDENTITY_SIGNUP_EMAIL_BUDGET_PER_HOUR: "36000"
+  IDENTITY_SIGNUP_EMAIL_BUDGET_PER_DAY: "72000"
   WORKER_HEALTH_ADDR: 127.0.0.1:8081
 
 x-koro: &koro

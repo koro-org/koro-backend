@@ -3,13 +3,13 @@
 import http from 'k6/http';
 import exec from 'k6/execution';
 import { check, sleep } from 'k6';
-import { Counter, Trend } from 'k6/metrics';
+import { Counter, Rate, Trend } from 'k6/metrics';
 import { env } from './config.js';
 import { call, code, json, pick, uuid, weighted } from './api.js';
 
 export const custom = {
   signupEmail: new Trend('koro_signup_email_ms', true),
-  signupEmailMissing: new Counter('koro_signup_email_missing'),
+  signupEmailArrived: new Rate('koro_signup_email_arrived'),
   registrationRepeats: new Counter('koro_registration_repeats'),
   checkinResults: new Counter('koro_checkin_results'),
   ordersSoldOut: new Counter('koro_orders_sold_out'),
@@ -131,10 +131,9 @@ export function signup(data) {
   if (!check(reg, { 'register 202': (r) => r.status === 202 })) return;
   const t0 = Date.now();
   const token = verificationToken(email);
-  if (!check(token, { 'verification e-mail arrived': (t) => t !== '' })) {
-    custom.signupEmailMissing.add(1);
-    return;
-  }
+  const arrived = check(token, { 'verification e-mail arrived': (t) => t !== '' });
+  custom.signupEmailArrived.add(arrived);
+  if (!arrived) return;
   custom.signupEmail.add(Date.now() - t0);
   const conf = call('POST', '/api/v1/auth/email-verifications/confirm', { ip, name: 'confirm_email', expect: [204], body: { token } });
   if (!check(conf, { 'email confirmed 204': (r) => r.status === 204 })) return;

@@ -175,6 +175,11 @@ export const ENDPOINTS = {
 // < 1 sn" (docs/reports/belge-analizi-yol-haritasi §6.3; uyum denetimi E-5).
 export const LIST_TARGET_MS = 1000;
 
+// endpointFailed is the submetric of the unexpected answers of an endpoint.
+export function endpointFailed(name) {
+  return `http_req_failed{name:${name}}`;
+}
+
 // Thresholds (README "Eşikler"). The technical report's pilot targets:
 // reads p95 < 300 ms, writes p95 < 800 ms, errors < 1 %, measured with
 // the whole stack and k6 on one 4-vCPU runner (a pessimistic setup).
@@ -200,9 +205,17 @@ export function thresholds() {
   for (const name of Object.keys(ENDPOINTS)) {
     if (ENDPOINTS[name] === 'list') t[`http_req_duration{name:${name}}`] = [`p(95)<${LIST_TARGET_MS}`];
   }
+  // The run-wide rates above hide a rare flow behind the many reads: every
+  // sign-up of a pilot run may fail and both still pass (BE-299). So every
+  // endpoint and every scenario of the run has its own.
   for (const name of Object.keys(ENDPOINTS)) {
     const key = `http_req_duration{name:${name}}`;
     if (!t[key]) t[key] = ['max>=0'];
+    t[endpointFailed(name)] = ['rate<0.01'];
   }
+  const enabled = enabledScenarios();
+  for (const s of enabled) t[`checks{scenario:${s}}`] = ['rate>0.99'];
+  // koro_signup_email_ms sees only the e-mails that arrived.
+  if (enabled.includes('signup')) t.koro_signup_email_arrived = ['rate>0.99'];
   return t;
 }

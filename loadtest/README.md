@@ -12,6 +12,7 @@ doldurur).
 | `prep.sql` | Seed sonrası hazırlık (yalnız yönetici yüzeyinin yapacağı iki şey; aşağıda) + `pg_stat_statements` |
 | `students.sql` | k6'nın oturum açtığı demo öğrencilerin listesi (JSON) |
 | `bulk.sql` | Süzgeçli listelerin hacmi (BE-193): veritabanında `generate_series` ile 10 000 etkinlik + 1 000 kulüp |
+| `pg-top.sql` | Koşu sonunda en pahalı 25 sorgu: `queryid`'li tablo + kesilmemiş metin (BE-301) |
 | `k6/main.js` | k6 giriş noktası: seçenekler, `setup`, senaryolar, `handleSummary` |
 | `k6/lib/config.js` | Profiller, senaryo seçimi, eşikler |
 | `k6/lib/setup.js` | Senaryoların ortak hazırlığı (gerçek API üzerinden) |
@@ -175,9 +176,16 @@ Uç başına p50/p95/p99 tablosu, eşiği olmayan uçlar için de özette yer al
   - `OPS-005-summary.json` / `.md`: k6 özet verisi ve yukarıdaki Markdown,
   - `OPS-005-k6.json.gz`: ham k6 örnekleri (JSON satırları; `zcat … | jq` ile süz),
   - `OPS-005-api-metrics.txt`, `OPS-005-worker-metrics.txt`: koşu sonundaki Prometheus `/metrics` görüntüsü,
-  - `OPS-005-pg-top.txt`: en pahalı 25 sorgu,
+  - `OPS-005-pg-top.txt`: en pahalı 25 sorgu; üstte `queryid`'li tablo (seçim listesi kısaltılır, süzgeçler görünsün
+    diye), altta her `queryid`'in tam metni,
+  - `OPS-005-runner.txt`: runner'ın CPU modeli, mantıksal çekirdek sayısı, belleği,
   - `OPS-005-docker-stats.log` (15 sn'de bir konteyner CPU/bellek), `OPS-005-resmon.log` (runner belleği/yükü),
     `OPS-005-compose.log.gz` (bütün konteyner logları), `OPS-005-k6.log`.
+- **İş günlüğü** (artifact'tan uzun durur): `Runner hardware` adımında CPU modeli ve çekirdek sayısı, `Collect diagnostics`
+  adımında `pg-top`'un tamamı. İki koşuyu kıyaslamadan önce CPU satırının aynı olduğuna, sonra aynı `queryid`'in `mean_ms`
+  ve `calls` değerlerine bakın: `mean_ms` runner'ı ya da planı, istek başına `calls` kodu gösterir. `queryid` aynı
+  PostgreSQL ana sürümünde koşudan koşuya aynıdır (tablolar adıyla girer); koda gömülü fonksiyon çağrısı olan sorgularda
+  (ör. `koro_norm`) araya göç girince değişebilir, o zaman tam metinle eşleyin (BE-301).
 - Karşılaştırma: aynı profil ve commit'ler arasında göreli bakın (runner donanımı koşudan koşuya biraz değişir).
   p95 artarken CPU'yu dolduran konteyner `docker-stats`'ta, yavaşlayan sorgu `pg-top`'ta görünür.
 
@@ -185,7 +193,9 @@ Uç başına p50/p95/p99 tablosu, eşiği olmayan uçlar için de özette yer al
 
 Bütün veri sentetiktir (`@example.test`, `testutil/fake` adları; yeni hesaplar `yuk.<koşu>.<n>@example.test`). Ortamın
 bütün değerleri `.env.example`'ın geliştirme yer tutucularıdır; demo parolası (`KORO_DEMO_PASSWORD`) yalnız bu atılık
-ortamı açar. Özet JSON'dan `setup_data` (oturum token'ları) çıkarılır; öğrenci listesi artifact'e konmaz.
+ortamı açar. `pg-top.sql` yalnız SELECT/INSERT/UPDATE/DELETE/MERGE/WITH metnini yazar
+(sabitleri `pg_stat_statements` `$n`'e çevirir); yardımcı komutların (ör. `ALTER ROLE … PASSWORD`) metni günlüğe düşmez.
+Özet JSON'dan `setup_data` (oturum token'ları) çıkarılır; öğrenci listesi artifact'e konmaz.
 
 ## Bakım
 

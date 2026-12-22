@@ -155,6 +155,34 @@ func ParseVAPIDKey(raw string) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
+// VAPIDPublicKey returns the VAPID public key public (PUSH_VAPID_PUBLIC_KEY,
+// the uncompressed P-256 point in base64url) in the form of
+// WebPush.PublicKey. With private set too, the two must be one pair. Errors
+// never repeat a key.
+func VAPIDPublicKey(public, private string) (string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(public), "="))
+	if err != nil {
+		return "", errors.New("notify: PUSH_VAPID_PUBLIC_KEY must be base64url")
+	}
+	if _, err := ecdh.P256().NewPublicKey(b); err != nil {
+		return "", errors.New("notify: PUSH_VAPID_PUBLIC_KEY must be an uncompressed P-256 public key (65 bytes, base64url)")
+	}
+	if private != "" {
+		key, err := ParseVAPIDKey(private)
+		if err != nil {
+			return "", err
+		}
+		own, err := key.PublicKey.Bytes()
+		if err != nil {
+			return "", fmt.Errorf("notify: VAPID public key: %w", err)
+		}
+		if !bytes.Equal(own, b) {
+			return "", errors.New("notify: PUSH_VAPID_PUBLIC_KEY is not the public key of PUSH_VAPID_PRIVATE_KEY")
+		}
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
 // ValidVAPIDSubject reports whether s is a mailto: address or an https URL
 // (RFC 8292 §2.1).
 func ValidVAPIDSubject(s string) bool {

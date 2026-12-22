@@ -406,6 +406,52 @@ func TestWire_Notify_WebPushFromConfig(t *testing.T) {
 	}
 }
 
+// TestWire_Notify_WebPushPublicKey (BE-316): the public key alone announces
+// web push and takes subscriptions without a sender; it stays off when
+// NOTIFY_PUSH_PROVIDER leaves web push out. A key that is not the private
+// key's half stops the build, without repeating a value.
+func TestWire_Notify_WebPushPublicKey(t *testing.T) {
+	t.Parallel()
+	private, other := pushtest.NewVAPIDKey(t), pushtest.NewVAPIDKey(t)
+	k, err := notify.ParseVAPIDKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := k.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := base64.RawURLEncoding.EncodeToString(raw)
+	with := func(mod func(cfg *config.Notify)) func(w *notifyWiring) {
+		return func(w *notifyWiring) {
+			cfg := *w.cfg
+			cfg.PushVAPIDPublicKey, cfg.PushVAPIDSubject = public, "mailto:push@koro.test"
+			mod(&cfg)
+			w.cfg, w.webPushKey = &cfg, ""
+		}
+	}
+
+	c, _ := buildNotify(t, with(func(cfg *config.Notify) { cfg.PushRequired = true }))
+	if _, ok := c.notify.deps.Push.(notify.NoopPush); !ok || c.notify.deps.WebPushKey != public {
+		t.Fatalf("public key alone: push = %T, announced key matches = %v", c.notify.deps.Push, c.notify.deps.WebPushKey == public)
+	}
+	c, _ = buildNotify(t, with(func(cfg *config.Notify) { cfg.PushVAPIDPrivateKey = config.NewSecret(private) }))
+	if pt, ok := c.notify.deps.Push.(*notify.PushTransport); !ok || pt.WebPushKey() != public || c.notify.deps.WebPushKey != public {
+		t.Fatalf("pair: push = %T, announced key matches = %v", c.notify.deps.Push, c.notify.deps.WebPushKey == public)
+	}
+	c, _ = buildNotify(t, with(func(cfg *config.Notify) { cfg.PushProvider = config.PushProviderNoop }))
+	if c.notify.deps.WebPushKey != "" {
+		t.Fatal("web push is announced although NOTIFY_PUSH_PROVIDER leaves it out")
+	}
+
+	broken := newTestContainer(t)
+	with(func(cfg *config.Notify) { cfg.PushVAPIDPrivateKey = config.NewSecret(other) })(&broken.notify)
+	if err := broken.build(); err == nil || !strings.Contains(err.Error(), "PUSH_VAPID_PUBLIC_KEY") ||
+		strings.Contains(err.Error(), public) || strings.Contains(err.Error(), other) {
+		t.Fatalf("build() with keys of two pairs = %v", err)
+	}
+}
+
 // TestWire_Notify_SourceOrgsFromOrgs (BE-242): orgs fills notify's
 // sourceOrgs, so an inbox page names the org a notification comes from.
 func TestWire_Notify_SourceOrgsFromOrgs(t *testing.T) {

@@ -150,6 +150,15 @@ func TestNotify_PushValidation(t *testing.T) {
 		{"webpush half", notifyDevEnv("PUSH_VAPID_SUBJECT", "mailto:push@koro.test"), "PUSH_VAPID_PRIVATE_KEY and PUSH_VAPID_SUBJECT must be set together"},
 		{"webpush bad subject", notifyDevEnv("PUSH_VAPID_PRIVATE_KEY", "test-only-vapid-key", "PUSH_VAPID_SUBJECT", "push@koro.test"),
 			"PUSH_VAPID_SUBJECT must be a mailto: address or an https URL"},
+		// The public key alone (the API; BE-316), with or without the contact.
+		{"webpush public key", notifyDevEnv("PUSH_VAPID_PUBLIC_KEY", "test-only-public-key"), ""},
+		{"webpush public key and subject", notifyDevEnv("PUSH_VAPID_PUBLIC_KEY", "test-only-public-key",
+			"PUSH_VAPID_SUBJECT", "mailto:push@koro.test"), ""},
+		{"required with the public key", notifyDevEnv("PUSH_REQUIRED", "true", "PUSH_VAPID_PUBLIC_KEY", "test-only-public-key"), ""},
+		{"webpush public key, bad subject", notifyDevEnv("PUSH_VAPID_PUBLIC_KEY", "test-only-public-key", "PUSH_VAPID_SUBJECT", "push@koro.test"),
+			"PUSH_VAPID_SUBJECT must be a mailto: address or an https URL"},
+		{"webpush pair without subject", notifyDevEnv("PUSH_VAPID_PUBLIC_KEY", "test-only-public-key", "PUSH_VAPID_PRIVATE_KEY", "test-only-vapid-key"),
+			"PUSH_VAPID_PRIVATE_KEY and PUSH_VAPID_SUBJECT must be set together"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -162,6 +171,51 @@ func TestNotify_PushValidation(t *testing.T) {
 				t.Fatalf("Load() error = %v, want %q", err, tt.wantErr)
 			case err != nil && strings.Contains(err.Error(), "BEGIN PRIVATE KEY"):
 				t.Fatalf("error leaks the key: %v", err)
+			}
+		})
+	}
+}
+
+// TestNotify_WebPushPublicKeyAlone (BE-316): the API starts with the public
+// VAPID key alone; the worker, which sends, does not. The set-up with the
+// private key alone starts both, as before.
+func TestNotify_WebPushPublicKeyAlone(t *testing.T) {
+	t.Parallel()
+	private := []string{"PUSH_VAPID_PRIVATE_KEY", "test-only-vapid-key", "PUSH_VAPID_SUBJECT", "mailto:push@koro.test"}
+	public := []string{"PUSH_VAPID_PUBLIC_KEY", "test-only-public-key", "PUSH_VAPID_SUBJECT", "mailto:push@koro.test"}
+	for _, tt := range []struct {
+		name     string
+		kv       []string
+		keyOnly  bool
+		workerOK bool
+	}{
+		{"private key alone", private, false, true},
+		{"both", append([]string{"PUSH_VAPID_PUBLIC_KEY", "test-only-public-key"}, private...), false, true},
+		{"public key alone", public, true, false},
+		{"public key alone, webpush listed", append([]string{"NOTIFY_PUSH_PROVIDER", "webpush"}, public...), true, false},
+		{"public key alone, web push off", append([]string{"NOTIFY_PUSH_PROVIDER", "noop"}, public...), false, true},
+		{"neither", nil, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			api, err := config.LoadAPI(validAPIEnv(tt.kv...))
+			if err != nil {
+				t.Fatalf("LoadAPI() error = %v", err)
+			}
+			n := api.Modules.Notify
+			if n.WebPushKeyOnly() != tt.keyOnly {
+				t.Errorf("WebPushKeyOnly() = %v, want %v", !tt.keyOnly, tt.keyOnly)
+			}
+			if tt.keyOnly && len(n.ActivePushProviders()) != 0 {
+				t.Errorf("ActivePushProviders() = %v without a private key", n.ActivePushProviders())
+			}
+			_, err = config.LoadWorker(validAPIEnv(tt.kv...))
+			switch {
+			case tt.workerOK && err != nil:
+				t.Fatalf("LoadWorker() error = %v", err)
+			case !tt.workerOK && (err == nil || !strings.Contains(err.Error(), "PUSH_VAPID_PRIVATE_KEY") ||
+				strings.Contains(err.Error(), "test-only-public-key")):
+				t.Fatalf("LoadWorker() error = %v, want PUSH_VAPID_PRIVATE_KEY required, no value", err)
 			}
 		})
 	}

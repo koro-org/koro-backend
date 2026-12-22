@@ -250,6 +250,42 @@ func TestNewWebPush_Validates(t *testing.T) {
 	}
 }
 
+// TestVAPIDPublicKey (BE-316): the public key is checked, and next to a
+// private key it must be its half; an error repeats neither.
+func TestVAPIDPublicKey(t *testing.T) {
+	t.Parallel()
+	public := func(private string) string {
+		w, err := notify.NewWebPush(notify.WebPushConfig{PrivateKey: private, Subject: "mailto:a@koro.test", Clock: clock.NewFake(t0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.PublicKey()
+	}
+	key, other := pushtest.NewVAPIDKey(t), pushtest.NewVAPIDKey(t)
+	pub := public(key)
+	for _, tc := range []struct {
+		name, public, private string
+		ok                    bool
+	}{
+		{"alone", pub, "", true},
+		{"padded", " " + pub + "=\n", "", true},
+		{"pair", pub, key, true},
+		{"another pair's", public(other), key, false},
+		{"a private key", key, "", false},
+		{"not base64url", "not a key!", "", false},
+		{"not on the curve", base64.RawURLEncoding.EncodeToString(append([]byte{4}, make([]byte, 64)...)), "", false},
+		{"broken private key", pub, "AAAA", false},
+	} {
+		got, err := notify.VAPIDPublicKey(tc.public, tc.private)
+		switch {
+		case tc.ok && (err != nil || got != pub):
+			t.Errorf("%s: VAPIDPublicKey() = %q, %v, want %q", tc.name, got, err, pub)
+		case !tc.ok && (err == nil || strings.Contains(err.Error(), tc.public) || tc.private != "" && strings.Contains(err.Error(), tc.private)):
+			t.Errorf("%s: VAPIDPublicKey() error = %v, want one without the values", tc.name, err)
+		}
+	}
+}
+
 // ---------------------------------------------------------------- service
 
 func webPushFixture(t *testing.T, key string) fixture {

@@ -165,8 +165,15 @@ func Environ() map[string]string { return env.ToMap(os.Environ()) }
 // LoadAPI loads the configuration of `koro api`.
 func LoadAPI(environ map[string]string) (API, error) { return Load[API](environ) }
 
-// LoadWorker loads the configuration of `koro worker`.
-func LoadWorker(environ map[string]string) (Worker, error) { return Load[Worker](environ) }
+// LoadWorker loads the configuration of `koro worker`. The worker sends the
+// web pushes: the public VAPID key alone is enough for the API only (BE-316).
+func LoadWorker(environ map[string]string) (Worker, error) {
+	cfg, err := Load[Worker](environ)
+	if err == nil && cfg.Modules.Notify.WebPushKeyOnly() {
+		return Worker{}, errors.New("config: koro worker sends web push: PUSH_VAPID_PUBLIC_KEY needs PUSH_VAPID_PRIVATE_KEY next to it")
+	}
+	return cfg, err
+}
 
 // LoadMigrate loads the configuration of `koro migrate`.
 func LoadMigrate(environ map[string]string) (Migrate, error) { return Load[Migrate](environ) }

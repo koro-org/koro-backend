@@ -71,7 +71,8 @@ type notifyWiring struct {
 	cfg       *config.Notify
 	// webPushKey: tests only; announces web push (the VAPID public key of
 	// getMyWebPushConfig) without a web push sender. "" → the key of the
-	// built transport's web push adapter, if any.
+	// built transport's web push adapter, else PUSH_VAPID_PUBLIC_KEY when it
+	// is set without the private key (the API; BE-316).
 	webPushKey string
 
 	platformAdmins    func(ctx context.Context) ([]uuid.UUID, error)
@@ -242,6 +243,14 @@ func (w *notifyWiring) build(c *container) error {
 		}
 	}
 
+	// A malformed or foreign public key stops the process, whatever
+	// NOTIFY_PUSH_PROVIDER selects (BE-316).
+	var publicKey string
+	if cfg.PushVAPIDPublicKey != "" {
+		if publicKey, err = notify.VAPIDPublicKey(cfg.PushVAPIDPublicKey, cfg.PushVAPIDPrivateKey.Reveal()); err != nil {
+			return err
+		}
+	}
 	push := w.push
 	if push == nil {
 		if push, err = newPushSender(cfg, store, c); err != nil {
@@ -251,6 +260,9 @@ func (w *notifyWiring) build(c *container) error {
 	webPushKey := w.webPushKey
 	if pt, ok := push.(*notify.PushTransport); ok && webPushKey == "" {
 		webPushKey = pt.WebPushKey()
+	}
+	if webPushKey == "" && cfg.WebPushKeyOnly() {
+		webPushKey = publicKey // the API without the private key
 	}
 
 	d := notify.Deps{
@@ -363,7 +375,7 @@ func pushProviders(cfg config.Notify, c *container) adapters[pushOption] {
 func newPushSender(cfg config.Notify, store pushStore, c *container) (notify.PushSender, error) {
 	names := cfg.ActivePushProviders()
 	if len(names) == 0 {
-		if cfg.PushRequired {
+		if cfg.PushRequired && !cfg.WebPushKeyOnly() {
 			return nil, errors.New("notify: PUSH_REQUIRED=true but no push provider (FCM, APNs, web push) is configured")
 		}
 		return notify.NoopPush{}, nil

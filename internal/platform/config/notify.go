@@ -77,8 +77,12 @@ type Notify struct {
 	// PushVAPIDPrivateKey (the P-256 private scalar, base64url;
 	// PUSH_VAPID_PRIVATE_KEY_FILE) and PushVAPIDSubject (mailto: or https:
 	// contact, RFC 8292) enable web push to browsers (BE-173). Without them
-	// the web push channel is off.
+	// the web push channel is off. PushVAPIDPublicKey (the uncompressed
+	// point, base64url) is optional: alone it lets the API, which only
+	// announces the key, run without the private one (WebPushKeyOnly;
+	// BE-316); next to the private key it must be its public half.
 	PushVAPIDPrivateKey Secret `env:"PUSH_VAPID_PRIVATE_KEY"`
+	PushVAPIDPublicKey  string `env:"PUSH_VAPID_PUBLIC_KEY"`
 	PushVAPIDSubject    string `env:"PUSH_VAPID_SUBJECT"`
 	// PushTimeout bounds one provider request.
 	PushTimeout time.Duration `env:"PUSH_TIMEOUT" envDefault:"10s"`
@@ -113,10 +117,13 @@ func PushProviders() []string {
 
 // ActivePushProviders resolves NOTIFY_PUSH_PROVIDER (validated) to the push
 // providers to build, in PushProviders order; empty means the no-op adapter.
+// webpush needs the private key: a process with the public one alone sends
+// nothing (WebPushKeyOnly).
 func (n Notify) ActivePushProviders() []string {
 	var out []string
 	for _, p := range PushProviders() {
 		switch {
+		case p == PushProviderWebPush && n.PushVAPIDPrivateKey.IsZero():
 		case n.PushProvider == PushProviderAuto:
 			if (p == PushProviderFCM && n.FCMEnabled()) || (p == PushProviderAPNs && n.APNsEnabled()) ||
 				(p == PushProviderWebPush && n.WebPushEnabled()) {
@@ -127,6 +134,15 @@ func (n Notify) ActivePushProviders() []string {
 		}
 	}
 	return out
+}
+
+// WebPushKeyOnly reports whether NOTIFY_PUSH_PROVIDER (validated) selects web
+// push and only the public VAPID key is set: the process announces the key to
+// browsers and cannot send. Enough for the API, refused by the worker
+// (LoadWorker; BE-316).
+func (n Notify) WebPushKeyOnly() bool {
+	return n.PushVAPIDPrivateKey.IsZero() && n.PushVAPIDPublicKey != "" &&
+		(n.PushProvider == PushProviderAuto || slices.Contains(splitList(n.PushProvider), PushProviderWebPush))
 }
 
 // splitList splits a comma-separated value into trimmed, non-empty items.
@@ -150,7 +166,7 @@ func (n Notify) APNsEnabled() bool {
 
 // WebPushEnabled reports whether VAPID settings are present (BE-173).
 func (n Notify) WebPushEnabled() bool {
-	return !n.PushVAPIDPrivateKey.IsZero() || n.PushVAPIDSubject != ""
+	return !n.PushVAPIDPrivateKey.IsZero() || n.PushVAPIDPublicKey != "" || n.PushVAPIDSubject != ""
 }
 
 // svixSecretPrefix starts every svix signing secret.
@@ -273,9 +289,12 @@ func (n *Notify) validatePush(c Common) []error {
 		errs = append(errs, errors.New("PUSH_APNS_KEY, PUSH_APNS_KEY_ID, PUSH_APNS_TEAM_ID and PUSH_APNS_TOPIC must be set together"))
 	}
 	n.PushVAPIDSubject = strings.TrimSpace(n.PushVAPIDSubject)
+	n.PushVAPIDPublicKey = strings.TrimSpace(n.PushVAPIDPublicKey)
 	if n.WebPushEnabled() {
+		private, public, subject := !n.PushVAPIDPrivateKey.IsZero(), n.PushVAPIDPublicKey != "", n.PushVAPIDSubject != ""
 		switch {
-		case n.PushVAPIDPrivateKey.IsZero() || n.PushVAPIDSubject == "":
+		case !private && public && !subject: // announces the key only: no sender, no contact
+		case (!private && !public) || !subject:
 			errs = append(errs, errors.New("PUSH_VAPID_PRIVATE_KEY and PUSH_VAPID_SUBJECT must be set together"))
 		case !strings.HasPrefix(n.PushVAPIDSubject, "mailto:") && !strings.HasPrefix(n.PushVAPIDSubject, "https://"):
 			errs = append(errs, errors.New("PUSH_VAPID_SUBJECT must be a mailto: address or an https URL"))
@@ -320,7 +339,7 @@ func (n *Notify) validatePushProvider(c Common) []error {
 			return []error{errors.New("NOTIFY_PUSH_PROVIDER lists webpush: PUSH_VAPID_PRIVATE_KEY and PUSH_VAPID_SUBJECT are required")}
 		}
 	}
-	if n.PushRequired && len(n.ActivePushProviders()) == 0 {
+	if n.PushRequired && len(n.ActivePushProviders()) == 0 && !n.WebPushKeyOnly() {
 		return []error{errors.New("PUSH_REQUIRED=true needs FCM (PUSH_FCM_*), APNs (PUSH_APNS_*) or web push (PUSH_VAPID_*) settings and NOTIFY_PUSH_PROVIDER other than noop")}
 	}
 	return nil

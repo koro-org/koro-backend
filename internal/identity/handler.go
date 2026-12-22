@@ -351,6 +351,12 @@ const renewedSessionDoc = "Every other session of the account closes, and the cu
 	"cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; " +
 	"the credential of this request stops working)."
 
+// logout ends the session and expires its cookie. It sends no
+// Clear-Site-Data (BE-312): the API shares its origin with the web app, so
+// "cookies" and "storage" would also drop the theme, the language and the
+// service worker, and "cache" can hold the answer back for seconds while
+// these answers are no-store anyway. The web app removes its own session
+// data, which it must also do when no answer arrives.
 func (h handler) logout(ctx context.Context, _ *struct{}) (*cookieOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {

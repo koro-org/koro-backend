@@ -141,7 +141,7 @@ func TestHTTP_SecurityHeaders(t *testing.T) {
 	want := map[string]string{
 		"Strict-Transport-Security":    "max-age=63072000; includeSubDomains",
 		"X-Content-Type-Options":       "nosniff",
-		"Content-Security-Policy":      "default-src 'none'; frame-ancestors 'none'",
+		"Content-Security-Policy":      "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 		"Referrer-Policy":              "no-referrer",
 		"Cache-Control":                "no-store",
 		"Cross-Origin-Resource-Policy": "same-origin",

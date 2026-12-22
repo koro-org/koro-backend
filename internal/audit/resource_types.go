@@ -1,0 +1,95 @@
+package audit
+
+import "slices"
+
+// ExtResourceTypes is the schema extension of AuditEventDTO.resource_type
+// that lists ResourceTypes.
+const ExtResourceTypes = "x-koro-audit-resource-types"
+
+// resourceTypes are the values modules write as Event.ResourceType, sorted.
+// The contract lists them for the clients' display names, so a new type is
+// added here with the code that writes it (TestArch_AuditResourceTypesListed).
+// The list is no input check: Log accepts a type that is missing here, since
+// a missing display name must not fail the business operation.
+var resourceTypes = []string{
+	"access_grant",
+	"admin_surface",
+	"anon_profile",
+	"audit_log",
+	"bank_account",
+	"breach_incident",
+	"checkin",
+	"club",
+	"club_claim",
+	"club_inquiry",
+	"collection_account",
+	"commerce_policy",
+	"consent_purpose",
+	"consent_record",
+	"contact_block",
+	"contact_request",
+	"content_report",
+	"conversation",
+	"department",
+	"dispatch",
+	"dsr",
+	"edu_verification",
+	"email_suppression",
+	"entitlement",
+	"event",
+	"event_export",
+	"event_form",
+	"event_form_version",
+	"event_staff",
+	"faculty",
+	"file",
+	"form_lint_rule",
+	"imported_event",
+	"incoming_transfer",
+	"ingest_social_optout",
+	"ingest_source",
+	"integration",
+	"invoice",
+	"legal_party",
+	"legal_party_document",
+	"notice_version",
+	"notification",
+	"notification_pref",
+	"offering",
+	"order",
+	"order_line",
+	"org",
+	"org_invitation",
+	"org_member",
+	"payee",
+	"payment",
+	"payout",
+	"pipeline_item",
+	"pipeline_note",
+	"platform_role_assignment",
+	"post",
+	"push_token",
+	"receivable_collection",
+	"refund",
+	"refund_request",
+	"registration",
+	"retention_policy",
+	"segment",
+	"service",
+	"session",
+	"skill",
+	"student_cv",
+	"student_profile",
+	"subprocessor",
+	"talent_config_version",
+	"talent_distribution",
+	"talent_subject",
+	"terms_acceptance",
+	"ticket",
+	"university",
+	"user",
+	"web_push_subscription",
+}
+
+// ResourceTypes returns the resource types Koro writes, sorted.
+func ResourceTypes() []string { return slices.Clone(resourceTypes) }

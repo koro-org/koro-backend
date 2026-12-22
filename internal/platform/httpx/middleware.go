@@ -91,12 +91,14 @@ func recoverProblem(log *slog.Logger, base string) gin.HandlerFunc {
 // signed downloads are on the storage host), and the policy binds only
 // no-cors loads: the web's CORS fetches, the mobile app and server-side
 // calls are unaffected.
+// default-src does not cover base-uri and frame-ancestors: the policy names
+// both (BE-312).
 func securityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.Writer.Header()
 		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")

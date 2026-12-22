@@ -182,7 +182,7 @@ type adminQueryInput struct {
 		BodyRange
 		ActorUserID  string `json:"actor_user_id,omitempty" format:"uuid"`
 		OrgID        string `json:"org_id,omitempty" format:"uuid"`
-		ResourceType string `json:"resource_type,omitempty" maxLength:"64" pattern:"^[a-z_]+$"`
+		ResourceType string `json:"resource_type,omitempty" maxLength:"64" pattern:"^[a-z_]+$" doc:"Exact resource type (the values: AuditEventDTO.resource_type)"`
 		ResourceID   string `json:"resource_id,omitempty" format:"uuid"`
 		Action       string `json:"action,omitempty" maxLength:"100" pattern:"^[a-z_]+(\\.[a-z_]+)+$" doc:"Exact action name"`
 		Outcome      string `json:"outcome,omitempty" enum:"success,denied,failure"`

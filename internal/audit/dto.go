@@ -5,6 +5,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"koro/internal/platform/civil"
 	"koro/internal/platform/page"
 )
@@ -49,6 +51,21 @@ type AuditEventDTO struct {
 	IP           string          `json:"ip,omitempty"`
 	UserAgent    string          `json:"user_agent,omitempty"`
 	Metadata     json.RawMessage `json:"metadata,omitempty" doc:"Event details (IDs, kinds, flags); never secrets"`
+}
+
+// TransformSchema implements huma.SchemaTransformer: resource_type lists the
+// types Koro writes (ResourceTypes) in an extension, not as an enum. The log
+// is append-only and older than any list: a client that validates answers
+// must still read a record whose type is not in it.
+func (AuditEventDTO) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	p := s.Properties["resource_type"]
+	p.Description = "Type of the record the event is about. " + ExtResourceTypes + " lists the values; more may be " +
+		"added and an old event may carry another one: show an unknown value as is"
+	if p.Extensions == nil {
+		p.Extensions = map[string]any{}
+	}
+	p.Extensions[ExtResourceTypes] = ResourceTypes()
+	return s
 }
 
 // AuditEventList is the body of the audit event lists.

@@ -1,7 +1,9 @@
 // Run configuration (OPS-005): profiles, scenario selection and thresholds.
 // Everything comes from k6 -e variables (the workflow's inputs):
 //
-//   PROFILE      smoke | pilot | soak | stress (default pilot)
+//   PROFILE      smoke | pilot | soak | stress (default pilot), or verify:
+//                a few iterations per scenario that check the answers and
+//                measure nothing (pull requests; loadtest/verify.sh)
 //   SCENARIOS    "all" or a comma list of: browse, signup, register,
 //                checkin, orders, discovery, lists
 //   VUS          peak virtual users of browse (default: the profile's)
@@ -21,6 +23,7 @@ export const ALL_SCENARIOS = ['browse', 'signup', 'register', 'checkin', 'orders
 
 export const env = {
   profile: (__ENV.PROFILE || 'pilot').trim(),
+  verify: (__ENV.PROFILE || '').trim() === 'verify',
   baseURL: (__ENV.BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, ''),
   mailpitURL: (__ENV.MAILPIT_URL || 'http://127.0.0.1:8025').replace(/\/+$/, ''),
   demoPassword: __ENV.DEMO_PASSWORD || 'demo-demo-demo-demo-2026',
@@ -62,6 +65,13 @@ const PROFILES = {
   stress: {
     ramp: '2m', steady: '2m', down: '30s', browseVUs: 1000, steps: 5,
     rates: { signup: 5, register: 25, checkin: 10, orders: 1, discovery: 5, lists: 25 },
+  },
+  verify: {
+    // OPS-049: iterations of each scenario instead of a rate. In this
+    // profile the scenarios take their branches in turn, not at random
+    // (scenarios.js), and these are enough for every branch: browse has 5
+    // visitor slots × 6 reads, lists 7 filters × signed in or not.
+    iterations: { browse: 30, signup: 3, register: 6, checkin: 6, orders: 3, discovery: 8, lists: 28 },
   },
 };
 
@@ -141,10 +151,22 @@ function arrival(name, rate, p, maxVUs) {
   });
 }
 
+// fixedIterations is a scenario of the verify profile. maxDuration only ends
+// a hung run; it is no time target (a sign-up may wait 30 s for its e-mail).
+function fixedIterations(name, iterations) {
+  // orders one at a time: an overlap may answer sold_out and end the flow.
+  const vus = name === 'orders' ? 1 : Math.min(3, iterations);
+  return { executor: 'shared-iterations', exec: name, vus, iterations, maxDuration: '2m', gracefulStop: '30s' };
+}
+
 export function scenarios() {
   const p = profile();
   const out = {};
   for (const name of enabledScenarios()) {
+    if (p.iterations) {
+      out[name] = fixedIterations(name, p.iterations[name]);
+      continue;
+    }
     if (name === 'browse') {
       out.browse = browseScenario(p);
       continue;
@@ -184,6 +206,7 @@ export function endpointFailed(name) {
 // reads p95 < 300 ms, writes p95 < 800 ms, errors < 1 %, measured with
 // the whole stack and k6 on one 4-vCPU runner (a pessimistic setup).
 export function thresholds() {
+  if (env.verify) return verifyThresholds();
   const t = {
     http_req_failed: ['rate<0.01'],
     checks: ['rate>0.99'],
@@ -217,5 +240,23 @@ export function thresholds() {
   for (const s of enabled) t[`checks{scenario:${s}}`] = ['rate>0.99'];
   // koro_signup_email_ms sees only the e-mails that arrived.
   if (enabled.includes('signup')) t.koro_signup_email_arrived = ['rate>0.99'];
+  return t;
+}
+
+// The verify profile has no time and no error-rate target: every check of
+// every scenario passes and every iteration runs to its end (main.js counts
+// them; an exception or a dropped iteration fails no check by itself).
+function verifyThresholds() {
+  const t = { checks: ['rate>=1'] };
+  const want = profile().iterations;
+  for (const s of enabledScenarios()) {
+    t[`checks{scenario:${s}}`] = ['rate>=1'];
+    t[`koro_iterations_completed{scenario:${s}}`] = [`count>=${want[s]}`];
+  }
+  // Always true: they only make k6 keep the per-endpoint submetrics.
+  for (const name of Object.keys(ENDPOINTS)) {
+    t[`http_req_duration{name:${name}}`] = ['max>=0'];
+    t[endpointFailed(name)] = ['rate<=1'];
+  }
   return t;
 }

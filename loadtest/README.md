@@ -3,7 +3,8 @@
 Pilot akışlarının k6 senaryoları ve onları GitHub Actions'ta koşturan elle tetiklenen iş
 (`.github/workflows/loadtest.yml`). Test, gerçek `koro api` ve `koro worker` süreçlerini PostgreSQL 18, Redis 8,
 SeaweedFS (S3) ve Mailpit ile `docker compose` içinde, sentetik demo verisinin (`koro seed demo`) üzerinde ölçer.
-PR'da ya da push'ta **koşmaz**. Geliştirici makinesinde de koşturulmaz (bütün yığın + k6 birkaç çekirdeği dakikalarca
+Ölçüm PR'da ya da push'ta **koşmaz**; ilgili PR'larda yalnız hazırlığın bozulup bozulmadığı denenir (aşağıda, "PR'da
+hazırlık denemesi"). Geliştirici makinesinde de koşturulmaz (bütün yığın + k6 birkaç çekirdeği dakikalarca
 doldurur).
 
 | Dosya | Ne |
@@ -13,6 +14,9 @@ doldurur).
 | `students.sql` | k6'nın oturum açtığı demo öğrencilerin listesi (JSON) |
 | `bulk.sql` | Süzgeçli listelerin hacmi (BE-193): veritabanında `generate_series` ile 10 000 etkinlik + 1 000 kulüp |
 | `pg-top.sql` | Koşu sonunda en pahalı 25 sorgu: `queryid`'li tablo + kesilmemiş metin (BE-301) |
+| `install-k6.sh` | k6'nın sabit sürümü (SHA-256) ve kurulumu |
+| `prepare.sh` | Bucket'lar, migration, seed, `prep.sql`, öğrenci listesi, `bulk.sql`; `loadtest.yml` ve PR işi aynısını koşar |
+| `verify.sh` | k6'nın `verify` profili ve çıkış kodunun açıklaması (PR işi) |
 | `k6/main.js` | k6 giriş noktası: seçenekler, `setup`, senaryolar, `handleSummary` |
 | `k6/lib/config.js` | Profiller, senaryo seçimi, eşikler |
 | `k6/lib/setup.js` | Senaryoların ortak hazırlığı (gerçek API üzerinden) |
@@ -43,6 +47,24 @@ gh run watch -R koro-org/koro-backend    # son koşuyu izle
 İş süresi: imaj derlemesi + ortamın kurulması ~4–6 dk, `setup` ~1 dk, üstüne profilin süresi; zaman aşımı 90 dk.
 Aynı anda tek koşu (`concurrency: loadtest`). koro-backend public olduğundan standart runner dakikası ücretsizdir;
 repo private'a dönerse `pilot` bir koşu ~20 dk harcar.
+
+## PR'da hazırlık denemesi (OPS-049)
+
+`ci.yml`'deki `loadtest-prep` işi bu yığını kurar, `prepare.sh`'yi ve k6'yı `PROFILE=verify` ile koşar: `setup` ve senaryo
+başına 3–30 yineleme. Süre, hız ve gecikme **değerlendirilmez**; işi yalnız `setup`'ın düşmesi, bir check'in kalması ya da bir
+yinelemenin sonuna varmaması kırmızı yapar. `verify`'da ayrıca:
+
+- senaryolar dalları rastgele değil sırayla dolaşır (her okuma, her süzgeç, her izleyen istek), düşünme süresi yoktur;
+- `setup`'ın ölçümde uyarıyla geçtiği eksikler (giriş yapamayan öğrenci, eksik bilet, rıza metni) hatadır.
+
+İş yalnız hazırlığı bozabilecek yollar değişince koşar; liste ve gerekçesi `ci.yml`'in `gate` işindedir. `openapi/` ve
+`db/migrations/` listede **yoktur**: oradan gelen bir bozulmayı yine elle başlatılan koşu gösterir. İkili, koşucuda `security`
+işinin Go önbelleğiyle derlenir; imajın son aşaması `deploy/Dockerfile`'dandır.
+
+| k6 çıkışı | Anlamı | Bakılacak yer |
+|---|---|---|
+| 107 | `setup` düştü | k6 çıktısının son satırındaki hata; API değiştiyse `k6/lib/setup.js` de değişmeli |
+| 99 | Beklenmeyen yanıt ya da yarıda kalan yineleme | "Kalan check'ler" ve "Eşikler" tabloları; `k6/lib/scenarios.js` |
 
 ## Senaryolar
 
@@ -201,9 +223,9 @@ ortamı açar. `pg-top.sql` yalnız SELECT/INSERT/UPDATE/DELETE/MERGE/WITH metni
 
 ## Bakım
 
-- k6 sürümü: workflow'da `K6_VERSION` + `K6_SHA256` (sürüm sayfasındaki `k6-vX.Y.Z-checksums.txt`'den
+- k6 sürümü: `install-k6.sh`'de `version` + `sha256` (sürüm sayfasındaki `k6-vX.Y.Z-checksums.txt`'den
   `linux-amd64.tar.gz` satırı).
 - Yeni bir pilot akışı: `k6/lib/scenarios.js`'e fonksiyon, `config.js`'te `ALL_SCENARIOS`, profil hızları ve
-  `ENDPOINTS` (uç adı → `read|write|auth|list`), `main.js`'te export, workflow'un girdi doğrulamasına ad.
+  `ENDPOINTS` (uç adı → `read|write|auth|list`), `verify` profilinde yineleme sayısı, `main.js`'te export, workflow'un girdi doğrulamasına ad.
 - Yerel deneme gerekirse (önerilmez; Mac yük kuralı): `scripts/serial.sh` kilidiyle, `profile=smoke`, workflow'daki
   adımların aynısı (`docker compose -f loadtest/compose.yaml …`), bitince `docker compose … down -v`.

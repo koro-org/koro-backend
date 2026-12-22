@@ -18,6 +18,28 @@ export const custom = {
   listEmpty: new Counter('koro_list_empty'),
 };
 
+// The verify profile (config.js) runs a handful of iterations, so there the
+// branches come in turn instead of at random: a follow-up request is always
+// sent, two-way choices alternate and weighted ones rotate. A broken branch
+// then fails every run, not one in twenty.
+function turn() {
+  return exec.scenario.iterationInTest;
+}
+
+function sometimes(p) {
+  return env.verify || Math.random() < p;
+}
+
+function either(p) {
+  return env.verify ? turn() % 2 === 0 : Math.random() < p;
+}
+
+function mix(table) {
+  if (!env.verify) return weighted(table);
+  const names = Object.keys(table);
+  return names[turn() % names.length];
+}
+
 function rfc3339(d) {
   return d.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
@@ -31,7 +53,7 @@ function eventsList(token, ip) {
   const res = call('GET', path, { token, ip, name: 'events_list' });
   check(res, { 'events list 200': (r) => r.status === 200 });
   const b = json(res);
-  if (b && b.next_cursor && Math.random() < 0.2) {
+  if (b && b.next_cursor && sometimes(0.2)) {
     // a cursor carries the fingerprint of its page's filters: the next page
     // repeats them, or the API refuses it (422 page.invalid_cursor; BE-201).
     const next = call('GET', `${path}&cursor=${encodeURIComponent(b.next_cursor)}`, { token, ip, name: 'events_list' });
@@ -49,18 +71,19 @@ export function browse(data) {
   const vu = exec.vu.idInTest;
   const ip = vu;
   // every fifth visitor is not signed in (public event pages).
-  const student = vu % 5 === 0 || data.students.length === 0 ? null : data.students[vu % data.students.length];
+  const n = env.verify ? turn() : vu;
+  const student = n % 5 === 0 || data.students.length === 0 ? null : data.students[n % data.students.length];
   if (!student) {
-    if (Math.random() < 0.6) eventsList(null, ip);
+    if (either(0.6)) eventsList(null, ip);
     else eventDetail(data, null, ip);
   } else {
     const token = student.token;
-    switch (weighted({ feed: 35, events_list: 20, event_detail: 20, my_registrations: 10, clubs_list: 8, me: 7 })) {
+    switch (mix({ feed: 35, events_list: 20, event_detail: 20, my_registrations: 10, clubs_list: 8, me: 7 })) {
       case 'feed': {
         const res = call('GET', '/api/v1/feed?limit=20', { token, ip, name: 'feed' });
         check(res, { 'feed 200': (r) => r.status === 200 });
         const b = json(res);
-        if (b && b.next_cursor && Math.random() < 0.25) {
+        if (b && b.next_cursor && sometimes(0.25)) {
           check(call('GET', `/api/v1/feed?limit=20&cursor=${encodeURIComponent(b.next_cursor)}`, { token, ip, name: 'feed' }),
             { 'feed next page 200': (r) => r.status === 200 });
         }
@@ -83,7 +106,7 @@ export function browse(data) {
         check(call('GET', '/api/v1/me', { token, ip, name: 'me' }), { 'me 200': (r) => r.status === 200 });
     }
   }
-  sleep(3 + Math.random() * 4); // think time: 3–7 s
+  if (!env.verify) sleep(3 + Math.random() * 4); // think time: 3–7 s
 }
 
 // --- signup: register → verification e-mail → confirm → sign in ---
@@ -164,7 +187,7 @@ export function register(data) {
   }
   const b = json(res);
   if (!check(res, { 'registration confirmed': (r) => r.status === 201 && b && b.status === 'confirmed' })) return;
-  if (Math.random() < 0.3) {
+  if (sometimes(0.3)) {
     check(call('GET', `/api/v1/me/registrations/${b.registration_id}/ticket`, { token: s.token, ip, name: 'my_ticket' }),
       { 'ticket 200': (r) => r.status === 200 });
   }
@@ -187,7 +210,7 @@ export function checkin(data) {
   // were scanned (a door's double scans): already_checked_in.
   check(res, { 'scan ok or already checked in': (r) => r.status === 200 && (result === 'ok' || result === 'already_checked_in') });
   custom.checkinResults.add(1, { result });
-  if (Math.random() < 0.2) {
+  if (sometimes(0.2)) {
     check(call('GET', `/api/v1/events/${data.checkinEvent}/check-ins/stats`, { token: scanner, ip, name: 'checkin_stats' }),
       { 'check-in stats 200': (r) => r.status === 200 });
   }
@@ -227,7 +250,7 @@ export function orders(data) {
 
 export function discovery(data) {
   const c = data.company;
-  const token = Math.random() < 0.7 ? c.recruiter : c.owner;
+  const token = either(0.7) ? c.recruiter : c.owner;
   const ip = 81000 + (token === c.owner ? 1 : 0);
   let q = 'limit=20';
   const r = Math.random();
@@ -238,7 +261,7 @@ export function discovery(data) {
   check(res, { 'discovery search 200': (x) => x.status === 200 });
   const items = (b && b.items) || [];
   custom.discoveryHits.add(items.length);
-  if (items.length > 0 && Math.random() < 0.3) {
+  if (items.length > 0 && sometimes(0.3)) {
     check(call('GET', `/api/v1/orgs/${c.org}/discovery/profiles/${pick(items).anon_id}`, { token, ip, name: 'discovery_profile' }),
       { 'discovery profile 200': (x) => x.status === 200 });
   }
@@ -328,8 +351,8 @@ export function lists(data) {
   const i = exec.scenario.iterationInTest;
   const ip = 110000 + (i % 20000);
   const students = data.students || [];
-  const token = students.length > 0 && Math.random() < 0.33 ? students[i % students.length].token : null;
-  const name = weighted({
+  const token = students.length > 0 && either(0.33) ? students[i % students.length].token : null;
+  const name = mix({
     events_filter_q: 20, events_filter_category: 14, events_filter_city: 14, events_filter_university: 14,
     events_filter_date: 14, events_filter_combo: 12, clubs_filter: 12,
   });
@@ -339,7 +362,7 @@ export function lists(data) {
   if (!check(res, { 'filtered list 200': (r) => r.status === 200 && b && Array.isArray(b.items) })) return;
   custom.listRows.add(b.items.length, { name });
   if (b.items.length === 0) custom.listEmpty.add(1, { name });
-  if (b.next_cursor && Math.random() < 0.25) {
+  if (b.next_cursor && sometimes(0.25)) {
     const next = call('GET', `${path}?${qs(params.concat([['cursor', b.next_cursor]]))}`, { token, ip, name });
     check(next, { 'filtered list next page 200': (r) => r.status === 200 });
   }

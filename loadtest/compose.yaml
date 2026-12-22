@@ -1,6 +1,6 @@
 # Load test environment (OPS-005; loadtest/README.md). Runs on a GitHub
-# runner from .github/workflows/loadtest.yml, never on a developer machine
-# by default: PostgreSQL 18 (ICU tr-TR, pg_stat_statements) + Redis 8 +
+# runner from .github/workflows/loadtest.yml (and, to check the preparation
+# only, ci.yml's loadtest-prep), never on a developer machine by default: PostgreSQL 18 (ICU tr-TR, pg_stat_statements) + Redis 8 +
 # Mailpit + SeaweedFS (S3) + the real `koro api` and `koro worker` from
 # deploy/Dockerfile, over the synthetic demo seed (BE-033/045/065).
 #
@@ -158,7 +158,9 @@ services:
       dockerfile: deploy/Dockerfile
       args:
         GIT_SHA: ${GIT_SHA:-loadtest}
-    pull_policy: build
+    # never (ci.yml loadtest-prep): the image is already there, built from
+    # the runner's Go cache.
+    pull_policy: ${KORO_IMAGE_PULL_POLICY:-build}
     command: ["migrate", "up"]
     depends_on:
       postgres:

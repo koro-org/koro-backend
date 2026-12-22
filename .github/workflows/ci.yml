@@ -7,6 +7,9 @@
 #                     every test once, records the tested tree
 #   security          govulncheck/gosec + gitleaks + OSV-Scanner + hadolint
 #                     + Opengrep
+#   loadtest-prep     pull requests touching what the load test stands on:
+#                     its preparation and a few iterations, no measuring
+#                     (OPS-049)
 #   image             pull requests touching the image's inputs: build +
 #                     Trivy + SBOM
 #   publish           main: the same plus GHCR push, cosign signature and
@@ -60,8 +63,8 @@ defaults:
 
 jobs:
   # Seconds: the tree every job of this run checks out (for a pull request,
-  # GitHub's merge commit), whether the change touches the image, and on a
-  # main push whether that tree already passed CI.
+  # GitHub's merge commit), whether the change touches the image or the load
+  # test's preparation, and on a main push whether that tree already passed CI.
   gate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -71,6 +74,7 @@ jobs:
     outputs:
       tree: ${{ steps.tree.outputs.tree }}
       image: ${{ steps.tree.outputs.image }}
+      loadtest: ${{ steps.loadtest.outputs.run }}
       tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,6 +94,30 @@ jobs:
           else
             echo "image=false" >>"$GITHUB_OUTPUT"
           fi
+      # What may break the load test's preparation (OPS-049): 83 of the 200
+      # commits before this job.
+      #   identity, httpx, authz core   sign-in, second step, session token,
+      #                       terms gate: every request k6 sends is made in
+      #                       such a session (BE-302, BE-124 broke it here);
+      #                       authz's per-module policies stay out
+      #   db/seed, db/reference, cmd_seed   the accounts and offerings setup.js
+      #                       looks for
+      #   loadtest/           the preparation itself
+      #   the rest            what the job runs: this file, its download
+      #                       script, the image and the files compose mounts
+      # openapi/ and db/migrations/ stay out: most pull requests touch them and
+      # few of those changes reach this walk; the hand-started run still shows
+      # them. Test files change nothing that runs here. --no-renames: a file
+      # moved out of these paths counts too.
+      - name: May the change break the load test's preparation? (pull requests)
+        id: loadtest
+        if: github.event_name == 'pull_request'
+        env:
+          PATHS: ^(internal/identity/|internal/platform/httpx/|internal/authz/(can|actor|context|policy|absolute|org_mfa|platform_mfa|policy_identity|actions_identity)\.go$|cmd/koro/(wire_identity|wire_authz|cmd_seed)|db/(seed|reference)/|loadtest/|deploy/(Dockerfile$|db/|seaweedfs/)|\.github/(workflows/ci\.yml|scripts/fetch-tool\.sh)$)
+        run: |
+          git diff --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed"
+          if grep -vE '(_test\.go|\.md)$' "$RUNNER_TEMP/changed" | grep -E "$PATHS"; then run=true; else run=false; fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
       - name: Was this tree already tested? (main pushes)
         id: tested
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -234,10 +262,12 @@ jobs:
   # every shard passed and the shards add up to `go test ./...`: every
   # package of `go list ./...` ran, cmd/koro's tests and the other packages
   # each in exactly one shard, every declared cmd/koro test among them.
-  # When check and security passed too, it records the tree as tested
-  # (artifact tested-tree-<tree>, read by the gate of a later main push).
+  # When check and security passed too, and loadtest-prep did not fail, it
+  # records the tree as tested (artifact tested-tree-<tree>, read by the gate
+  # of a later main push). It waits for loadtest-prep only for that record:
+  # the shards take longer.
   test-integration:
-    needs: [gate, check, security, test-shard]
+    needs: [gate, check, security, test-shard, loadtest-prep]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -258,7 +288,7 @@ jobs:
         if: success() || failure()
         run: .github/scripts/test-shard.sh verify "$TEST_SHARDS" "$RUNNER_TEMP/shards"
       - name: Record the tested tree
-        if: success() && needs.check.result == 'success' && needs.security.result == 'success'
+        if: success() && needs.check.result == 'success' && needs.security.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.loadtest-prep.result)
         env:
           TREE: ${{ needs.gate.outputs.tree }}
         run: |
@@ -266,13 +296,84 @@ jobs:
           printf 'tree %s\ncommit %s\nevent %s\nrun %s/%s/actions/runs/%s\n' "$TREE" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" | tee "$RUNNER_TEMP/tested-tree/tested-tree.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() && needs.check.result == 'success' && needs.security.result == 'success'
+        if: success() && needs.check.result == 'success' && needs.security.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.loadtest-prep.result)
         with:
           name: tested-tree-${{ needs.gate.outputs.tree }}
           path: ${{ runner.temp }}/tested-tree/tested-tree.txt
           retention-days: 14
           overwrite: true
           if-no-files-found: error
+
+  # OPS-049: the load test (loadtest.yml) is started by hand, so a change of
+  # the API it walks through broke it unseen (BE-302: its setup went on with
+  # a session token that enrolling the second step had renewed). Here its own
+  # stack, its own preparation (loadtest/prepare.sh, k6's setup) and a few
+  # iterations of every scenario run on the pull request. Only a wrong answer
+  # fails the job: no latency, rate or duration is judged (one run on a shared
+  # runner measures nothing).
+  #
+  # Skipped when the paths of `gate` did not change; a skipped job leaves the
+  # run successful, a failed one fails it, and verify-merge.sh wants the run
+  # successful. It must stay in this workflow: verify-merge.sh looks at one
+  # pull_request run per commit.
+  #
+  # Time: the binary is built on the runner from the go-sec cache, which holds
+  # exactly these objects (`make sec` builds with the same CGO_ENABLED and
+  # -trimpath), instead of 2.5 minutes from nothing inside deploy/Dockerfile;
+  # the containers start meanwhile. The Dockerfile's final stage is still what
+  # runs: only its `build` stage is replaced by the finished binary
+  # (--build-context). The cache is restored, never saved, here.
+  loadtest-prep:
+    needs: gate
+    if: github.event_name == 'pull_request' && needs.gate.outputs.loadtest == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      COMPOSE_FILE: loadtest/compose.yaml
+      KORO_IMAGE_PULL_POLICY: never # migrate: use the image built below
+      LIST_ROWS: "1000" # enough for setup's probe of the list volume
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The same paths as security: the paths are part of the cache version.
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-sec-v2-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-sec-v2-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-sec-v2-${{ runner.os }}-
+      - name: Install k6 (official release, SHA-256 pinned)
+        run: loadtest/install-k6.sh
+      - name: Build koro, start PostgreSQL, Redis, Mailpit, SeaweedFS meanwhile
+        run: |
+          docker compose up -d --wait --wait-timeout 180 postgres redis mailpit seaweedfs >"$RUNNER_TEMP/up.log" 2>&1 &
+          up=$!
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/koro/out/koro" ./cmd/koro
+          docker build --quiet -f deploy/Dockerfile --build-context build="$RUNNER_TEMP/koro" -t koro-loadtest:local "$RUNNER_TEMP/koro"
+          wait "$up" || { cat "$RUNNER_TEMP/up.log"; exit 1; }
+      - name: Buckets, migrations, reference + demo seed, test preparation, list volume
+        run: loadtest/prepare.sh "$RUNNER_TEMP/students.json" "$LIST_ROWS"
+      - name: Start api + worker
+        run: |
+          docker compose up -d --wait --wait-timeout 120 api worker
+          curl -fsS http://127.0.0.1:8080/readyz
+      - name: k6 setup and a few iterations of every scenario
+        run: loadtest/verify.sh "$RUNNER_TEMP/students.json" "$RUNNER_TEMP" "$LIST_ROWS"
+      # Synthetic data only. The stack is not stopped (16 s): the runner is
+      # thrown away.
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color --tail 200
 
   # main pushes: refreshes the three Go caches pull requests restore (only
   # caches of the default branch are shared between pull requests). It runs

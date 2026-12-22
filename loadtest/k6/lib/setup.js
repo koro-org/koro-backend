@@ -47,6 +47,13 @@ const MAX_TICKETS = 250; // pre-issued tickets of the check-in event
 const DISCOVERABLE = 60; // students that opt in to discovery
 const MAX_REG_EVENTS = 60;
 
+// degraded reports a preparation that can go on with less than it should
+// have. A measurement does; the verify profile exists to notice it.
+function degraded(msg) {
+  if (env.verify) throw new Error(msg);
+  console.warn(msg);
+}
+
 function waitReady() {
   for (let i = 0; i < 60; i++) {
     const res = http.get(`${env.baseURL}/readyz`, { tags: { name: 'setup_readyz', kind: 'setup' } });
@@ -87,7 +94,7 @@ function signInStudents(emails) {
     if (r.status === 200 && b && b.token) {
       out.push({ email: emails[i], token: b.token, ip: SETUP_IP + i });
     } else {
-      console.warn(`sign-in of a demo student failed: HTTP ${r.status}`);
+      degraded(`sign-in of a demo student failed: HTTP ${r.status}`);
     }
   });
   return out;
@@ -156,7 +163,7 @@ export function setup() {
     const probe = must(call('GET', '/api/v1/events?limit=100&q=Robotik', { name: 'setup_lists' }), 200, 'list probe');
     data.listProbe = (probe.items || []).length;
     if (env.listRows >= 1000 && data.listProbe < 20) {
-      console.warn(`lists: "Robotik" found ${data.listProbe} events with LIST_ROWS=${env.listRows}: did loadtest/bulk.sql run?`);
+      degraded(`lists: "Robotik" found ${data.listProbe} events with LIST_ROWS=${env.listRows}: did loadtest/bulk.sql run?`);
     }
   }
 
@@ -193,7 +200,7 @@ export function setup() {
       // enough distinct (student, event) pairs for every registration of
       // the run; past that, a pair repeats and the answer is 409
       // events.already_registered (an expected answer, counted).
-      const expected = Math.ceil(p.rates.register * totalSeconds(p));
+      const expected = p.iterations ? p.iterations.register : Math.ceil(p.rates.register * totalSeconds(p));
       const n = Math.min(MAX_REG_EVENTS, Math.ceil(expected / data.students.length) + 1);
       data.regEvents = [];
       for (let i = 0; i < n; i++) {
@@ -223,11 +230,12 @@ export function setup() {
       regs.forEach((r, i) => {
         const b = json(r);
         if (r.status === 201 && b) ids.push([holders[i].token, b.registration_id]);
-        else console.warn(`check-in event registration: HTTP ${r.status}`);
+        else degraded(`check-in event registration: HTTP ${r.status}`);
       });
       const tickets = batch(ids.map(([token, id]) => ['GET', `/api/v1/me/registrations/${id}/ticket`, { token, name: 'setup_ticket' }]), 8);
       data.tickets = tickets.map((r) => (r.status === 200 && json(r) ? json(r).qr_payload : null)).filter((t) => t);
       if (data.tickets.length === 0) throw new Error('no ticket of the check-in event');
+      if (data.tickets.length < ids.length) degraded(`check-in event: ${data.tickets.length} tickets of ${ids.length} registrations`);
     }
   }
 
@@ -274,7 +282,7 @@ export function setup() {
         { name: 'setup_notice' }), 200, 'discovery consent text');
       const text = (n.items || [])[0];
       if (!text) {
-        console.warn('no discovery_profile consent text (loadtest/prep.sql): searches will find no student');
+        degraded('no discovery_profile consent text (loadtest/prep.sql): searches will find no student');
       } else {
         const res = batch(data.students.slice(0, DISCOVERABLE).map((s) => ['PATCH', '/api/v1/me/privacy', {
           token: s.token, name: 'setup_privacy', body: {
@@ -282,7 +290,10 @@ export function setup() {
           },
         }]), 8);
         const ok = res.filter((r) => r.status === 200).length;
-        if (ok === 0) console.warn(`discovery opt-in failed: HTTP ${res[0] && res[0].status}: ${res[0] && String(res[0].body).slice(0, 300)}`);
+        if (ok < res.length) {
+          const bad = res.find((r) => r.status !== 200);
+          degraded(`discovery opt-in: ${ok} of ${res.length} students; HTTP ${bad.status}: ${String(bad.body).slice(0, 300)}`);
+        }
         data.discoverable = ok;
       }
     }

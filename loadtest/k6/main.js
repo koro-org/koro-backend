@@ -2,11 +2,32 @@
 // .github/workflows/loadtest.yml against loadtest/compose.yaml; see
 // loadtest/README.md for the scenarios, the thresholds and how to read the
 // results. Configuration: lib/config.js (k6 -e variables).
+import { Counter } from 'k6/metrics';
 import { env, enabledScenarios, scenarios, thresholds } from './lib/config.js';
+import * as flows from './lib/scenarios.js';
 import { markdown } from './lib/summary.js';
 
 export { setup } from './lib/setup.js';
-export { browse, signup, register, checkin, orders, discovery, lists } from './lib/scenarios.js';
+
+const completed = new Counter('koro_iterations_completed');
+
+// counted is the scenario itself, except in the verify profile: there an
+// iteration that ran to its end is counted (config.js verifyThresholds).
+function counted(flow) {
+  if (!env.verify) return flow;
+  return (data) => {
+    flow(data);
+    completed.add(1);
+  };
+}
+
+export const browse = counted(flows.browse);
+export const signup = counted(flows.signup);
+export const register = counted(flows.register);
+export const checkin = counted(flows.checkin);
+export const orders = counted(flows.orders);
+export const discovery = counted(flows.discovery);
+export const lists = counted(flows.lists);
 
 export const options = {
   scenarios: scenarios(),

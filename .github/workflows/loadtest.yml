@@ -4,6 +4,8 @@
 # volume of loadtest/bulk.sql (BE-193: 10,000 events, 1,000 clubs, for the
 # filtered public lists of BA §6.3). Started by hand only
 # (Actions → loadtest → Run workflow); never on pull requests or pushes.
+# Pull requests that may break its preparation try that part only, without
+# measuring: job loadtest-prep of ci.yml.
 #
 # The whole stack and k6 share the runner (ubuntu-24.04: 4 vCPU, 16 GB on a
 # public repository), so the numbers are a pessimistic baseline to compare
@@ -62,8 +64,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      K6_VERSION: 2.3.0
-      K6_SHA256: 39c3117b6af817592dcd0ce4242105c0a7af10948c2a425306f0be8f7a8a8ab1
       COMPOSE_FILE: loadtest/compose.yaml
       COMPOSE_PROFILES: setup
       GIT_SHA: ${{ github.sha }}
@@ -111,12 +111,7 @@ jobs:
           } | tee "$OUT/OPS-005-runner.txt" || true
 
       - name: Install k6 (official release, SHA-256 pinned)
-        run: |
-          tgz="$RUNNER_TEMP/k6.tar.gz"
-          .github/scripts/fetch-tool.sh "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz" "$K6_SHA256" "$tgz"
-          tar -xzf "$tgz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/k6-v${K6_VERSION}-linux-amd64" >>"$GITHUB_PATH"
-          "$RUNNER_TEMP/k6-v${K6_VERSION}-linux-amd64/k6" version
+        run: loadtest/install-k6.sh
 
       - name: Build the koro image (deploy/Dockerfile)
         run: docker compose build migrate
@@ -124,22 +119,8 @@ jobs:
       - name: Start PostgreSQL, Redis, Mailpit, SeaweedFS
         run: docker compose up -d --wait --wait-timeout 300 postgres redis mailpit seaweedfs
 
-      - name: Buckets, migrations, reference + demo seed, test preparation
-        run: |
-          docker compose run --rm seaweedfs-buckets
-          docker compose run --rm migrate
-          docker compose run --rm seed-reference
-          docker compose run --rm seed-demo | tail -n 40
-          docker compose exec -T postgres psql -U postgres -d koro -q -v ON_ERROR_STOP=1 -f - <loadtest/prep.sql
-          docker compose exec -T postgres psql -U postgres -d koro -At -v ON_ERROR_STOP=1 -f - <loadtest/students.sql \
-            >"$OUT/OPS-005-students.json"
-          echo "demo students for k6: $(jq length "$OUT/OPS-005-students.json")"
-
-      - name: List volume (loadtest/bulk.sql, generated in the database)
-        if: env.IN_LIST_ROWS != '0'
-        run: |
-          docker compose exec -T postgres psql -U postgres -d koro -q -At -v ON_ERROR_STOP=1 \
-            -v events="$IN_LIST_ROWS" -v clubs="$((IN_LIST_ROWS / 10))" -f - <loadtest/bulk.sql
+      - name: Buckets, migrations, reference + demo seed, test preparation, list volume
+        run: loadtest/prepare.sh "$OUT/OPS-005-students.json" "$IN_LIST_ROWS"
 
       - name: Start api + worker
         run: |

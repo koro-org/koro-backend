@@ -3,7 +3,7 @@
 #
 # verify-merge.sh pushes the rebased pull request head, waits for its
 # pull_request run to pass and then fast-forwards main to the same commit,
-# so the main push used to run check, the four test shards and security a
+# so the main push used to run check, the test shards and security a
 # second time on the same files (~20 minutes) before publishing the image.
 #
 #   tested-tree.sh find TREE   prints tested=true run=<id> if a ci.yml run

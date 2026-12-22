@@ -997,6 +997,7 @@ type matrixOptions struct {
 type matrixEnv struct {
 	m    *matrix
 	opts matrixOptions
+	part int // run's share of the work: 1..matrixParts, 0 for all of it
 }
 
 type matrixApp struct {
@@ -1448,8 +1449,42 @@ func (env *matrixEnv) runScenario(t *testing.T, s *scenario) {
 
 // ---------------------------------------------------------------- driver
 
-// run is TestAuthzMatrix for one matrix directory: load, static checks,
-// then every case and scenario as a parallel subtest.
+// matrixParts is how many top-level tests share the real matrix
+// (TestAuthzMatrix_Part1..N). CI deals whole top-level tests over its
+// shards, and the matrix as one test took longer than any other shard's
+// whole work (OPS-050).
+const matrixParts = 6
+
+// matrixWork is what a run of the matrix executes.
+type matrixWork struct {
+	groups    []*sharedGroup
+	fresh     []matrixCase
+	scenarios []*scenario
+}
+
+// work returns part's share of the loaded matrix, or all of it for part 0.
+// A shared group stays whole: its phases compare the cases with each other.
+// TestAuthzMatrix_PartsCoverTheMatrix proves the parts add up to the matrix.
+func (env *matrixEnv) work(allFresh bool, part int) matrixWork {
+	groups, fresh := partitionCases(env.cases(), allFresh)
+	return matrixWork{partOf(groups, part), partOf(fresh, part), partOf(env.m.scenarios, part)}
+}
+
+// partOf deals items round-robin over the matrixParts parts.
+func partOf[T any](items []T, part int) []T {
+	if part == 0 {
+		return items
+	}
+	var out []T
+	for i := part - 1; i < len(items); i += matrixParts {
+		out = append(out, items[i])
+	}
+	return out
+}
+
+// run loads one matrix directory, makes the static checks of the whole
+// matrix, then runs every case and scenario of env.part as a parallel
+// subtest.
 func (env *matrixEnv) run(t *testing.T, fsys fs.FS) {
 	t.Helper()
 	m, probs := loadMatrix(fsys, env.opts.modules)
@@ -1471,16 +1506,19 @@ func (env *matrixEnv) run(t *testing.T, fsys fs.FS) {
 	if len(probs) > 0 {
 		return
 	}
-	all := env.cases()
-	groups, fresh := partitionCases(all, *matrixFresh)
+	w := env.work(*matrixFresh, env.part)
+	shared := 0
+	for _, g := range w.groups {
+		shared += len(g.reads) + len(g.denials)
+	}
 	seed := *matrixSeed
 	if seed == 0 {
 		seed = rand.Int64N(1<<62) + 1
 	}
 	t.Logf("%d cases + %d scenarios: %d on %d shared applications, %d on fresh applications (-matrix.seed=%d)",
-		len(all), len(m.scenarios), len(all)-len(fresh), len(groups), len(fresh), seed)
+		shared+len(w.fresh), len(w.scenarios), shared, len(w.groups), len(w.fresh), seed)
 
-	for _, c := range fresh {
+	for _, c := range w.fresh {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			if got, body := env.runCase(t, c); got != c.want {
@@ -1488,17 +1526,17 @@ func (env *matrixEnv) run(t *testing.T, fsys fs.FS) {
 			}
 		})
 	}
-	for i, g := range groups {
-		t.Run(fmt.Sprintf("shared%d", i+1), func(t *testing.T) {
+	for _, g := range w.groups {
+		t.Run(fmt.Sprintf("shared%d", g.index+1), func(t *testing.T) {
 			t.Parallel()
 			t.Logf("config %s: %d reads, %d denials", g.key, len(g.reads), len(g.denials))
-			res := env.runShared(t, g, seed+int64(i))
+			res := env.runShared(t, g, seed+int64(g.index))
 			for _, l := range res.leaks {
 				t.Error(l)
 			}
 		})
 	}
-	for _, s := range m.scenarios {
+	for _, s := range w.scenarios {
 		t.Run("scenario/"+s.name, func(t *testing.T) {
 			t.Parallel()
 			env.runScenario(t, s)
@@ -1528,6 +1566,7 @@ func (c matrixCase) read() bool { return c.method == http.MethodGet || c.method 
 
 // sharedGroup is the cases of one config that run on one shared application.
 type sharedGroup struct {
+	index          int    // among all groups: names the subtest, offsets the seed
 	key            string // canonical config
 	config         map[string]any
 	reads, denials []matrixCase
@@ -1557,6 +1596,9 @@ func partitionCases(cases []matrixCase, allFresh bool) (groups []*sharedGroup, f
 		}
 	}
 	slices.SortFunc(groups, func(a, b *sharedGroup) int { return strings.Compare(a.key, b.key) })
+	for i, g := range groups {
+		g.index = i
+	}
 	return groups, fresh
 }
 

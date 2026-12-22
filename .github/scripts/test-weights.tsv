@@ -1,0 +1,67 @@
+# Seconds<TAB>package or cmd/koro test: how test-shard.sh balances the CI
+# shards (OPS-050). Medians of seven pull request runs, 2026-12-22.
+# Only the balance depends on this file: which tests run comes from the
+# tree. What is not listed counts as 3 s and a name that no longer exists is
+# ignored, so an outdated line costs time, never a test. Update it when a
+# shard gets clearly longer than the others; the shard logs list the slowest
+# packages and tests. Do not copy a cmd/koro test's time from there: it
+# includes the wait for a parallel slot (TestAuthzMatrix_StatusOnlyDeclaration
+# reports six minutes and works for a few seconds) and, for TestCommerce_*,
+# the wait for the commerce tests before it (commerceSlot).
+#
+# The matrix parts: about 60 s each, counted higher because they keep all
+# four CPUs busy. The heaviest weight puts them on separate shards.
+100	TestAuthzMatrix_Part1
+100	TestAuthzMatrix_Part2
+100	TestAuthzMatrix_Part3
+100	TestAuthzMatrix_Part4
+100	TestAuthzMatrix_Part5
+100	TestAuthzMatrix_Part6
+# Commerce tests run one at a time in a process: their own seconds.
+96	TestCommerce_RefundFollowups_PartialPayoutLaterClawback
+56	TestCommerce_PartialRefund_OrderCompletes_BuyerClosable
+55	TestCommerce_ModelC_MixedCartFeeConfirmationRefund
+51	TestCommerce_Cart_TwoPayeesMixedVAT_LineRefund_PayoutInvoices
+51	TestCommerce_RefundFollowups_FullyRefundedDeliveryHTTP
+33	TestCommerce_HappyPath_PackageToInvoice
+28	TestCommerce_OfferingCancelledAfterPayment_Refund
+27	TestCommerce_Cart_UnpaidLineDropped_StaleTransferRefunded
+27	TestCommerce_OrderExpires_ReleasesStockAndRights
+26	TestCommerce_OverpaymentRefund_FourEyes
+26	TestCommerce_PartialThenFullPayment
+22	TestCommerce_LedgerBalancedAtEveryStep
+20	TestSmoke_ClubFirstPilotFlow
+15	TestOpenAPI_Command_WritesValidSpec
+15	TestMigrateCommand
+# Packages (10 s and more).
+135	koro/internal/identity
+119	koro/db/migrations
+106	koro/internal/events
+74	koro/internal/ingest
+60	koro/internal/notify
+52	koro/internal/arch
+46	koro/db/seed
+31	koro/internal/audit
+20	koro/internal/ledger
+19	koro/internal/orders
+17	koro/internal/consent
+16	koro/internal/authz
+16	koro/internal/platform/obs
+15	koro/internal/catalog
+14	koro/internal/entitlements
+14	koro/internal/files
+14	koro/internal/platform/outbox
+14	koro/internal/platform/ratelimit
+14	koro/internal/billing
+13	koro/internal/platform/realtime
+13	koro/internal/directory
+12	koro/internal/pipeline
+12	koro/internal/outreach
+11	koro/internal/parties
+11	koro/internal/payments
+11	koro/internal/students
+11	koro/internal/platform/db
+11	koro/internal/feed
+10	koro/internal/messaging
+10	koro/internal/platform/webcache
+10	koro/internal/platform/queue

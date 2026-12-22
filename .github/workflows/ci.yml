@@ -1,8 +1,8 @@
 # CI (docs/design/05 §15.5, OPS-001, OPS-042). Jobs, all beside each other
 # after a seconds-long `gate`:
 #   check             fmt → lint → tidy → OpenAPI diff
-#   test-shard (1..4) `make test-integration` (unit + integration, -race)
-#                     split in four (.github/scripts/test-shard.sh)
+#   test-shard (1..6) `make test-integration` (unit + integration, -race)
+#                     split in six (.github/scripts/test-shard.sh)
 #   test-integration  the shards' sum: proves they ran every package and
 #                     every test once, records the tested tree
 #   security          govulncheck/gosec + gitleaks + OSV-Scanner + hadolint
@@ -29,7 +29,7 @@
 #
 # Budget: the repository is public, so the standard runners (4 vCPU, 16 GB)
 # cost no minutes; were it private again, each pull request would cost
-# about four times its wall time (OPS-001, BE-063). Go caches are restored
+# about seven times its wall time (OPS-001, BE-063). Go caches are restored
 # in every job and saved only by the `cache` job on main pushes, so pull
 # requests start warm; before a save the build cache entries the run did
 # not use are dropped (go-cache-prune.sh, OPS-017).
@@ -55,7 +55,7 @@ concurrency:
 env:
   GOTOOLCHAIN: local
   # test-shard's matrix lists 1..TEST_SHARDS; change both together.
-  TEST_SHARDS: 4
+  TEST_SHARDS: 6
 
 defaults:
   run:
@@ -177,16 +177,17 @@ jobs:
   # OPS-042: one job took ~17 minutes, ~15 of them the cmd/koro package
   # (the authz matrix and the commerce flows, whose fixtures run one at a
   # time per process). test-shard.sh deals cmd/koro's top-level tests and
-  # every other package round-robin over four runners; each shard starts
+  # every other package over six runners by weight (OPS-050: the matrix is
+  # six top-level tests, one per shard); each shard starts
   # its own containers (PostgreSQL 18, Redis 8, SeaweedFS, Mailpit, ClamAV,
   # OpenBao) and runs the Makefile's own go test command on its part. The
-  # `test-integration` job below proves the four parts add up to the whole.
+  # `test-integration` job below proves the shards add up to the whole.
   #
-  # Memory (OPS-001): under -race the cmd/koro test binary grows to 6+ GB
-  # RSS (the authz matrix and its self-tests). GOMEMLIMIT keeps the Go heap
+  # Memory (OPS-001): under -race the cmd/koro test binary grew to 4 GB RSS
+  # with the whole authz matrix in one shard. GOMEMLIMIT keeps the Go heap
   # at 2 GiB per process; the race detector's shadow memory comes on top.
   test-shard:
-    name: test-integration shard ${{ matrix.shard }}/4
+    name: test-integration shard ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: gate
     if: needs.gate.outputs.tested != 'true'
     runs-on: ubuntu-24.04
@@ -194,7 +195,7 @@ jobs:
     strategy:
       fail-fast: false # every failing test is reported, as by the single job
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     env:
       GOFLAGS: -shuffle=on -json
       GOMEMLIMIT: 2GiB
@@ -220,7 +221,7 @@ jobs:
       # pulled by testcontainers as before). -json carries every test's log
       # (the smoke test's flow time too) without a -v wall of text;
       # test-report.sh keeps the log short.
-      - name: make test-integration, shard ${{ matrix.shard }}/4 (unit + integration, -race)
+      - name: make test-integration, shard ${{ matrix.shard }}/${{ strategy.job-total }} (unit + integration, -race)
         env:
           SHARD: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ strategy.job-total }}

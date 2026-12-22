@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"weak"
@@ -19,14 +22,88 @@ import (
 	"koro/internal/platform/httpx"
 )
 
-// TestAuthzMatrix is the authz matrix of the real application (03 §7.4):
-// every OpenAPI operation × 18 personas, the non-API routes and the
-// scenarios, with the static checks 1–9 first. An operation missing from
-// testdata/authz/<module>.yaml fails here.
-func TestAuthzMatrix(t *testing.T) {
-	t.Parallel()
-	env := &matrixEnv{opts: realMatrixOptions()}
+// The authz matrix of the real application (03 §7.4): every OpenAPI
+// operation × 18 personas, the non-API routes and the scenarios, with the
+// static checks 1–9 first. An operation missing from
+// testdata/authz/<module>.yaml fails here. The parts share the cases, so CI
+// can run them on different shards; `-run TestAuthzMatrix_Part` runs the
+// whole matrix, `-run TestAuthzMatrix_Part/<case>` one case of it.
+func TestAuthzMatrix_Part1(t *testing.T) { t.Parallel(); runMatrixPart(t) }
+func TestAuthzMatrix_Part2(t *testing.T) { t.Parallel(); runMatrixPart(t) }
+func TestAuthzMatrix_Part3(t *testing.T) { t.Parallel(); runMatrixPart(t) }
+func TestAuthzMatrix_Part4(t *testing.T) { t.Parallel(); runMatrixPart(t) }
+func TestAuthzMatrix_Part5(t *testing.T) { t.Parallel(); runMatrixPart(t) }
+func TestAuthzMatrix_Part6(t *testing.T) { t.Parallel(); runMatrixPart(t) }
+
+// runMatrixPart runs the part the calling test is named after.
+func runMatrixPart(t *testing.T) {
+	t.Helper()
+	part, err := strconv.Atoi(strings.TrimPrefix(t.Name(), matrixPartPrefix))
+	if err != nil || part < 1 || part > matrixParts {
+		t.Fatalf("%s is not one of %s1..%d", t.Name(), matrixPartPrefix, matrixParts)
+	}
+	env := &matrixEnv{opts: realMatrixOptions(), part: part}
 	env.run(t, os.DirFS("testdata/authz"))
+}
+
+const matrixPartPrefix = "TestAuthzMatrix_Part"
+
+// TestAuthzMatrix_PartsCoverTheMatrix proves that splitting the matrix
+// loses nothing: there is a test for every part, and the parts together
+// hold every group, fresh case and scenario exactly once.
+func TestAuthzMatrix_PartsCoverTheMatrix(t *testing.T) {
+	t.Parallel()
+	tests := []func(*testing.T){TestAuthzMatrix_Part1, TestAuthzMatrix_Part2, TestAuthzMatrix_Part3,
+		TestAuthzMatrix_Part4, TestAuthzMatrix_Part5, TestAuthzMatrix_Part6}
+	if len(tests) != matrixParts {
+		t.Fatalf("%d part tests, matrixParts is %d", len(tests), matrixParts)
+	}
+	for i, f := range tests {
+		name := runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name()
+		if want := fmt.Sprintf(".%s%d", matrixPartPrefix, i+1); !strings.HasSuffix(name, want) {
+			t.Errorf("part test %d is %s, want %s", i+1, name, want)
+		}
+	}
+
+	env := &matrixEnv{opts: realMatrixOptions()}
+	m, probs := loadMatrix(os.DirFS("testdata/authz"), env.opts.modules)
+	if len(probs) > 0 {
+		t.Fatal(probs)
+	}
+	env.m = m
+	names := func(w matrixWork) (out []string) {
+		for _, g := range w.groups {
+			out = append(out, fmt.Sprintf("shared%d", g.index+1))
+			for _, c := range append(slices.Clone(g.reads), g.denials...) {
+				out = append(out, c.name)
+			}
+		}
+		for _, c := range w.fresh {
+			out = append(out, c.name)
+		}
+		for _, s := range w.scenarios {
+			out = append(out, "scenario/"+s.name)
+		}
+		return out
+	}
+	for _, allFresh := range []bool{false, true} {
+		whole := names(env.work(allFresh, 0))
+		var parts []string
+		for part := 1; part <= matrixParts; part++ {
+			w := env.work(allFresh, part)
+			if len(w.fresh) == 0 {
+				t.Errorf("part %d has no fresh case (allFresh=%v)", part, allFresh)
+			}
+			parts = append(parts, names(w)...)
+			t.Logf("part %d (allFresh=%v): %d shared groups, %d fresh cases, %d scenarios",
+				part, allFresh, len(w.groups), len(w.fresh), len(w.scenarios))
+		}
+		slices.Sort(whole)
+		slices.Sort(parts)
+		if len(whole) < len(env.cases())+len(m.scenarios) || !slices.Equal(whole, parts) {
+			t.Errorf("allFresh=%v: the parts hold %d items, the matrix %d", allFresh, len(parts), len(whole))
+		}
+	}
 }
 
 // TestAuthzMatrix_SelfTest runs the whole harness on the synthetic testonly
@@ -354,7 +431,7 @@ func TestAuthzMatrix_AppsAreReleased(t *testing.T) {
 	})
 	for i, k := range keys {
 		t.Run(k, func(t *testing.T) {
-			t.Parallel() // as the fresh cases of TestAuthzMatrix
+			t.Parallel() // as the fresh cases of the real matrix
 			a := env.newMatrixApp(t, configs[k])
 			if c, ok := reads[k]; ok {
 				a.do(t, m, c)

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Splits `make test-integration` (go test -race -tags=integration ./...)
 # over N CI jobs (OPS-042). One package, cmd/koro (the authz matrix and the
-# commerce flows: ~15 of the job's ~17 minutes), is split by top-level
-# test; every other package runs whole in one shard.
+# commerce flows: most of the work), is split by top-level test; every
+# other package runs whole in one shard.
 #
 #   test-shard.sh plan K N DIR   write shard K's plan to DIR (no build)
 #   test-shard.sh run K N DIR    plan, then run shard K; DIR gets the plan,
@@ -13,8 +13,10 @@
 #
 # The plan is a pure function of the tree: `go list ./...` (the package set
 # of `go test ./...`) and the `func TestXxx(*testing.T)` declarations of
-# cmd/koro's test files (go list's file set for -tags=integration), both
-# sorted, dealt round-robin. Shards 1..N-1 run their cmd/koro tests with
+# cmd/koro's test files (go list's file set for -tags=integration). Each
+# list is dealt by weight (test-weights.tsv, OPS-050): heaviest first, to
+# the shard with the least so far. The weights only move tests between
+# shards. Shards 1..N-1 run their cmd/koro tests with
 # -run '^(A|B|...)$'; shard N runs cmd/koro with -skip over every test the
 # other shards run, so a test the declaration scan missed (an Example, a
 # Fuzz seed, an odd signature) still runs, in shard N. The go test command
@@ -35,9 +37,25 @@ alt() {
 	printf '^(%s)$' "$*"
 }
 
+# deal N <NAMES: "SHARD<TAB>NAME" for every line of NAMES. A name without a
+# weight counts as 3 s; ties go by name and to the lowest shard.
+deal() {
+	awk -v weights="$scripts/test-weights.tsv" '
+		BEGIN {while ((getline line <weights) > 0) if (split(line, f, "\t") == 2 && f[1] + 0 > 0) w[f[2]] = f[1] + 0}
+		{print ($0 in w ? w[$0] : 3) "\t" $0}' |
+		LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 |
+		awk -F '\t' -v n="$1" '{
+			to = 1
+			for (s = 2; s <= n; s++) if (load[s] + 0 < load[to] + 0) to = s
+			load[to] += $1
+			print to "\t" $2
+		}'
+}
+
 plan() {
 	local k=$1 n=$2 dir=$3
 	[[ $n =~ ^[1-9][0-9]*$ && $k =~ ^[1-9][0-9]*$ && $k -le $n ]] || die "want 1 <= K <= N (K=$k N=$n)"
+	[ -r "$scripts/test-weights.tsv" ] || die "no test-weights.tsv"
 	mkdir -p "$dir"
 	# GOFLAGS may carry -json (CI): go list would print JSON.
 	GOFLAGS= go list -tags=integration ./... | LC_ALL=C sort >"$dir/packages.txt"
@@ -51,10 +69,11 @@ plan() {
 	done | LC_ALL=C sort -u >"$dir/heavy-tests.txt"
 	[ -s "$dir/heavy-tests.txt" ] || die "no tests found in $heavy"
 
-	# Round-robin: line i (0-based) goes to shard i % N + 1.
-	grep -vxF "$heavy" "$dir/packages.txt" | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' >"$dir/my-packages.txt" || true
-	awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' "$dir/heavy-tests.txt" >"$dir/my-heavy-tests.txt"
-	awk -v n="$n" '(NR - 1) % n != n - 1' "$dir/heavy-tests.txt" >"$dir/others-heavy-tests.txt"
+	{ grep -vxF "$heavy" "$dir/packages.txt" || true; } | deal "$n" >"$dir/deal-packages.txt"
+	deal "$n" <"$dir/heavy-tests.txt" >"$dir/deal-heavy-tests.txt"
+	awk -F '\t' -v k="$k" '$1 == k {print $2}' "$dir/deal-packages.txt" >"$dir/my-packages.txt"
+	awk -F '\t' -v k="$k" '$1 == k {print $2}' "$dir/deal-heavy-tests.txt" >"$dir/my-heavy-tests.txt"
+	awk -F '\t' -v n="$n" '$1 != n {print $2}' "$dir/deal-heavy-tests.txt" >"$dir/others-heavy-tests.txt"
 	{
 		echo "shard $k/$n"
 		echo "packages: $(wc -l <"$dir/my-packages.txt") of $(($(wc -l <"$dir/packages.txt") - 1)) (+ $heavy split by test)"
@@ -122,8 +141,8 @@ verify() {
 	local ref="$dir/test-shard-1"
 	for k in $(seq 1 "$n"); do
 		[ -s "$dir/test-shard-$k/results.tsv" ] || die "shard $k: no results.tsv"
-		for f in packages.txt heavy.txt heavy-tests.txt; do
-			cmp -s "$ref/$f" "$dir/test-shard-$k/$f" || die "shard $k: $f differs from shard 1 (the shards planned different trees)"
+		for f in packages.txt heavy.txt heavy-tests.txt deal-packages.txt deal-heavy-tests.txt; do
+			cmp -s "$ref/$f" "$dir/test-shard-$k/$f" || die "shard $k: $f differs from shard 1 (the shards planned different trees or weights)"
 		done
 	done
 	local heavy all

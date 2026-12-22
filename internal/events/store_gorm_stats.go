@@ -127,9 +127,8 @@ func (s gormStore) OrgEventTotals(ctx context.Context, orgIDs []uuid.UUID, from,
 	return out, nil
 }
 
-// ActiveOrgs implements StatsStore. No index serves the range over every
-// org (events_listing_idx holds published events only): it reads the events
-// table once, like EventStats.
+// ActiveOrgs implements StatsStore. events_catalog_idx (000226) serves the
+// range over every org.
 //
 // cross-org: the platform panel's active clubs; only org IDs leave.
 func (s gormStore) ActiveOrgs(ctx context.Context, from, to, now time.Time) ([]uuid.UUID, error) {

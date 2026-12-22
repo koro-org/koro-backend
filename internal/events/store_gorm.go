@@ -195,7 +195,9 @@ func (s gormStore) DeleteDraft(ctx context.Context, orgID, id uuid.UUID) error {
 	return nil
 }
 
-// ListEvents implements Store.
+// ListEvents implements Store (events_catalog_idx, 000226: a page by
+// starts_at is read in list order; the status list and the ends_at and city
+// conditions of listWhere must keep matching it).
 //
 // cross-org: the public event list spans every organiser; the viewer's
 // visibility (03 §3.6) is applied in the query.

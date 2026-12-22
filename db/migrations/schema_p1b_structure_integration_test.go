@@ -258,6 +258,7 @@ func TestSchema_P1Schema2QueryIndexes(t *testing.T) {
 		"entitlement_usages_ent_idx":        {"(entitlement_id, created_at)"},
 		"events_org_idx":                    {"(org_id, starts_at DESC)"},
 		"events_listing_idx":                {"(starts_at, id)", "status = 'published'"},
+		"events_catalog_idx":                {"(starts_at, id, ends_at, koro_norm(city))", "'published'", "'completed'"}, // 000226 (BE-301)
 		"events_fts_idx":                    {"USING gin (search_vector)"},
 		"events_trgm_idx":                   {"gin_trgm_ops", "koro_norm(title)"},
 		"event_staff_user_idx":              {"(user_id)"},

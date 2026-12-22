@@ -15,6 +15,7 @@ import (
 	"koro/internal/platform/db"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/outbox"
+	"koro/internal/platform/passwd"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/token"
 )
@@ -254,6 +255,9 @@ func (s *service) passwordMatches(ctx context.Context, u User, pw string) (bool,
 	switch {
 	case hasherBusy(err):
 		return false, err
+	case errors.Is(err, passwd.ErrUnknownPepper):
+		s.pepperGone(ctx, u)
+		return false, nil
 	case err != nil:
 		s.d.Log.LogAttrs(ctx, slog.LevelError, "stored password hash is unusable", slog.String("user_id", u.ID.String()),
 			slog.String("err", err.Error()))

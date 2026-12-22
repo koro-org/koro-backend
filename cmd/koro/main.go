@@ -6,6 +6,7 @@
 //	koro seed bootstrap-admin -admin "…" -admin "…"   the first two platform admins (BE-014)
 //	koro seed reference [-dir DIR]                    public reference data: universities, domains, skills (BE-020)
 //	koro seed ...            synthetic data, dev/staging only (BE-033)
+//	koro keys status                                  accounts per password pepper (BE-313; counts only)
 //	koro openapi -o FILE     write the OpenAPI 3.1 spec and problems.json (no DB/Redis)
 //	koro healthcheck         Docker HEALTHCHECK: GET /healthz on the local API
 //
@@ -40,6 +41,7 @@ commands:
   migrate        run database migrations (up | down N | version | force V | freeze V)
   seed           bootstrap-admin: the first two platform admins; reference: public reference data;
                  bootstrap-commerce: Koro's draft legal party; demo: synthetic demo data (dev/staging)
+  keys           status: how many accounts still use each password pepper (key rotation)
   openapi        write openapi/openapi.yaml and openapi/problems.json (-o FILE)
   healthcheck    probe the local API's /healthz (Docker HEALTHCHECK)
 `
@@ -74,6 +76,8 @@ func run(args []string, environ map[string]string, stdout, stderr io.Writer) int
 		err = runMigrate(ctx, rest, environ, stdout)
 	case "seed":
 		err = runSeed(ctx, rest, environ, stdout)
+	case "keys":
+		err = runKeys(ctx, rest, environ, stdout)
 	case "openapi":
 		err = runOpenAPI(rest, stderr)
 	case "healthcheck":

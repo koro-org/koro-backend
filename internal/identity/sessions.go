@@ -13,6 +13,7 @@ import (
 	"koro/internal/authz"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/page"
+	"koro/internal/platform/passwd"
 	"koro/internal/platform/problem"
 	"koro/internal/platform/textx"
 	"koro/internal/platform/token"
@@ -109,6 +110,10 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Acto
 		// Overloaded: 503 and no verdict, so no failed attempt is counted
 		// (a correct password must not lock the account; BE-070).
 		return LoginResult{}, err
+	case errors.Is(err, passwd.ErrUnknownPepper):
+		s.pepperGone(ctx, u)
+		try.judged = true
+		return LoginResult{}, s.refuseSignIn(ctx, s.answerFloor(), u, reasonUnknownAccount)
 	case err != nil:
 		s.d.Log.LogAttrs(ctx, slog.LevelError, "stored password hash is unusable", slog.String("user_id", u.ID.String()),
 			slog.String("err", err.Error()))
@@ -124,21 +129,17 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Acto
 	case u.Status != StatusActive: // 03 §2.2-3
 		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonSuspended)
 	}
-	newHash := ""
-	if rehash {
-		if newHash, err = s.d.Hasher.Hash(ctx, in.Password); err != nil {
-			return LoginResult{}, err
+	res, err := s.passwordProven(ctx, a, u, in, label, rehash)
+	if rehash && errors.Is(err, errAccountChanged) {
+		// Of sign-ins sent together the first one stored a fresh hash of the
+		// same password; the others proved it against the hash before.
+		cur, same, verr := s.provenAgain(ctx, u, in.Password)
+		if verr != nil {
+			return LoginResult{}, verr
 		}
-	}
-	f, err := s.secondFactors(ctx, u)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	var res LoginResult
-	if f.any() {
-		res, err = s.beginMFA(ctx, u, f, in.Client, label, newHash)
-	} else {
-		res, err = s.openSession(ctx, u, signIn{caller: a, client: in.Client, label: label, newHash: newHash, factors: f.state})
+		if same {
+			res, err = s.passwordProven(ctx, a, cur, in, label, false)
+		}
 	}
 	switch {
 	case errors.Is(err, errAccountChanged):
@@ -147,6 +148,58 @@ func (s *service) passwordStep(ctx context.Context, try *signInTry, a authz.Acto
 		return LoginResult{}, s.refuseSignIn(ctx, wait, u, reasonLocked)
 	}
 	return res, err
+}
+
+// passwordProven goes on after the right password of u: a session, or the
+// challenge of an account with a second factor. rehash: the stored hash has
+// other parameters or another pepper than new ones (05 §14.1), so a fresh one
+// takes its place in the same transaction.
+func (s *service) passwordProven(ctx context.Context, a authz.Actor, u User, in Login, label string, rehash bool) (LoginResult, error) {
+	newHash := ""
+	if rehash {
+		var err error
+		if newHash, err = s.d.Hasher.Hash(ctx, in.Password); err != nil {
+			return LoginResult{}, err
+		}
+	}
+	f, err := s.secondFactors(ctx, u)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if f.any() {
+		return s.beginMFA(ctx, u, f, in.Client, label, newHash)
+	}
+	return s.openSession(ctx, u, signIn{caller: a, client: in.Client, label: label, newHash: newHash, factors: f.state})
+}
+
+// provenAgain compares pw once more after the hash of u, which was due for a
+// fresh one, gave way to another. It returns the account as it is now and
+// whether pw is its password: false when the password itself changed, or when
+// the hash is the same and something else about the account did. An error is
+// an overloaded hasher or the store (no verdict).
+func (s *service) provenAgain(ctx context.Context, u User, pw string) (User, bool, error) {
+	cur, err := s.users().User(ctx, u.ID)
+	switch {
+	case isNotFound(err):
+		return User{}, false, nil
+	case err != nil:
+		return User{}, false, err
+	case cur.PasswordHash == "" || cur.PasswordHash == u.PasswordHash:
+		return User{}, false, nil
+	}
+	ok, _, err := s.d.Hasher.Verify(ctx, pw, cur.PasswordHash)
+	if hasherBusy(err) {
+		return User{}, false, err
+	}
+	return cur, ok && err == nil, nil
+}
+
+// pepperGone notes that u's password cannot be checked any more: its hash
+// names a pepper that was retired (BE-313). The account is like one without a
+// password until it sets a new one (password reset).
+func (s *service) pepperGone(ctx context.Context, u User) {
+	s.d.Log.LogAttrs(ctx, slog.LevelWarn, "the pepper of the stored password hash was retired: the account needs a password reset",
+		slog.String("user_id", u.ID.String()))
 }
 
 // Why stillProven refuses. The sign-in ends without a session, an R operation
@@ -215,7 +268,8 @@ type signIn struct {
 // sign_in_alert.go, BE-209). Only TOTP and a recovery code make the session
 // MFA-verified: an SMS sign-in never does, so it can never open a role path
 // that requires MFA (03 §6.4; BE-172, SIM swap). newHash replaces the
-// password hash when the parameters changed (05 §14.1 needsRehash). u is the
+// password hash when its parameters or its pepper changed (05 §14.1
+// needsRehash). u is the
 // account whose password was proven: once it changed or was locked no session
 // opens (lockProven; BE-269, BE-272), nor once its second step is another one
 // than this sign-in passed (errAccountChanged): that change closed the
@@ -271,7 +325,7 @@ func (s *service) openSession(ctx context.Context, u User, in signIn) (LoginResu
 		}
 		cur.FailedLogins, cur.LockedUntil, cur.LastLoginAt = 0, nil, &now
 		if in.newHash != "" {
-			cur.PasswordHash = in.newHash // parameters changed (05 §14.1 needsRehash)
+			cur.PasswordHash = in.newHash // parameters or pepper changed (05 §14.1 needsRehash)
 		}
 		if err := s.users().UpdateUser(ctx, cur); err != nil {
 			return err
@@ -367,7 +421,8 @@ const (
 
 	// Without a denied record: counted only.
 
-	// reasonUnknownAccount: no account has the address, or it has no password.
+	// reasonUnknownAccount: no account has the address, or it has no password
+	// that can be checked (none, or its pepper was retired).
 	reasonUnknownAccount = "unknown_account"
 	reasonSuspended      = "suspended" // the right password of a suspended account
 	// reasonChanged: the account changed while the sign-in ran (errAccountChanged).

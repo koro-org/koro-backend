@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 	"uuid"
+
+	"koro/internal/platform/passwd"
 )
 
 // UserStats implements StatsStore.
@@ -32,4 +34,19 @@ func (m *MemStore) UserStats(_ context.Context, from, to, now time.Time) (UserSt
 	}
 	st.VerifiedStudents = len(students)
 	return st, nil
+}
+
+// PasswordsByPepper implements StatsStore.
+func (m *MemStore) PasswordsByPepper(context.Context) (map[string]int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]int{}
+	for _, u := range m.users {
+		if u.PasswordHash == "" {
+			continue
+		}
+		id, _ := passwd.PepperID(u.PasswordHash) // unreadable: counted with the hashes that name none
+		out[id]++
+	}
+	return out, nil
 }

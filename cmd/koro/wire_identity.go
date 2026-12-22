@@ -37,7 +37,7 @@ import (
 //	store    nil → identity.NewGormStore over the app_rw pool
 //	tx       nil → the app_rw pool's TxManager; tests preset db.NopTx
 //	deriver  nil → crypto.Deriver over CRYPTO_TOKEN_KEYS (e-mail tokens)
-//	hasher   nil → passwd.Hasher over passwd (PASSWORD_PEPPER). Only `koro
+//	hasher   nil → passwd.Hasher over passwd (passwordHasher). Only `koro
 //	         api` sets passwd (cmd_api.go): the worker never hashes, so
 //	         there every password operation answers 503
 //	passwd   the passwd configuration section of `koro api`; its
@@ -117,6 +117,16 @@ type identityWiring struct {
 	svc identity.Service // set by build
 }
 
+// passwordHasher is the Hasher over PASSWORD_PEPPER and PASSWORD_PEPPERS
+// (`koro api` and `koro seed demo`).
+func passwordHasher(cfg config.Passwd) (*passwd.Hasher, error) {
+	peppers, err := cfg.PepperList()
+	if err != nil {
+		return nil, err
+	}
+	return passwd.NewRotating(peppers, cfg.ActivePepper(), cfg.Concurrency)
+}
+
 func (w *identityWiring) build(c *container) error {
 	cfg := c.infra.cfg.Identity
 	if w.cfg != nil {
@@ -144,7 +154,7 @@ func (w *identityWiring) build(c *container) error {
 	}
 	hasher := w.hasher
 	if hasher == nil && w.passwd != nil {
-		h, err := passwd.New([]byte(w.passwd.Pepper.Reveal()), w.passwd.Concurrency)
+		h, err := passwordHasher(*w.passwd)
 		if err != nil {
 			return fmt.Errorf("identity: %w", err)
 		}

@@ -32,7 +32,9 @@ type RateLimit struct {
 // previous one while koro-web switches over.
 const RateLimitMaxWebKeys = 2
 
-var webKeyRe = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{32,256}$`)
+// textKeyRe is a secret used as text that sits in a list (this one and
+// PASSWORD_PEPPERS).
+var textKeyRe = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{32,256}$`)
 
 // WebKeyList returns the keys of RATE_LIMIT_WEB_KEYS (none when unset).
 func (r RateLimit) WebKeyList() []string {
@@ -53,7 +55,7 @@ func (r *RateLimit) validate(c Common) error {
 	seen := make(map[string]bool, len(keys))
 	for i, k := range keys {
 		switch {
-		case !webKeyRe.MatchString(k):
+		case !textKeyRe.MatchString(k):
 			errs = append(errs, fmt.Errorf("RATE_LIMIT_WEB_KEYS: key %d must be 32–256 characters of [A-Za-z0-9._~+/=-]", i+1))
 		case seen[k]:
 			errs = append(errs, fmt.Errorf("RATE_LIMIT_WEB_KEYS: key %d is listed twice", i+1))

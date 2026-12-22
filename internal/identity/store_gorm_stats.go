@@ -45,3 +45,25 @@ func (s gormStore) UserStats(ctx context.Context, from, to, now time.Time) (User
 	}
 	return st, nil
 }
+
+// PasswordsByPepper implements StatsStore. The pepper is the last parameter
+// of the PHC string (platform/passwd).
+//
+// cross-org: platform-wide account counts (identity owns no org-scoped row).
+func (s gormStore) PasswordsByPepper(ctx context.Context) (map[string]int, error) {
+	var rows []struct {
+		Pepper string
+		N      int
+	}
+	err := db.Conn(ctx, s.orm).Raw(`SELECT coalesce(substring(password_hash from '^[$]argon2id[$]v=[0-9]+[$][^$]*,pepper=([A-Za-z0-9.-]+)[$]'), '') AS pepper,
+	        count(*) AS n
+	   FROM users WHERE password_hash IS NOT NULL GROUP BY 1`).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("identity: passwords by pepper: %w", err)
+	}
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.Pepper] = r.N
+	}
+	return out, nil
+}

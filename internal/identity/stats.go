@@ -42,6 +42,10 @@ type StatsStore interface {
 	// UserStats returns the figures over every account; the student
 	// verifications count at now.
 	UserStats(ctx context.Context, from, to, now time.Time) (UserStats, error)
+	// PasswordsByPepper counts the accounts with a password by the ID of the
+	// pepper its hash names ("" for none): how far a rotation got (BE-313,
+	// `koro keys status`).
+	PasswordsByPepper(ctx context.Context) (map[string]int, error)
 }
 
 var _ UserStatistics = (*service)(nil)

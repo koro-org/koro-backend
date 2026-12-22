@@ -19,6 +19,36 @@ func TestStatsStore_Contract_Mem(t *testing.T) {
 // contract checks what its own rows add.
 func statsContract(t *testing.T, newWorld func(t *testing.T) eduWorld) {
 	t.Helper()
+	t.Run("passwords by pepper", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		s, ctx := w.s, t.Context()
+		before, err := s.PasswordsByPepper(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const params, rest = "$argon2id$v=19$m=19456,t=2,p=1", "$c2FsdHNhbHRzYWx0c2FsdA$a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U"
+		for address, hash := range map[string]string{
+			"pepper-a@example.test": params + rest, "pepper-b@example.test": params + ",pepper=p2" + rest,
+			"pepper-c@example.test": params + ",pepper=p2" + rest, "pepper-d@example.test": params + ",pepper=2027.a-1" + rest,
+			"pepper-e@example.test": "",
+		} {
+			u := contractUser(address)
+			u.PasswordHash = hash
+			if err := s.InsertUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		after, err := s.PasswordsByPepper(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]int{"": 1, "p2": 2, "2027.a-1": 1} {
+			if got := after[id] - before[id]; got != want {
+				t.Errorf("pepper %q: +%d accounts, want +%d", id, got, want)
+			}
+		}
+	})
 	t.Run("user stats", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)

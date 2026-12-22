@@ -8,9 +8,16 @@
 //   - Pepper: the password is NFKC-normalized and mixed with HMAC-SHA256
 //     under a ≥ 32-byte pepper that lives outside the database (Docker
 //     secret PASSWORD_PEPPER). This also bounds the argon2 input length.
+//   - Pepper rotation (BE-313): a hash names the pepper it was made with as
+//     a fourth parameter, …,p=1,pepper=p2$…; one without the parameter was
+//     made with the pepper that has no ID. New hashes use the active pepper,
+//     every other configured pepper still verifies, and needsRehash moves a
+//     hash to the active pepper at the next sign-in. Without its pepper a
+//     hash is of no use (ErrUnknownPepper): the account sets a new password.
 //   - A semaphore limits concurrent computations (each needs 19 MiB).
 //   - VerifyDummy burns the same time for unknown users, so response timing
-//     does not reveal which e-mail addresses exist.
+//     does not reveal which e-mail addresses exist. A hash whose pepper is
+//     gone costs the same comparison before ErrUnknownPepper.
 //
 // Password policy (length, breached list, lockout) belongs to identity.
 // The package is a leaf (standard library, golang.org/x/crypto, x/text).
@@ -25,6 +32,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -57,27 +65,87 @@ const (
 var (
 	ErrInvalidHash = errors.New("passwd: invalid hash encoding")
 	ErrConfig      = errors.New("passwd: invalid configuration")
+	// ErrUnknownPepper: the hash names a pepper that is not configured (any
+	// more). Nobody can tell whether the password is right.
+	ErrUnknownPepper = errors.New("passwd: the pepper of the hash is not configured")
 )
 
 var b64 = base64.RawStdEncoding.Strict()
 
-// Hasher hashes and verifies passwords. It is safe for concurrent use.
-type Hasher struct {
-	pepper []byte
-	sem    chan struct{}
-	dummy  string
+// Pepper is one pepper of a Hasher. ID is stored in the hashes made with it
+// and is no secret; "" is the pepper of the hashes that name none.
+type Pepper struct {
+	ID     string
+	Secret []byte
 }
 
-// New returns a Hasher. pepper must be at least MinPepperLen bytes and
-// maxConcurrent at least 1 (memory bound: maxConcurrent × 19 MiB).
+// pepperIDRe keeps an ID inside one PHC parameter value.
+var pepperIDRe = regexp.MustCompile(`^[A-Za-z0-9.-]{1,16}$`)
+
+// CheckPeppers reports what is wrong with a set of peppers and the ID of the
+// active one (New's rules, without building a Hasher). Errors name the IDs,
+// never a value.
+func CheckPeppers(peppers []Pepper, active string) error {
+	var errs []error
+	fail := func(id, what string) { errs = append(errs, fmt.Errorf("%w: %s %s", ErrConfig, pepperName(id), what)) }
+	found := false
+	for i, p := range peppers {
+		found = found || p.ID == active
+		if p.ID != "" && !pepperIDRe.MatchString(p.ID) {
+			fail(p.ID, "needs an ID of 1–16 characters of [A-Za-z0-9.-]")
+		}
+		if len(p.Secret) < MinPepperLen {
+			fail(p.ID, fmt.Sprintf("must be at least %d bytes", MinPepperLen))
+		}
+		for _, q := range peppers[:i] {
+			if q.ID == p.ID {
+				fail(p.ID, "is listed twice")
+			} else if subtle.ConstantTimeCompare(q.Secret, p.Secret) == 1 {
+				fail(p.ID, "has the value of "+pepperName(q.ID))
+			}
+		}
+	}
+	if !found {
+		fail(active, "is the active one but is not configured")
+	}
+	return errors.Join(errs...)
+}
+
+func pepperName(id string) string {
+	if id == "" {
+		return "the pepper without an ID"
+	}
+	return fmt.Sprintf("pepper %q", id)
+}
+
+// Hasher hashes and verifies passwords. It is safe for concurrent use.
+type Hasher struct {
+	peppers map[string][]byte // by ID
+	active  string            // the ID new hashes are made with
+	sem     chan struct{}
+	dummy   string
+}
+
+// New returns a Hasher with one pepper, which its hashes do not name.
+// pepper must be at least MinPepperLen bytes and maxConcurrent at least 1
+// (memory bound: maxConcurrent × 19 MiB).
 func New(pepper []byte, maxConcurrent int) (*Hasher, error) {
-	if len(pepper) < MinPepperLen {
-		return nil, fmt.Errorf("%w: pepper must be at least %d bytes", ErrConfig, MinPepperLen)
+	return NewRotating([]Pepper{{Secret: pepper}}, "", maxConcurrent)
+}
+
+// NewRotating returns a Hasher that verifies the hashes of every pepper and
+// makes new ones with the pepper active names (CheckPeppers).
+func NewRotating(peppers []Pepper, active string, maxConcurrent int) (*Hasher, error) {
+	if err := CheckPeppers(peppers, active); err != nil {
+		return nil, err
 	}
 	if maxConcurrent < 1 {
 		return nil, fmt.Errorf("%w: maxConcurrent must be at least 1", ErrConfig)
 	}
-	h := &Hasher{pepper: append([]byte(nil), pepper...), sem: make(chan struct{}, maxConcurrent)}
+	h := &Hasher{peppers: make(map[string][]byte, len(peppers)), active: active, sem: make(chan struct{}, maxConcurrent)}
+	for _, p := range peppers {
+		h.peppers[p.ID] = append([]byte(nil), p.Secret...)
+	}
 	dummy := make([]byte, SaltLen)
 	if _, err := rand.Read(dummy); err != nil {
 		return nil, fmt.Errorf("passwd: dummy: %w", err)
@@ -91,7 +159,7 @@ func New(pepper []byte, maxConcurrent int) (*Hasher, error) {
 }
 
 // Hash returns the PHC-encoded argon2id hash of pw with the current
-// parameters.
+// parameters and the active pepper.
 func (h *Hasher) Hash(ctx context.Context, pw string) (string, error) {
 	if err := h.acquire(ctx); err != nil {
 		return "", err
@@ -101,9 +169,10 @@ func (h *Hasher) Hash(ctx context.Context, pw string) (string, error) {
 }
 
 // Verify reports whether pw matches encoded. needsRehash is true when the
-// password matched but encoded uses other parameters than the current ones:
-// the caller then stores a fresh Hash. A malformed or out-of-bounds encoded
-// value returns ErrInvalidHash.
+// password matched but encoded uses other parameters or another pepper than
+// the current ones: the caller then stores a fresh Hash. A malformed or
+// out-of-bounds encoded value returns ErrInvalidHash; one whose pepper is not
+// configured ErrUnknownPepper, after the work of a comparison.
 func (h *Hasher) Verify(ctx context.Context, pw, encoded string) (ok, needsRehash bool, err error) {
 	p, err := parse(encoded)
 	if err != nil {
@@ -113,9 +182,16 @@ func (h *Hasher) Verify(ctx context.Context, pw, encoded string) (ok, needsRehas
 		return false, false, err
 	}
 	defer h.release()
-	got := argon2.IDKey(h.prehash(pw), p.salt, p.time, p.memory, p.threads, uint32(len(p.key))) //nolint:gosec // parse bounds the key to 64 bytes
+	pepper, known := h.peppers[p.pepper]
+	if !known {
+		pepper = h.peppers[h.active] // the result is thrown away
+	}
+	got := argon2.IDKey(prehash(pepper, pw), p.salt, p.time, p.memory, p.threads, uint32(len(p.key))) //nolint:gosec // parse bounds the key to 64 bytes
 	ok = subtle.ConstantTimeCompare(got, p.key) == 1
-	return ok, ok && !p.current(), nil
+	if !known {
+		return false, false, ErrUnknownPepper
+	}
+	return ok, ok && !h.current(p), nil
 }
 
 // VerifyDummy performs a verification against an internal hash with the
@@ -126,11 +202,18 @@ func (h *Hasher) VerifyDummy(ctx context.Context, pw string) error {
 	return err
 }
 
-// NeedsRehash reports whether encoded was produced with parameters other
-// than the current ones (or cannot be parsed).
-func NeedsRehash(encoded string) bool {
+// NeedsRehash reports whether encoded was produced with parameters or a
+// pepper other than the current ones (or cannot be parsed).
+func (h *Hasher) NeedsRehash(encoded string) bool {
 	p, err := parse(encoded)
-	return err != nil || !p.current()
+	return err != nil || !h.current(p)
+}
+
+// PepperID returns the ID of the pepper encoded was made with, "" for a hash
+// that names none.
+func PepperID(encoded string) (string, error) {
+	p, err := parse(encoded)
+	return p.pepper, err
 }
 
 func (h *Hasher) acquire(ctx context.Context) error {
@@ -148,8 +231,8 @@ func (h *Hasher) acquire(ctx context.Context) error {
 func (h *Hasher) release() { <-h.sem }
 
 // prehash = HMAC-SHA256(pepper, NFKC(pw)).
-func (h *Hasher) prehash(pw string) []byte {
-	m := hmac.New(sha256.New, h.pepper)
+func prehash(pepper []byte, pw string) []byte {
+	m := hmac.New(sha256.New, pepper)
 	m.Write([]byte(norm.NFKC.String(pw)))
 	return m.Sum(nil)
 }
@@ -159,24 +242,33 @@ func (h *Hasher) hashWith(pw string, memory, time uint32, threads uint8) (string
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("passwd: salt: %w", err)
 	}
-	key := argon2.IDKey(h.prehash(pw), salt, time, memory, threads, KeyLen)
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
-		argon2.Version, memory, time, threads, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
+	key := argon2.IDKey(prehash(h.peppers[h.active], pw), salt, time, memory, threads, KeyLen)
+	named := ""
+	if h.active != "" {
+		named = "," + pepperParam + "=" + h.active
+	}
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d%s$%s$%s",
+		argon2.Version, memory, time, threads, named, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
 }
+
+// pepperParam names the pepper among the PHC parameters.
+const pepperParam = "pepper"
 
 type params struct {
 	memory, time uint32
 	threads      uint8
+	pepper       string // the pepper's ID, "" when the hash names none
 	salt, key    []byte
 }
 
-func (p params) current() bool {
-	return p.memory == MemoryKiB && p.time == Time && p.threads == Threads &&
+// current reports whether p is what Hash writes now.
+func (h *Hasher) current(p params) bool {
+	return p.memory == MemoryKiB && p.time == Time && p.threads == Threads && p.pepper == h.active &&
 		len(p.salt) == SaltLen && len(p.key) == KeyLen
 }
 
 // parse reads a PHC argon2id string strictly: canonical numbers only, no
-// padding, parameters within bounds.
+// padding, parameters within bounds, a pepper last and only by a valid ID.
 func parse(encoded string) (params, error) {
 	var p params
 	parts := strings.Split(encoded, "$")
@@ -185,6 +277,14 @@ func parse(encoded string) (params, error) {
 		return p, ErrInvalidHash
 	}
 	fields := strings.Split(parts[3], ",")
+	pepper := ""
+	if len(fields) == 4 {
+		name, id, ok := strings.Cut(fields[3], "=")
+		if !ok || name != pepperParam || !pepperIDRe.MatchString(id) {
+			return p, ErrInvalidHash
+		}
+		fields, pepper = fields[:3], id
+	}
 	if len(fields) != 3 {
 		return p, ErrInvalidHash
 	}
@@ -209,5 +309,5 @@ func parse(encoded string) (params, error) {
 	if err != nil || len(key) < minKeyLen || len(key) > maxKeyLen {
 		return p, ErrInvalidHash
 	}
-	return params{memory: uint32(m), time: uint32(t), threads: uint8(th), salt: salt, key: key}, nil
+	return params{memory: uint32(m), time: uint32(t), threads: uint8(th), pepper: pepper, salt: salt, key: key}, nil
 }

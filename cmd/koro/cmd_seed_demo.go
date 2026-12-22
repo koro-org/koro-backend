@@ -19,7 +19,6 @@ import (
 	"koro/internal/platform/crypto"
 	"koro/internal/platform/db"
 	"koro/internal/platform/obs"
-	"koro/internal/platform/passwd"
 	"koro/internal/platform/storage"
 )
 
@@ -160,7 +159,7 @@ func buildDemoPlan(ctx context.Context, environ map[string]string, logw io.Write
 	}
 	var hash string
 	if password != "" {
-		h, err := passwd.New([]byte(cfg.Passwd.Pepper.Reveal()), cfg.Passwd.Concurrency)
+		h, err := passwordHasher(cfg.Passwd)
 		if err != nil {
 			return nil, nil, err
 		}

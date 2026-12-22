@@ -35,8 +35,10 @@ import (
 // targeted post is 503), c.notify.svc (the moderation notices, read at
 // call time), identity's store (the moderators in effect, 06 H-33; T-249)
 // and c.notify.platformAdmins (the fallback recipients), c.infra.queue
-// (the org moderation and report outcome notice tasks) and
-// c.infra.cfg.Feed (FEED_REVIEW_THRESHOLD, FEED_REPORT_HIDE_THRESHOLD).
+// (the org moderation and report outcome notice tasks),
+// c.infra.cfg.Feed (FEED_REVIEW_THRESHOLD, FEED_REPORT_HIDE_THRESHOLD) and
+// c.infra.cfg.Messaging (MESSAGING_CLUB_INQUIRIES_ENABLED: the report queue
+// says whether the inquiries are open).
 //
 // Provided, set in build: svc (feed.Posts for messaging), the feed KVKK
 // provider (posts.author_user_id; likes, saves, hides, follows, mutes;
@@ -79,6 +81,7 @@ func (w *feedWiring) build(c *container) error {
 		Idempotency: c.infra.idempotency, Clock: c.infra.clock, Log: c.infra.log.With("module", "feed"),
 		ReviewThreshold: c.infra.cfg.Feed.ReviewThreshold, ReportHideThreshold: c.infra.cfg.Feed.ReportHideThreshold,
 		Sender: feedSender{c: c}, Staff: feedStaff{c: c}, MessageParties: feedMessageParties{c: c},
+		ClubInquiries: c.infra.cfg.Messaging.ClubInquiriesEnabled,
 	}
 	if svc := c.outreach.svc; svc != nil {
 		d.Targeting = svc

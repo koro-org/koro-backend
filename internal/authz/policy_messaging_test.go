@@ -390,6 +390,9 @@ func TestMessagingPolicy_ClubInquiries(t *testing.T) {
 		a := persona(t, name)
 		a.MFAVerified = false
 		wantErr(t, authz.Can(ctx, a, authz.MessagingClubInquiryRead, r), authz.ErrMFARequired, false)
+		// The status read too: messaging answers it from this denial (BE-304).
+		r.Attrs = map[string]string{authz.AttrStatus: "", authz.AttrInquirySide: ""}
+		wantErr(t, authz.Can(ctx, a, authz.MessagingClubInquiryStatusRead, r), authz.ErrMFARequired, false)
 	}
 	// The expiry is the system's alone.
 	wantErr(t, authz.Can(ctx, authz.SystemActor("messaging.expire_club_inquiries"), authz.MessagingClubInquiryExpire, authz.Resource{}), nil, false)

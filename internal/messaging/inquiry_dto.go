@@ -7,9 +7,10 @@ import (
 )
 
 // ClubInquiryStatusDTO tells a panel whether the inquiries are open
-// (BE-289).
+// (BE-289) and whether the session lacks the MFA they need (BE-304).
 type ClubInquiryStatusDTO struct {
-	Enabled bool `json:"enabled" doc:"false: the feature is closed; every other club inquiry operation answers 404 and no entry point is shown"`
+	Enabled     bool `json:"enabled" doc:"false: the feature is closed; every other club inquiry operation answers 404 and no entry point is shown"`
+	MFARequired bool `json:"mfa_required,omitempty" doc:"true: the feature is open, but this session has not passed the multi-factor authentication the caller's role needs; every other club inquiry operation answers 403 authz.mfa_required until it does. Absent otherwise, also while the feature is closed"`
 }
 
 // ClubInquiryOrgDTO is a party of an inquiry: the organization's public

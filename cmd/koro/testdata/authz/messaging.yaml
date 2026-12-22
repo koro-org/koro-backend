@@ -421,7 +421,9 @@ operations:
     method: GET
     path: /api/v1/orgs/{org_id}/club-inquiry-status
     action: messaging.club_inquiry_status.read
-    note: answered whether the feature is open or closed (the k-flag pattern of getTalentStatus), to the panel roles of both sides
+    note: >-
+      answered whether the feature is open or closed (the k-flag pattern of getTalentStatus), to the panel roles of both
+      sides, without their MFA session too (BE-304; scenario club_inquiry_status_without_mfa)
     path_params: { org_id: company_a }
     expect: { anonymous: 401, company_member: 200, company_admin: 200, "@msg_not_company_a": 404, "@platform_staff": 403 }
     variants:

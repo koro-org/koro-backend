@@ -147,6 +147,14 @@ type InquiryLink struct {
 	Unread      int // the host's messages the company has not opened
 }
 
+// InquiryAccess is getClubInquiryStatus: whether the feature is open and, if
+// it is, whether this session must pass MFA before any other inquiry
+// operation answers it (BE-304). It carries nothing of the inquiries.
+type InquiryAccess struct {
+	Enabled     bool
+	MFARequired bool // only with Enabled
+}
+
 // ClubInquiries is the inquiry part of Service (BE-289): one method per use
 // case, the company's and the host's path through InquiryParty. While
 // Deps.ClubInquiries is false every method but InquiriesEnabled answers
@@ -155,8 +163,10 @@ type InquiryLink struct {
 type ClubInquiries interface {
 	// InquiriesEnabled is getClubInquiryStatus
 	// (messaging.club_inquiry_status.read): whether the feature is open, for
-	// the panels of both sides.
-	InquiriesEnabled(ctx context.Context, a authz.Actor, orgID uuid.UUID) (bool, error)
+	// the panels of both sides. The one inquiry use case that answers a
+	// role without its MFA (k-mfa), so that a panel tells a missing MFA
+	// from a closed feature (BE-304).
+	InquiriesEnabled(ctx context.Context, a authz.Actor, orgID uuid.UUID) (InquiryAccess, error)
 	// CreateInquiry is createClubInquiry (messaging.club_inquiry.create).
 	CreateInquiry(ctx context.Context, a authz.Actor, orgID uuid.UUID, in InquiryInput) (InquiryView, error)
 	// ListInquiries is listSentClubInquiries (messaging.club_inquiry.list_sent)
@@ -263,14 +273,20 @@ func (s *service) inquiryOf(ctx context.Context, a authz.Actor, act authz.Action
 	return q, o, authz.Can(ctx, a, act, p.resource(q, s.now()))
 }
 
-// InquiriesEnabled implements Service.
-func (s *service) InquiriesEnabled(ctx context.Context, a authz.Actor, orgID uuid.UUID) (bool, error) {
+// InquiriesEnabled implements Service. authz.ErrMFARequired is the one denial
+// it answers: Can returns it only to an actor who sees the organization and
+// holds a role of the action, when the MFA session is all that is missing
+// (BE-304). Every other denial stays (403 without the role, 404 for
+// outsiders).
+func (s *service) InquiriesEnabled(ctx context.Context, a authz.Actor, orgID uuid.UUID) (InquiryAccess, error) {
 	o := orgID
-	if err := authz.Can(ctx, a, authz.MessagingClubInquiryStatusRead, authz.Resource{Type: authz.TypeClubInquiry, OrgID: &o,
-		Attrs: map[string]string{authz.AttrStatus: "", authz.AttrInquirySide: ""}}); err != nil {
-		return false, err
+	err := authz.Can(ctx, a, authz.MessagingClubInquiryStatusRead, authz.Resource{Type: authz.TypeClubInquiry, OrgID: &o,
+		Attrs: map[string]string{authz.AttrStatus: "", authz.AttrInquirySide: ""}})
+	mfa := errors.Is(err, authz.ErrMFARequired)
+	if err != nil && !mfa {
+		return InquiryAccess{}, err
 	}
-	return s.d.ClubInquiries, nil
+	return InquiryAccess{Enabled: s.d.ClubInquiries, MFARequired: s.d.ClubInquiries && mfa}, nil
 }
 
 // CreateInquiry implements Service. Order: the gate → authz on the company's

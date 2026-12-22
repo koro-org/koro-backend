@@ -186,6 +186,8 @@ type AdminReportDTO struct {
 type AdminReportList struct {
 	Items      []AdminReportDTO `json:"items"`
 	NextCursor string           `json:"next_cursor,omitempty"`
+	// ClubInquiriesEnabled is the same on every page (BE-304).
+	ClubInquiriesEnabled bool `json:"club_inquiries_enabled" doc:"Whether the correspondence between organizations is open on this platform (getClubInquiryStatus). false: no new report of target_type club_inquiry_message can come, so the target_type filter need not offer it; one filed before the feature was closed stays in the queue"`
 }
 
 func optString(p *string) string {

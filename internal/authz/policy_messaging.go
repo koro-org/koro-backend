@@ -104,7 +104,10 @@ const (
 // see the surface and get 403 (no cell, not even break-glass, as the
 // pipeline's records: K11), everyone else 404. Whether the feature is open
 // is the service's gate, before this policy: 404 for everyone while it is
-// not (the k-flag pattern), but for the status read. A report on a message
+// not (the k-flag pattern), but for the status read. The status read is also
+// answered to a role that only lacks its MFA session (BE-304): Can still
+// returns ErrMFARequired for it, and the service turns that one denial into
+// the feature's state and nothing else. A report on a message
 // of an inquiry is read by the moderators under
 // messaging.message_report.read, like a conversation's (BE-292).
 func messagingPolicy() Policy {

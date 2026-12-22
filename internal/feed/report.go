@@ -59,10 +59,11 @@ type ReportQuery struct {
 }
 
 // ReportPage is a page of reports; Next is the keyset position
-// (created_at, id) of the next page.
+// (created_at, id) of the next page. ClubInquiries is Deps.ClubInquiries.
 type ReportPage struct {
-	Items []ReportView
-	Next  *After
+	Items         []ReportView
+	Next          *After
+	ClubInquiries bool
 }
 
 // ReportView is a report for the moderators. TargetName is the short name of
@@ -450,6 +451,7 @@ func (s *service) ListReports(ctx context.Context, a authz.Actor, q ReportQuery)
 	if err := s.nameReportedOrgs(ctx, p.Items); err != nil {
 		return ReportPage{}, err
 	}
+	p.ClubInquiries = s.d.ClubInquiries
 	return p, nil
 }
 

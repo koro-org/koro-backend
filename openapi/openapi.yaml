@@ -1555,6 +1555,9 @@ components:
     AdminReportList:
       additionalProperties: false
       properties:
+        club_inquiries_enabled:
+          description: "Whether the correspondence between organizations is open on this platform (getClubInquiryStatus). false: no new report of target_type club_inquiry_message can come, so the target_type filter need not offer it; one filed before the feature was closed stays in the queue"
+          type: boolean
         items:
           items:
             $ref: "#/components/schemas/AdminReportDTO"
@@ -1563,6 +1566,7 @@ components:
           type: string
       required:
         - items
+        - club_inquiries_enabled
       type: object
     AdminRevokeAccountInputBody:
       additionalProperties: false
@@ -4168,6 +4172,9 @@ components:
       properties:
         enabled:
           description: "false: the feature is closed; every other club inquiry operation answers 404 and no entry point is shown"
+          type: boolean
+        mfa_required:
+          description: "true: the feature is open, but this session has not passed the multi-factor authentication the caller's role needs; every other club inquiry operation answers 403 authz.mfa_required until it does. Absent otherwise, also while the feature is closed"
           type: boolean
       required:
         - enabled
@@ -40617,7 +40624,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/club-inquiry-status:
     get:
-      description: "Answered whether the feature is open or closed, so that a panel shows no entry point to a closed one: a company's recruiters and admins, a club's admins, a university's representatives and career staff."
+      description: "Answered whether the feature is open or closed, so that a panel shows no entry point to a closed one: a company's recruiters and admins, a club's admins, a university's representatives and career staff. A role that needs multi-factor authentication is answered without it (mfa_required) and learns nothing else."
       operationId: getClubInquiryStatus
       parameters:
         - description: The organization's ID (an unknown or malformed ID is 404)

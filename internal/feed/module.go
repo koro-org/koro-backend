@@ -293,6 +293,10 @@ type Deps struct {
 	// MessageParties names the sides of message reports (BE-183). nil → a
 	// message report is not decided on (503).
 	MessageParties MessageReportParties
+	// ClubInquiries is MESSAGING_CLUB_INQUIRIES_ENABLED, told to the
+	// readers of the report queue (BE-304); the queue itself does not
+	// depend on it.
+	ClubInquiries bool
 
 	// ReviewThreshold is FEED_REVIEW_THRESHOLD: the approved posts after
 	// which a new org publishes without review; 0 → DefaultReviewThreshold.

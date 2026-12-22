@@ -17,6 +17,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
+	"koro/internal/feed"
 	"koro/internal/identity"
 	"koro/internal/messaging"
 	"koro/internal/orgs"
@@ -405,8 +406,16 @@ func TestWire_ClubInquiriesClosedByDefault(t *testing.T) {
 			t.Fatal("no company_admin")
 		}
 		got, err := c.messaging.svc.InquiriesEnabled(t.Context(), admin.Actor, authztest.ID("company_a"))
-		if err != nil || got != on {
-			t.Fatalf("enabled = %v, %v; want %v", got, err, on)
+		if err != nil || got != (messaging.InquiryAccess{Enabled: on}) {
+			t.Fatalf("enabled = %+v, %v; want %v", got, err, on)
+		}
+		// The moderators' queue tells the same (BE-304).
+		mod, ok := authztest.Get("moderator")
+		if !ok {
+			t.Fatal("no moderator")
+		}
+		if p, err := c.feed.svc.ListReports(t.Context(), mod.Actor, feed.ReportQuery{}); err != nil || p.ClubInquiries != on {
+			t.Fatalf("the report queue says %v, %v; want %v", p.ClubInquiries, err, on)
 		}
 	}
 }

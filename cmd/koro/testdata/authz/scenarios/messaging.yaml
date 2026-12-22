@@ -153,9 +153,26 @@ scenarios:
       - { persona: company_member, operation: sendClubInquiryMessage, path_params: { inquiry_id: inquiry_accepted_a }, expect: 409,
           code: messaging.conversation_closed }
       - { persona: club_admin, operation: getReceivedClubInquiry, path_params: { inquiry_id: inquiry_accepted_a }, expect: 200 }
+  club_inquiry_status_without_mfa:
+    note: >-
+      BE-304 - the status read alone answers a k-mfa role (company admin, university rep) without its MFA session; the
+      counts and the lists do not, and nobody without the role gains an answer
+    config: { messaging_club_inquiries_enabled: true }
+    steps:
+      - { persona: company_admin, mfa: false, operation: getClubInquiryStatus, expect: 200 }
+      - { persona: university_rep, mfa: false, operation: getClubInquiryStatus, path_params: { org_id: uni_a }, expect: 200 }
+      - { persona: company_admin, mfa: false, operation: getClubInquiryCounts, path_params: { org_id: company_a }, expect: 403,
+          code: authz.mfa_required }
+      - { persona: company_admin, mfa: false, operation: listSentClubInquiries, path_params: { org_id: company_a }, expect: 403,
+          code: authz.mfa_required }
+      - { persona: other_company_member, mfa: false, operation: getClubInquiryStatus, expect: 404, code: not_found }
+      - { persona: club_member, mfa: false, operation: getClubInquiryStatus, path_params: { org_id: club_a }, expect: 403, code: forbidden }
+      - { persona: platform_admin, mfa: false, operation: getClubInquiryStatus, expect: 403, code: forbidden }
+      - { persona: moderator, mfa: false, operation: adminListReports, expect: 403, code: authz.mfa_required }
   club_inquiry_closed_by_default:
     note: BE-289, the default - the feature is closed for the company and the club alike; only the status answers
     steps:
       - { persona: company_admin, operation: createClubInquiry, expect: 404, code: not_found }
       - { persona: club_admin, operation: listReceivedClubInquiries, expect: 404, code: not_found }
       - { persona: company_admin, operation: getClubInquiryStatus, expect: 200 }
+      - { persona: company_admin, mfa: false, operation: getClubInquiryStatus, expect: 200 }

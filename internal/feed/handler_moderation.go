@@ -296,7 +296,8 @@ func (h handler) listReports(ctx context.Context, in *listReportsInput) (*report
 	if err != nil {
 		return nil, err
 	}
-	out := &reportListOutput{Body: AdminReportList{Items: make([]AdminReportDTO, len(p.Items))}}
+	out := &reportListOutput{Body: AdminReportList{Items: make([]AdminReportDTO, len(p.Items)),
+		ClubInquiriesEnabled: p.ClubInquiries}}
 	for i, v := range p.Items {
 		out.Body.Items[i] = toReportDTO(v)
 	}

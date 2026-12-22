@@ -28,7 +28,8 @@ func registerInquiries(api huma.API, h handler) {
 		OperationID: "getClubInquiryStatus", Method: http.MethodGet, Path: "/orgs/{org_id}/club-inquiry-status",
 		Summary: "Get whether companies may write to clubs and universities",
 		Description: "Answered whether the feature is open or closed, so that a panel shows no entry point to a closed one: " +
-			"a company's recruiters and admins, a club's admins, a university's representatives and career staff.",
+			"a company's recruiters and admins, a club's admins, a university's representatives and career staff. " +
+			"A role that needs multi-factor authentication is answered without it (mfa_required) and learns nothing else.",
 	}, op.Meta{Action: string(authz.MessagingClubInquiryStatusRead), Surface: op.SurfaceOrg}, h.inquiryStatus)
 
 	op.Register(api, "messaging", huma.Operation{
@@ -176,11 +177,11 @@ func (h handler) inquiryStatus(ctx context.Context, in *inquiryStatusInput) (*in
 	if err != nil {
 		return nil, err
 	}
-	on, err := h.svc.InquiriesEnabled(ctx, a, httpx.ParseID(in.OrgID))
+	st, err := h.svc.InquiriesEnabled(ctx, a, httpx.ParseID(in.OrgID))
 	if err != nil {
 		return nil, err
 	}
-	return &inquiryStatusOutput{Body: ClubInquiryStatusDTO{Enabled: on}}, nil
+	return &inquiryStatusOutput{Body: ClubInquiryStatusDTO(st)}, nil
 }
 
 // ---- getClubInquiryCounts

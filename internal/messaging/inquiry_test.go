@@ -605,8 +605,8 @@ func TestInquiry_Access(t *testing.T) {
 			t.Errorf("status for %s: %v, want %v", persona, err, want)
 		}
 	}
-	if on, err := e.svc.InquiriesEnabled(ctx, actor(t, "club_admin"), e.clubA); err != nil || !on {
-		t.Errorf("status for club_a's admin = %v, %v", on, err)
+	if on, err := e.svc.InquiriesEnabled(ctx, actor(t, "club_admin"), e.clubA); err != nil || on != (messaging.InquiryAccess{Enabled: true}) {
+		t.Errorf("status for club_a's admin = %+v, %v", on, err)
 	}
 	if _, err := e.svc.InquiriesEnabled(ctx, actor(t, "club_member"), e.clubA); !errors.Is(err, forbidden) {
 		t.Errorf("status for club_a's plain member: %v", err)
@@ -670,8 +670,8 @@ func TestInquiry_ClosedFeature(t *testing.T) {
 		}
 	}
 	for persona, org := range map[string]uuid.UUID{"company_member": e.companyA, "club_admin": e.clubA, "university_rep": e.uniA} {
-		if on, err := e.svc.InquiriesEnabled(ctx, actor(t, persona), org); err != nil || on {
-			t.Errorf("status for %s = %v, %v; want false", persona, on, err)
+		if on, err := e.svc.InquiriesEnabled(ctx, actor(t, persona), org); err != nil || on != (messaging.InquiryAccess{}) {
+			t.Errorf("status for %s = %+v, %v; want closed", persona, on, err)
 		}
 	}
 	if _, err := e.svc.InquiryFacts(ctx, accepted); !errors.Is(err, messaging.ErrNotFound) {

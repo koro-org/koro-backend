@@ -2257,6 +2257,7 @@ components:
         last_name:
           type: string
         mfa_enabled:
+          description: TOTP is on
           type: boolean
         signup_persona:
           description: The role chosen at sign-up (BE-190)
@@ -2267,6 +2268,9 @@ components:
             - club
             - platform
           type: string
+        sms_mfa_enabled:
+          description: The SMS second step is on (its number is not shown)
+          type: boolean
         status:
           enum:
             - pending_email
@@ -2282,6 +2286,7 @@ components:
         - status
         - signup_persona
         - mfa_enabled
+        - sms_mfa_enabled
         - created_at
       type: object
     AdminVerifyAccountInputBody:
@@ -11004,6 +11009,9 @@ components:
           type: array
         mfa_enabled:
           type: boolean
+        mfa_required_by_role:
+          description: "A role of the caller requires TOTP: disableTotp answers 409 identity.mfa_required_by_role and enableSmsMfa 409 identity.sms_mfa_not_allowed, so offer neither. It does not say that TOTP is on (mfa_enabled)"
+          type: boolean
         phone:
           $ref: "#/components/schemas/PhoneDTO"
           description: The verified mobile number, masked (BE-172); absent without one
@@ -11042,6 +11050,7 @@ components:
         - signup_persona
         - signup_details_unconfirmed
         - mfa_enabled
+        - mfa_required_by_role
         - is_minor
         - birth_date_required
         - student
@@ -35006,7 +35015,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/me:
     get:
-      description: capabilities are menu hints, not authorization decisions.
+      description: capabilities and mfa_required_by_role are menu hints, not authorization decisions.
       operationId: getMe
       responses:
         "200":

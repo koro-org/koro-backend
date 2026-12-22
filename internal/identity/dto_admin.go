@@ -49,7 +49,8 @@ type AdminUserSummaryDTO struct {
 	LastName      string     `json:"last_name,omitempty"`
 	Status        string     `json:"status" enum:"pending_email,active,suspended,erased"`
 	SignupPersona string     `json:"signup_persona" enum:"student,company,university,club,platform" doc:"The role chosen at sign-up (BE-190)"`
-	MFAEnabled    bool       `json:"mfa_enabled"`
+	MFAEnabled    bool       `json:"mfa_enabled" doc:"TOTP is on"`
+	SMSMFAEnabled bool       `json:"sms_mfa_enabled" doc:"The SMS second step is on (its number is not shown)"`
 	CreatedAt     time.Time  `json:"created_at"`
 	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
 }
@@ -166,10 +167,11 @@ func toRoleDTO(a RoleAssignment, u UserSummary) PlatformRoleAssignmentDTO {
 	}
 }
 
-func toAdminSummaryDTO(u User) AdminUserSummaryDTO {
+func toAdminSummaryDTO(u AdminUserRow) AdminUserSummaryDTO {
 	return AdminUserSummaryDTO{
 		UserID: u.ID.String(), Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Status: string(u.Status),
-		SignupPersona: string(u.Persona), MFAEnabled: u.MFAEnabled, CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt,
+		SignupPersona: string(u.Persona), MFAEnabled: u.MFAEnabled, SMSMFAEnabled: u.SMSMFAEnabled,
+		CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt,
 	}
 }
 

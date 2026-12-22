@@ -87,6 +87,7 @@ type MeDTO struct {
 	SignupPersona     string          `json:"signup_persona" enum:"student,company,university,club,platform"`
 	SignupUnconfirmed bool            `json:"signup_details_unconfirmed" doc:"true: a mailed link opened this account, so the names and signup_persona may have been typed by somebody else. Once the terms of use are accepted (terms.acceptance_required), show them for correction and confirmation (updateMe confirm_signup_details ends it)"`
 	MFAEnabled        bool            `json:"mfa_enabled"`
+	MFARequiredByRole bool            `json:"mfa_required_by_role" doc:"A role of the caller requires TOTP: disableTotp answers 409 identity.mfa_required_by_role and enableSmsMfa 409 identity.sms_mfa_not_allowed, so offer neither. It does not say that TOTP is on (mfa_enabled)"`
 	EmailVerifiedAt   *time.Time      `json:"email_verified_at,omitempty"`
 	BirthDate         string          `json:"birth_date,omitempty" format:"date"`
 	IsMinor           bool            `json:"is_minor" doc:"The protections of users under 18 apply: under 18, or a student whose birth date is unknown"`
@@ -103,7 +104,8 @@ type MeDTO struct {
 func toMeDTO(m Me) MeDTO {
 	d := MeDTO{
 		UserID: m.UserID.String(), Email: m.Email, FirstName: m.FirstName, LastName: m.LastName, Locale: m.Locale,
-		SignupPersona: string(m.Persona), SignupUnconfirmed: m.DetailsUnconfirmed, MFAEnabled: m.MFAEnabled, EmailVerifiedAt: m.EmailVerifiedAt, IsMinor: m.IsMinor,
+		SignupPersona: string(m.Persona), SignupUnconfirmed: m.DetailsUnconfirmed, MFAEnabled: m.MFAEnabled,
+		MFARequiredByRole: m.MFARequiredByRole, EmailVerifiedAt: m.EmailVerifiedAt, IsMinor: m.IsMinor,
 		BirthDateRequired: m.BirthDateRequired,
 		Student:           StudentDTO{Status: string(m.StudentStatus)},
 		Memberships:       make([]MembershipDTO, 0, len(m.Memberships)), PlatformRoles: make([]string, 0, len(m.PlatformRoles)),

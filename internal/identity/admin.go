@@ -48,8 +48,15 @@ type AdminUserQuery struct {
 
 // AdminUserPage is one page of accounts, newest first.
 type AdminUserPage struct {
-	Items []User
+	Items []AdminUserRow
 	More  bool
+}
+
+// AdminUserRow is one account of the search with its SMS second step.
+type AdminUserRow struct {
+	User
+	// SMSMFAEnabled is AdminUser.SMSMFAEnabled.
+	SMSMFAEnabled bool
 }
 
 // AdminUser is the platform staff view of an account (04 §V.5 AdminUserDTO:
@@ -141,7 +148,11 @@ func (s *service) SearchUsers(ctx context.Context, a authz.Actor, q AdminUserQue
 	if err != nil {
 		return AdminUserPage{}, err
 	}
-	items, more := page.Cut(rows, search.Limit-1)
+	users, more := page.Cut(rows, search.Limit-1)
+	items, err := s.adminRows(ctx, users)
+	if err != nil {
+		return AdminUserPage{}, err
+	}
 	found := make([]string, len(items))
 	for i, u := range items {
 		found[i] = u.ID.String()
@@ -165,6 +176,24 @@ func (s *service) SearchUsers(ctx context.Context, a authz.Actor, q AdminUserQue
 		return AdminUserPage{}, err
 	}
 	return AdminUserPage{Items: items, More: more}, nil
+}
+
+// adminRows completes a page of the search with the SMS second steps, read
+// in one query for the whole page.
+func (s *service) adminRows(ctx context.Context, users []User) ([]AdminUserRow, error) {
+	ids := make([]uuid.UUID, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	on, err := s.phones().UsersWithSMSMFA(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AdminUserRow, len(users))
+	for i, u := range users {
+		out[i] = AdminUserRow{User: u, SMSMFAEnabled: slices.Contains(on, u.ID)}
+	}
+	return out, nil
 }
 
 // AdminUser implements Service (adminGetUser).

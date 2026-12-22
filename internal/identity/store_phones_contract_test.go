@@ -3,6 +3,7 @@ package identity_test
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -66,6 +67,16 @@ func phoneContract(t *testing.T, s identity.Store) {
 	}
 	if err := s.PutPhone(ctx, identity.Phone{UserID: v.ID, Number: n1, VerifiedAt: at}); err != nil {
 		t.Fatalf("the freed number: %v", err)
+	}
+	// u has the second step on, v only a number.
+	if ids, err := s.UsersWithSMSMFA(ctx, []uuid.UUID{v.ID, u.ID, uuid.NewV7()}); err != nil || !slices.Equal(ids, []uuid.UUID{u.ID}) {
+		t.Fatalf("UsersWithSMSMFA = %v, %v; want only %v", ids, err, u.ID)
+	}
+	if ids, err := s.UsersWithSMSMFA(ctx, []uuid.UUID{v.ID}); err != nil || len(ids) != 0 {
+		t.Fatalf("UsersWithSMSMFA of a number without the step = %v, %v", ids, err)
+	}
+	if ids, err := s.UsersWithSMSMFA(ctx, nil); err != nil || len(ids) != 0 {
+		t.Fatalf("UsersWithSMSMFA(nil) = %v, %v", ids, err)
 	}
 	// The password reset by SMS: on and off, stored by PutPhone as given, never
 	// next to the SMS second step.

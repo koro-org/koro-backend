@@ -161,7 +161,7 @@ func Register(api huma.API, svc Service) {
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "getMe", Method: http.MethodGet, Path: "/me",
-		Summary: "My account", Description: "capabilities are menu hints, not authorization decisions.",
+		Summary: "My account", Description: "capabilities and mfa_required_by_role are menu hints, not authorization decisions.",
 	}, op.Meta{Action: string(authz.IdentityAccountReadOwn), Surface: op.SurfaceSelf}, h.getMe)
 
 	op.Register(api, "identity", huma.Operation{

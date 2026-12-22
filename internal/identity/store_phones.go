@@ -87,6 +87,9 @@ type phoneStore interface {
 	Phone(ctx context.Context, userID uuid.UUID) (p Phone, found bool, err error)
 	// PhoneOwner returns the account holding number; found=false when none.
 	PhoneOwner(ctx context.Context, number string) (userID uuid.UUID, found bool, err error)
+	// UsersWithSMSMFA returns the users among userIDs whose SMS second step
+	// is on, in no particular order.
+	UsersWithSMSMFA(ctx context.Context, userIDs []uuid.UUID) ([]uuid.UUID, error)
 	// PutPhone stores the verified number of p.UserID, replacing an earlier
 	// one (number, verified_at, sms_mfa_enabled_at and sms_reset_enabled_at
 	// as given). ErrPhoneTaken when another account holds the number;

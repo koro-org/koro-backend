@@ -808,6 +808,19 @@ func TestWire_AdminMFAOverHTTP(t *testing.T) {
 		if strings.Contains(fmt.Sprint(body), number[3:]) {
 			t.Fatal("the summary shows the number")
 		}
+		// The search gives the same two values (BE-315).
+		email, _ := body["email"].(string)
+		code, body = do(http.MethodPost, "/api/v1/admin/users/search", tok, `{"q":"`+email+`"}`)
+		items, _ := body["items"].([]any)
+		if code != http.StatusOK || len(items) != 1 {
+			t.Fatalf("search = %d %v", code, body)
+		}
+		if row, _ := items[0].(map[string]any); row["mfa_enabled"] != want[0] || row["sms_mfa_enabled"] != want[1] {
+			t.Fatalf("second steps in the search = %v, %v; want %v", row["mfa_enabled"], row["sms_mfa_enabled"], want)
+		}
+		if strings.Contains(fmt.Sprint(body), number[3:]) {
+			t.Fatal("the search shows the number")
+		}
 	}
 	// A new sign-in takes two steps; the password step opens nothing.
 	code, body = do(http.MethodPost, "/api/v1/auth/sessions", "", login)
@@ -823,7 +836,10 @@ func TestWire_AdminMFAOverHTTP(t *testing.T) {
 	if code, _ = do(http.MethodGet, "/api/v1/admin/platform-roles", body["token"].(string), ""); code != http.StatusOK {
 		t.Fatalf("admin call with the MFA session = %d", code)
 	}
-	// TOTP cannot be turned off while the role is held (k1).
+	// TOTP cannot be turned off while the role is held (k1), and getMe says so.
+	if code, body = do(http.MethodGet, "/api/v1/me", tok, ""); code != http.StatusOK || body["mfa_required_by_role"] != true {
+		t.Fatalf("getMe = %d, mfa_required_by_role %v", code, body["mfa_required_by_role"])
+	}
 	if code, body = do(http.MethodPost, "/api/v1/me/mfa/totp/disable", tok, `{"reauth":{"totp_code":"000000"}}`); code != http.StatusConflict ||
 		body["code"] != "identity.mfa_required_by_role" {
 		t.Fatalf("disable = %d %v", code, body)

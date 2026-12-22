@@ -29,8 +29,11 @@ type Me struct {
 	// be corrected, until the owner confirms them (MePatch.ConfirmDetails).
 	DetailsUnconfirmed bool
 	MFAEnabled         bool
-	EmailVerifiedAt    *time.Time
-	BirthDate          *civil.Date
+	// MFARequiredByRole: a role of the caller keeps TOTP on (k1) and refuses
+	// the SMS second step (k-sms): mfaRoleHeld, the rule behind both 409s.
+	MFARequiredByRole bool
+	EmailVerifiedAt   *time.Time
+	BirthDate         *civil.Date
 	// IsMinor: the minor protections apply (MinorProtected: under 18, or a
 	// student whose birth date is unknown).
 	IsMinor bool
@@ -105,7 +108,10 @@ func (s *service) me(ctx context.Context, u User, a authz.Actor) (Me, error) {
 	}
 	return Me{
 		UserID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Locale: u.Locale,
-		Persona: u.Persona, DetailsUnconfirmed: u.detailsUnconfirmed(), MFAEnabled: u.MFAEnabled, EmailVerifiedAt: u.EmailVerifiedAt, BirthDate: u.clone().BirthDate,
+		Persona: u.Persona, DetailsUnconfirmed: u.detailsUnconfirmed(), MFAEnabled: u.MFAEnabled,
+		// The actor was resolved on this request from the sources requiresMFA
+		// reads again: getMe, on every screen, needs no second look.
+		MFARequiredByRole: mfaRoleHeld(a.PlatformRoles, a.Memberships), EmailVerifiedAt: u.EmailVerifiedAt, BirthDate: u.clone().BirthDate,
 		IsMinor: a.IsMinor, BirthDateRequired: student && u.BirthDate == nil, StudentStatus: a.StudentStatus, UniversityID: a.UniversityID,
 		UniversityName: s.universityName(ctx, a.UniversityID),
 		Memberships:    slices.Clone(a.Memberships), PlatformRoles: slices.Clone(a.PlatformRoles),

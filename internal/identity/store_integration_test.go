@@ -450,6 +450,49 @@ func TestMFA_OnPostgres(t *testing.T) {
 	}
 }
 
+// TestAdminSearchUsers_QueryCountOnPostgres (BE-315): the SMS second steps
+// of a page are one query, however many accounts it has.
+func TestAdminSearchUsers_QueryCountOnPostgres(t *testing.T) {
+	t.Parallel()
+	p := newPGIdentity(t)
+	svc := p.build(t, nil)
+	store := identity.NewGormStore(p.d.ORM)
+	sup := p.pgUser(t, store, "count-sup@koro.test", authz.PlatformSupport)
+	on := p.pgUser(t, store, "count-sms@example.com")
+	now := p.clk.Now()
+	if err := store.PutPhone(t.Context(), identity.Phone{UserID: on.UserID, Number: "+905550000315", VerifiedAt: now, SMSMFAEnabledAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"count-a@example.com", "count-b@example.com", "count-c@example.com"} {
+		p.pgUser(t, store, m)
+	}
+	search := func(q identity.AdminUserQuery) (identity.AdminUserPage, int) {
+		t.Helper()
+		qc := testutil.NewQueryCounter()
+		res, err := svc.SearchUsers(qc.Context(t.Context()), sup, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, qc.Count()
+	}
+	one, single := search(identity.AdminUserQuery{Q: "count-sms@example.com"})
+	if len(one.Items) != 1 || !one.Items[0].SMSMFAEnabled {
+		t.Fatalf("by e-mail: %+v", one.Items)
+	}
+	many, page := search(identity.AdminUserQuery{Q: "pg user"})
+	if len(many.Items) != 5 {
+		t.Fatalf("by name: %d accounts, want 5", len(many.Items))
+	}
+	for _, r := range many.Items {
+		if r.SMSMFAEnabled != (r.ID == on.UserID) {
+			t.Errorf("%s: sms = %v", r.Email, r.SMSMFAEnabled)
+		}
+	}
+	if page != single {
+		t.Fatalf("a page of %d accounts ran %d statements, one account %d", len(many.Items), page, single)
+	}
+}
+
 // TestAccountActions_FourEyesOnPostgres is 06 H-47 over PostgreSQL: the
 // suspension of a privileged holder waits for a second platform_admin, and
 // the CHECKs of privileged_account_actions hold.

@@ -41,6 +41,19 @@ func (m *MemStore) PhoneOwner(_ context.Context, number string) (uuid.UUID, bool
 	return uuid.Nil(), false, nil
 }
 
+// UsersWithSMSMFA implements Store.
+func (m *MemStore) UsersWithSMSMFA(_ context.Context, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []uuid.UUID
+	for id, p := range m.phones {
+		if p.SMSMFAEnabledAt != nil && slices.Contains(userIDs, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 // PutPhone implements Store.
 func (m *MemStore) PutPhone(_ context.Context, p Phone) error {
 	m.mu.Lock()

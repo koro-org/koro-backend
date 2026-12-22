@@ -85,6 +85,22 @@ func (s gormStore) PhoneOwner(ctx context.Context, number string) (uuid.UUID, bo
 	return r.UserID, true, nil
 }
 
+// UsersWithSMSMFA implements Store (user_phones primary key).
+//
+// cross-org: a phone number belongs to a user, not an org.
+func (s gormStore) UsersWithSMSMFA(ctx context.Context, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	var out []uuid.UUID
+	err := db.Conn(ctx, s.orm).Model(&phoneRow{}).Where("user_id IN ? AND sms_mfa_enabled_at IS NOT NULL", userIDs).
+		Pluck("user_id", &out).Error
+	if err != nil {
+		return nil, fmt.Errorf("identity: users with the SMS second step: %w", err)
+	}
+	return out, nil
+}
+
 // PutPhone implements Store: an upsert on user_id (created_at stays).
 //
 // cross-org: a phone number belongs to a user, not an org.

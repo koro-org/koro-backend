@@ -1030,12 +1030,16 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (feed.Store, world)
 		}
 	})
 
-	t.Run("post report authors: the author org and author of a post report's post, none once it is gone (BE-194)", func(t *testing.T) {
+	t.Run("reported posts: the author org, author and title of a post report's post, none once it is gone (BE-194, BE-300)", func(t *testing.T) {
 		t.Parallel()
 		s, w := newStore(t)
 		ctx := t.Context()
 		org, by, u := w.org(t, feed.AuthorClub), w.user(t), w.user(t)
-		p := insert(t, s, publishedAt(post(org, feed.AuthorClub, by), pub0))
+		titled := publishedAt(post(org, feed.AuthorClub, by), pub0)
+		titled.Title = new("Bahar şenliği")
+		p, untitled := insert(t, s, titled), publishedAt(post(org, feed.AuthorClub, by), pub0)
+		untitled.Title = nil
+		q := insert(t, s, untitled)
 		draft := insert(t, s, post(org, feed.AuthorClub, by))
 		file := func(tt feed.TargetType, target uuid.UUID) uuid.UUID {
 			t.Helper()
@@ -1046,16 +1050,17 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (feed.Store, world)
 			}
 			return r.ID
 		}
-		rp, ro, gone := file(feed.TargetPost, p.ID), file(feed.TargetOrg, org), file(feed.TargetPost, draft.ID)
+		rp, rq, ro, gone := file(feed.TargetPost, p.ID), file(feed.TargetPost, q.ID), file(feed.TargetOrg, org), file(feed.TargetPost, draft.ID)
 		if err := s.DeletePost(ctx, org, draft.ID); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.PostReportAuthors(ctx, []uuid.UUID{rp, ro, gone, uuid.NewV7()})
-		if err != nil || len(got) != 1 || got[rp] != (feed.PostAuthor{OrgID: org, UserID: by}) {
-			t.Fatalf("PostReportAuthors = %+v, %v", got, err)
+		got, err := s.ReportedPosts(ctx, []uuid.UUID{rp, rq, ro, gone, uuid.NewV7()})
+		if err != nil || len(got) != 2 || got[rp] != (feed.ReportedPost{OrgID: org, AuthorUserID: by, Title: "Bahar şenliği"}) ||
+			got[rq] != (feed.ReportedPost{OrgID: org, AuthorUserID: by}) {
+			t.Fatalf("ReportedPosts = %+v, %v", got, err)
 		}
-		if got, err := s.PostReportAuthors(ctx, nil); err != nil || len(got) != 0 {
-			t.Fatalf("PostReportAuthors(none) = %+v, %v", got, err)
+		if got, err := s.ReportedPosts(ctx, nil); err != nil || len(got) != 0 {
+			t.Fatalf("ReportedPosts(none) = %+v, %v", got, err)
 		}
 	})
 

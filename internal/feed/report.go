@@ -65,11 +65,15 @@ type ReportPage struct {
 	Next  *After
 }
 
-// ReportView is a report for the moderators. Target summarises what was
-// reported (adminGetReport only; nil in lists and when the target is gone).
+// ReportView is a report for the moderators. TargetName is the short name of
+// a reported post (its title) or org (its name) as it is now, "" for an
+// untitled post, a target that is gone and every message report (BE-300).
+// Target summarises what was reported (adminGetReport only; nil in lists
+// and when the target is gone).
 type ReportView struct {
-	Report Report
-	Target *TargetSummary
+	Report     Report
+	TargetName string
+	Target     *TargetSummary
 }
 
 // TargetSummary is the reported post or org as a moderator sees it. A
@@ -296,6 +300,7 @@ type reportParty struct {
 	OrgID     uuid.UUID
 	HostOrgID uuid.UUID // the second org of a reported inquiry (BE-292)
 	UserID    uuid.UUID
+	PostTitle string // the reported post's title, read with its author (BE-300)
 }
 
 // reportParties returns the parties of the reports among rows: an org
@@ -316,12 +321,12 @@ func (s *service) reportParties(ctx context.Context, rows []Report) (map[uuid.UU
 		}
 	}
 	if len(posts) > 0 {
-		authors, err := s.reports().PostReportAuthors(ctx, posts)
+		reported, err := s.reports().ReportedPosts(ctx, posts)
 		if err != nil {
 			return nil, err
 		}
-		for id, w := range authors {
-			out[id] = reportParty{OrgID: w.OrgID, UserID: w.UserID}
+		for id, p := range reported {
+			out[id] = reportParty{OrgID: p.OrgID, UserID: p.AuthorUserID, PostTitle: p.Title}
 		}
 	}
 	if len(messages) > 0 {
@@ -434,8 +439,46 @@ func (s *service) autoHide(ctx context.Context, postID uuid.UUID) error {
 
 // ListReports implements Service (feed.report.list). A report the caller
 // has a stake in is left out of the page (BE-183, BE-194): a page may hold
-// fewer items than its limit, even none, with a next position.
+// fewer items than its limit, even none, with a next position. The post and
+// org reports of the page name their target (BE-300): the caller may read
+// each of them (feed.report.read), whose view shows the same name.
 func (s *service) ListReports(ctx context.Context, a authz.Actor, q ReportQuery) (ReportPage, error) {
+	p, err := s.reportPage(ctx, a, q)
+	if err != nil {
+		return ReportPage{}, err
+	}
+	if err := s.nameReportedOrgs(ctx, p.Items); err != nil {
+		return ReportPage{}, err
+	}
+	return p, nil
+}
+
+// nameReportedOrgs sets the name of the reported org of each org report
+// among vs (one read for all); an org that is gone leaves it "".
+func (s *service) nameReportedOrgs(ctx context.Context, vs []ReportView) error {
+	var ids []uuid.UUID
+	for _, v := range vs {
+		if v.Report.TargetType == TargetOrg {
+			ids = append(ids, v.Report.TargetID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	os, err := s.d.Orgs.GetMany(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i, v := range vs {
+		if v.Report.TargetType == TargetOrg {
+			vs[i].TargetName = os[v.Report.TargetID].Name
+		}
+	}
+	return nil
+}
+
+// reportPage is ListReports without the names of the reported orgs.
+func (s *service) reportPage(ctx context.Context, a authz.Actor, q ReportQuery) (ReportPage, error) {
 	if err := authz.Can(ctx, a, authz.FeedReportList, adminSurface); err != nil {
 		return ReportPage{}, err
 	}
@@ -462,7 +505,7 @@ func (s *service) ListReports(ctx context.Context, a authz.Actor, q ReportQuery)
 		if err != nil {
 			return ReportPage{}, err
 		}
-		out.Items = append(out.Items, ReportView{Report: r})
+		out.Items = append(out.Items, ReportView{Report: r, TargetName: parties[r.ID].PostTitle})
 	}
 	return out, nil
 }
@@ -484,7 +527,7 @@ var _ ReportQueue = (*service)(nil)
 func (s *service) OldestReport(ctx context.Context, a authz.Actor) (*time.Time, error) {
 	q := ReportQuery{Filter: ReportFilter{Statuses: []ReportStatus{ReportOpen, ReportInReview}}}
 	for {
-		p, err := s.ListReports(ctx, a, q)
+		p, err := s.reportPage(ctx, a, q)
 		if err != nil {
 			return nil, err
 		}
@@ -523,7 +566,7 @@ func (s *service) reportView(ctx context.Context, r Report) (ReportView, error) 
 		return ReportView{Report: r}, nil
 	}
 	t := &TargetSummary{Type: r.TargetType}
-	orgID := r.TargetID
+	orgID, name := r.TargetID, ""
 	if r.TargetType == TargetPost {
 		p, err := s.posts().GetPost(ctx, r.TargetID)
 		switch {
@@ -532,7 +575,7 @@ func (s *service) reportView(ctx context.Context, r Report) (ReportView, error) 
 		case err != nil:
 			return ReportView{}, err
 		}
-		t.Post, orgID = &p, p.OrgID
+		t.Post, orgID, name = &p, p.OrgID, optString(p.Title)
 		if err := s.reportedMedia(ctx, t); err != nil {
 			return ReportView{}, err
 		}
@@ -556,11 +599,12 @@ func (s *service) reportView(ctx context.Context, r Report) (ReportView, error) 
 		return ReportView{}, err
 	}
 	if r.TargetType == TargetOrg {
+		name = o.Name
 		if err := s.reportedOrg(ctx, t, r); err != nil {
 			return ReportView{}, err
 		}
 	}
-	return ReportView{Report: r, Target: t}, nil
+	return ReportView{Report: r, TargetName: name, Target: t}, nil
 }
 
 // reportedMedia adds the images of the reported post t.Post: the ones it

@@ -55,6 +55,7 @@ func registerModeration(api huma.API, h handler) {
 		OperationID: "adminListReports", Method: http.MethodGet, Path: "/admin/reports",
 		Summary: "List content reports",
 		Description: "The moderation queue: oldest first (sort=-created_at: newest first). The reporter's identity is shown here. " +
+			"A report on a post or an organization names its target (target_name); a message report never does. " +
 			"A report the caller has a stake in (" + reportStake + ") is left out: a page may hold " +
 			"fewer items than its limit, even none, and still have a next page.",
 	}, op.Meta{Action: string(authz.FeedReportList), Surface: op.SurfaceAdmin}, h.listReports)

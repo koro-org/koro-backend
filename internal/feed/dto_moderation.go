@@ -170,6 +170,7 @@ type AdminReportDTO struct {
 	ReporterUserID string           `json:"reporter_user_id" doc:"Shown on the admin report endpoints only, never to the reported organization"`
 	TargetType     string           `json:"target_type" enum:"post,org,message,club_inquiry_message" doc:"message: a conversation message (BE-162b), reported by a party of its conversation; its messages are read with adminGetReportedMessages. club_inquiry_message: a message of a company's inquiry to a club or university (BE-292), reported by a member of the other side; read with adminGetReportedInquiry"`
 	TargetID       string           `json:"target_id"`
+	TargetName     string           `json:"target_name,omitempty" doc:"The reported post's title or the reported organization's name as it is now (BE-300), whatever its status (hidden, removed, suspended, closed). Absent for a post without a title, for a target that no longer exists, and always for a message report (message, club_inquiry_message): neither its content nor anybody's name is given here"`
 	Reason         string           `json:"reason" enum:"spam,harassment,hate,sexual,scam_or_misleading_job,copyright,privacy,other"`
 	Details        string           `json:"details,omitempty"`
 	Status         string           `json:"status" enum:"open,in_review,actioned,dismissed"`
@@ -205,7 +206,7 @@ func toReportDTO(v ReportView) AdminReportDTO {
 	r := v.Report
 	d := AdminReportDTO{
 		ReportID: r.ID.String(), ReporterUserID: r.ReporterUserID.String(), TargetType: string(r.TargetType),
-		TargetID: r.TargetID.String(), Reason: string(r.Reason), Details: optString(r.Details), Status: string(r.Status),
+		TargetID: r.TargetID.String(), TargetName: v.TargetName, Reason: string(r.Reason), Details: optString(r.Details), Status: string(r.Status),
 		AssignedTo: idText(r.AssignedTo), ResolutionNote: optString(r.ResolutionNote), ResolvedAt: r.ResolvedAt,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}

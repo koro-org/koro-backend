@@ -186,18 +186,18 @@ func (s *MemStore) OpenReporters(_ context.Context, t TargetType, targetID uuid.
 	return len(seen), nil
 }
 
-// PostReportAuthors implements Store.
-func (s *MemStore) PostReportAuthors(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]PostAuthor, error) {
+// ReportedPosts implements Store.
+func (s *MemStore) ReportedPosts(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]ReportedPost, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := map[uuid.UUID]PostAuthor{}
+	out := map[uuid.UUID]ReportedPost{}
 	for _, id := range ids {
 		r, ok := s.reports[id]
 		if !ok || r.TargetType != TargetPost {
 			continue
 		}
 		if p, ok := s.posts[r.TargetID]; ok {
-			out[id] = PostAuthor{OrgID: p.OrgID, UserID: p.AuthorUserID}
+			out[id] = ReportedPost{OrgID: p.OrgID, AuthorUserID: p.AuthorUserID, Title: optString(p.Title)}
 		}
 	}
 	return out, nil

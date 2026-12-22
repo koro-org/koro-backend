@@ -1528,6 +1528,9 @@ components:
           description: adminGetReport and adminResolveReport only; absent for a message report (adminGetReportedMessages or adminGetReportedInquiry, with a justification)
         target_id:
           type: string
+        target_name:
+          description: "The reported post's title or the reported organization's name as it is now (BE-300), whatever its status (hidden, removed, suspended, closed). Absent for a post without a title, for a target that no longer exists, and always for a message report (message, club_inquiry_message): neither its content nor anybody's name is given here"
+          type: string
         target_type:
           description: "message: a conversation message (BE-162b), reported by a party of its conversation; its messages are read with adminGetReportedMessages. club_inquiry_message: a message of a company's inquiry to a club or university (BE-292), reported by a member of the other side; read with adminGetReportedInquiry"
           enum:
@@ -29661,7 +29664,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/admin/reports:
     get:
-      description: "The moderation queue: oldest first (sort=-created_at: newest first). The reporter's identity is shown here. A report the caller has a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student; a side of the reported inquiry: a member of its company, club or university, the message's writer) is left out: a page may hold fewer items than its limit, even none, and still have a next page."
+      description: "The moderation queue: oldest first (sort=-created_at: newest first). The reporter's identity is shown here. A report on a post or an organization names its target (target_name); a message report never does. A report the caller has a stake in (its reporter; a current member of the reported organization or of the reported post's author organization; the post's author; a side of the reported conversation: a member of its company, its student; a side of the reported inquiry: a member of its company, club or university, the message's writer) is left out: a page may hold fewer items than its limit, even none, and still have a next page."
       operationId: adminListReports
       parameters:
         - description: Page size

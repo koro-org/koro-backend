@@ -33,10 +33,11 @@ type reportStore interface {
 	// OpenReporters counts the users with an open report on the target (one
 	// open report per user and target: the distinct reporters).
 	OpenReporters(ctx context.Context, t TargetType, targetID uuid.UUID) (int, error)
-	// PostReportAuthors returns the author of the reported post of each post
-	// report among ids (BE-194: who has a stake in the report). Another
-	// target's report, and a report whose post is gone, is absent.
-	PostReportAuthors(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]PostAuthor, error)
+	// ReportedPosts returns the reported post of each post report among ids,
+	// as it is now: its author (BE-194: who has a stake in the report) and
+	// its title (BE-300: the queue's row). Another target's report, and a
+	// report whose post is gone, is absent.
+	ReportedPosts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]ReportedPost, error)
 	// ReportsOf returns every report filed by userID, oldest first (KVKK
 	// export).
 	ReportsOf(ctx context.Context, userID uuid.UUID) ([]Report, error)
@@ -53,9 +54,11 @@ type ReportFilter struct {
 	Newest     bool           // newest first (sort=-created_at)
 }
 
-// PostAuthor is who wrote a post: the org it speaks for and the user who
-// wrote it for the org.
-type PostAuthor struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
+// ReportedPost is what the queue needs of a reported post: the org it speaks
+// for, the user who wrote it for the org (for the stake only, never shown)
+// and its title ("" without one).
+type ReportedPost struct {
+	OrgID        uuid.UUID
+	AuthorUserID uuid.UUID
+	Title        string
 }

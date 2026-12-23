@@ -229,7 +229,7 @@ func TestPepperRotation_Retired(t *testing.T) {
 	if n := len(e.audit.of(string(authz.IdentitySessionCreate))) - records; n != 0 {
 		t.Errorf("%d records of the refused sign-in, want none", n)
 	}
-	problemtest.WantErr(t, e.svc.RequestEmailChange(t.Context(), a, "yeni@example.com", identity.ReauthProof{Password: goodPassword}),
+	problemtest.WantErr(t, e.svc.RequestEmailChange(t.Context(), a, "yeni@example.com", identity.ReauthProof{Password: goodPassword}, ""),
 		identity.ErrReauthFailed)
 	if !strings.Contains(logs.String(), "needs a password reset") {
 		t.Error("no log line tells the operator")

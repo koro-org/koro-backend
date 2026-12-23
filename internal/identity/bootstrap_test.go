@@ -177,7 +177,7 @@ func TestBootstrapAdmin_ExistingAccountNeedsApproval(t *testing.T) {
 	b := newBootstrapper(t, e)
 	existing := e.activeUser(t, "can@koro.test")
 	res, a := e.login(t, "can@koro.test", identity.ClientWeb)
-	if err := e.svc.RequestEmailChange(ctx, a, "can.yeni@koro.test", identity.ReauthProof{Password: goodPassword}); err != nil {
+	if err := e.svc.RequestEmailChange(ctx, a, "can.yeni@koro.test", identity.ReauthProof{Password: goodPassword}, ""); err != nil {
 		t.Fatal(err)
 	}
 	change := e.lastToken(t, "identity.email_change")

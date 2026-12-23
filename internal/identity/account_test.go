@@ -128,7 +128,7 @@ func TestChangePassword_ReauthMissing_403(t *testing.T) {
 	problemtest.WantErr(t, err, identity.ErrReauthRequired)
 	wantStatus(t, err, http.StatusForbidden)
 	// The same proof is required by e-mail change.
-	problemtest.WantErr(t, e.svc.RequestEmailChange(t.Context(), a, "new@example.com", identity.ReauthProof{}), identity.ErrReauthRequired)
+	problemtest.WantErr(t, e.svc.RequestEmailChange(t.Context(), a, "new@example.com", identity.ReauthProof{}, ""), identity.ErrReauthRequired)
 }
 
 func TestChangePassword_ReauthWrong_403AndRateLimited(t *testing.T) {
@@ -187,7 +187,7 @@ func TestEmailChange_NotifiesOldAddress(t *testing.T) {
 	ctx := t.Context()
 	u := e.activeUser(t, "old@example.com")
 	_, a := e.login(t, "old@example.com", identity.ClientWeb)
-	if err := e.svc.RequestEmailChange(ctx, a, "New@Example.com", identity.ReauthProof{Password: goodPassword}); err != nil {
+	if err := e.svc.RequestEmailChange(ctx, a, "New@Example.com", identity.ReauthProof{Password: goodPassword}, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.runNotices(t)
@@ -214,7 +214,7 @@ func TestEmailChange_NotifiesOldAddress(t *testing.T) {
 	// An address of another account is answered alike (202) and gets nothing.
 	e.activeUser(t, "taken@example.com")
 	before := len(e.out.Events())
-	if err := e.svc.RequestEmailChange(ctx, a, "taken@example.com", identity.ReauthProof{Password: goodPassword}); err != nil {
+	if err := e.svc.RequestEmailChange(ctx, a, "taken@example.com", identity.ReauthProof{Password: goodPassword}, ""); err != nil {
 		t.Fatalf("taken address = %v, want nil (202)", err)
 	}
 	if len(e.out.Events()) != before {

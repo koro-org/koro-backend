@@ -66,9 +66,9 @@ func smsCodeTTL(p SMSPurpose) time.Duration {
 // there and nowhere else. It is a hash, so a row holds no challenge ID.
 //
 //   - sign-in (SMSLogin): the challenge (challengeRef);
-//   - a new number and a change of the second step (SMSPhoneVerify,
-//     SMSPhoneChange): the session of the request (sessionRef). It keeps its
-//     ID when its token is renewed;
+//   - a new number and a security change (SMSPhoneVerify, SMSPhoneChange):
+//     the session of the request (sessionRef). It keeps its ID when its token
+//     is renewed;
 //   - password reset (SMSPasswordReset): nothing (noRef). The request and the
 //     confirmation are anonymous and share only the address.
 type smsRef []byte

@@ -224,7 +224,7 @@ func TestPasswordPaths_PastRequestDeadline_503NoLockout(t *testing.T) {
 			}},
 		{name: "requestEmailChange reauth", late: "verify", action: authz.IdentityEmailChangeRequest,
 			call: func(t *testing.T, o *overload) error {
-				return o.svc.RequestEmailChange(request(t), o.a, "new-"+o.u.Email, identity.ReauthProof{Password: goodPassword})
+				return o.svc.RequestEmailChange(request(t), o.a, "new-"+o.u.Email, identity.ReauthProof{Password: goodPassword}, "")
 			}},
 		{name: "createSession", late: "verify", action: authz.IdentitySessionCreate,
 			call: func(t *testing.T, o *overload) error {

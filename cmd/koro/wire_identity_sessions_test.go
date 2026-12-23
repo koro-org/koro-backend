@@ -116,13 +116,18 @@ type sessionsHTTP struct {
 	logs *bytes.Buffer
 }
 
-func newSessionsHTTP(t *testing.T) *sessionsHTTP {
+// newSessionsHTTP builds the container's API; setup may install middleware
+// before the routes.
+func newSessionsHTTP(t *testing.T, setup ...func(c *container, app *httpx.App)) *sessionsHTTP {
 	t.Helper()
 	e := newActorEnv(t)
 	logs := &bytes.Buffer{}
 	app, err := httpx.New(httpx.Deps{Log: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Actors: e.c.actors})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range setup {
+		f(e.c, app)
 	}
 	e.c.registerRoutes(app.V1)
 	return &sessionsHTTP{actorEnv: e, t: t, u: e.user(t, nil), app: app, logs: logs}

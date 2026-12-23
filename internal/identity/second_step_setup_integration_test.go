@@ -151,6 +151,65 @@ func TestSecondStepSetup_Postgres(t *testing.T) {
 	})
 }
 
+// TestSecurityChangeCode_Postgres (BE-318): with the SMS step on, the code of
+// the current number goes with the change of the password or of the e-mail
+// address and stays when the transaction does not commit, on PostgreSQL.
+func TestSecurityChangeCode_Postgres(t *testing.T) {
+	t.Parallel()
+	const (
+		unusedSMS   = `SELECT count(*) FROM sms_codes WHERE id = $1 AND consumed_at IS NULL`
+		openChanges = `SELECT count(*) FROM email_tokens WHERE user_id = $1 AND purpose = 'email_change' AND consumed_at IS NULL`
+		failures    = `SELECT failed_login_count FROM users WHERE id = $1`
+	)
+	for name, tc := range map[string]struct {
+		change func(ctx context.Context, svc identity.Service, a authz.Actor, phoneCode string) error
+		// done counts the change: 1 once it is written.
+		done func(t *testing.T, s *pgSessions) int
+	}{
+		"password": {
+			func(ctx context.Context, svc identity.Service, a authz.Actor, phoneCode string) error {
+				return svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword, PhoneCode: phoneCode})
+			},
+			func(t *testing.T, s *pgSessions) int {
+				return s.count(t, `SELECT count(*) FROM sessions WHERE id = $1 AND revoke_reason = 'password_change'`, s.b.SessionID)
+			},
+		},
+		"e-mail address": {
+			func(ctx context.Context, svc identity.Service, a authz.Actor, phoneCode string) error {
+				return svc.RequestEmailChange(ctx, a, "pg-new@example.com", pwProof, phoneCode)
+			},
+			func(t *testing.T, s *pgSessions) int { return s.count(t, openChanges, s.a.UserID) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newPGSessions(t)
+			ctx := t.Context()
+			s.exec(t, `UPDATE user_phones SET sms_mfa_enabled_at = now() WHERE user_id = $1`, s.a.UserID)
+			s.exec(t, `UPDATE users SET failed_login_count = 2 WHERE id = $1`, s.a.UserID)
+			code := s.putChangeCode(t, s.a)
+			if err := tc.change(ctx, s.svc, s.a, ""); !errors.Is(err, identity.ErrPhoneCodeRequired) {
+				t.Fatalf("without the code = %v", err)
+			}
+
+			failing := s.build(t, nil, func(d *identity.Deps) { d.Audit = noAudit{} })
+			if err := tc.change(ctx, failing, s.a, "123456"); !errors.Is(err, errAuditDown) {
+				t.Fatalf("a change that is not committed = %v", err)
+			}
+			if n, left := s.count(t, unusedSMS, code), s.count(t, failures, s.a.UserID); n != 1 || left != 2 || tc.done(t, s) != 0 {
+				t.Fatalf("after the rollback: %d unused codes, %d failures, %d changes; want 1, 2 and 0", n, left, tc.done(t, s))
+			}
+
+			if err := tc.change(ctx, s.svc, s.a, "123456"); err != nil {
+				t.Fatalf("the same code: %v", err)
+			}
+			if n, left := s.count(t, unusedSMS, code), s.count(t, failures, s.a.UserID); n != 0 || left != 0 || tc.done(t, s) != 1 {
+				t.Fatalf("after the change: %d unused codes, %d failures, %d changes; want 0, 0 and 1", n, left, tc.done(t, s))
+			}
+		})
+	}
+}
+
 // byTOTP is the proof of an account with the app on: its code now. A step
 // serves once, so the clock moves on between two proofs.
 func (s *pgChange) byTOTP(t *testing.T) identity.ReauthProof {

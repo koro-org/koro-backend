@@ -46,8 +46,8 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		Description: "reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and " +
 			"returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code " +
 			"is 422 identity.invalid_mfa_code; 409 identity.mfa_not_enrolled when there is no enrollment to confirm, or " +
-			"another one replaced the one whose code this is. " + phoneCodeDoc + " The code stays usable when the call fails " +
-			"for another reason, so one SMS is enough for the setup. " + renewedSessionDoc,
+			"another one replaced the one whose code this is. " + phoneCodeDoc + " One SMS is enough for the setup. " +
+			renewedSessionDoc,
 	}, op.Meta{Action: string(authz.IdentityMfaConfirm), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.confirmTOTP)
 

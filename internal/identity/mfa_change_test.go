@@ -650,7 +650,7 @@ func TestTOTPChange_EndsProofsOfTheOldApp(t *testing.T) {
 	t.Parallel()
 	for name, op := range map[string]func(e *reauthEnv, a authz.Actor, p identity.ReauthProof) error{
 		"requestEmailChange": func(e *reauthEnv, a authz.Actor, p identity.ReauthProof) error {
-			return e.svc.RequestEmailChange(context.Background(), a, "new@example.com", p)
+			return e.svc.RequestEmailChange(context.Background(), a, "new@example.com", p, "")
 		},
 		"another start": func(e *reauthEnv, a authz.Actor, p identity.ReauthProof) error {
 			_, err := e.svc.StartTOTPChange(context.Background(), a, p)

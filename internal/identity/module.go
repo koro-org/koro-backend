@@ -230,8 +230,8 @@ type Service interface {
 	// ChangePassword is changeMyPassword (R): the other sessions close.
 	ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) error
 	// RequestEmailChange is requestEmailChange (R): a token to the new
-	// address, a notice to the old one.
-	RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof) error
+	// address, a notice to the old one. phoneCode as in StartPhoneVerification.
+	RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof, phoneCode string) error
 	// ConfirmEmailChange is confirmEmailChange.
 	ConfirmEmailChange(ctx context.Context, a authz.Actor, token string) error
 	// Me is getMe.
@@ -273,12 +273,13 @@ type Service interface {
 	RegenerateRecoveryCodes(ctx context.Context, a authz.Actor, proof ReauthProof) (RecoveryCodes, SessionRenewal, error)
 
 	// SendPhoneChangeCode is sendPhoneChangeCode (R; BE-186): a code by SMS
-	// to the current number for a change of the second step.
+	// to the current number for a security change.
 	SendPhoneChangeCode(ctx context.Context, a authz.Actor, proof ReauthProof) (SMSCodeSent, error)
 	// StartPhoneVerification is startPhoneVerification (R; BE-172): a code
 	// by SMS to the number (202 whether or not another account holds it).
 	// phoneCode is the code of the current number, when the change asks for
-	// one (BE-186; also RemovePhone, DisableSMSMFA and ConfirmTOTP).
+	// one (BE-186; also RemovePhone, DisableSMSMFA, ConfirmTOTP, ChangePassword
+	// and RequestEmailChange).
 	StartPhoneVerification(ctx context.Context, a authz.Actor, phone string, proof ReauthProof, phoneCode string) (SMSCodeSent, error)
 	// ConfirmPhoneVerification is confirmPhoneVerification: the code makes
 	// its number the caller's. The renewal is zero unless the number replaced

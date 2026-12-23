@@ -116,7 +116,7 @@ func TestTOTP_ReplaySameCode_Rejected(t *testing.T) {
 	// last used one: refused too.
 	problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now().Add(-30*time.Second))), identity.ErrInvalidMFACode)
 	// The same code as a re-authentication proof: refused as well.
-	err = e.svc.RequestEmailChange(ctx, a, "new@example.com", identity.ReauthProof{TOTPCode: c})
+	err = e.svc.RequestEmailChange(ctx, a, "new@example.com", identity.ReauthProof{TOTPCode: c}, "")
 	problemtest.WantErr(t, err, identity.ErrReauthFailed)
 	// Two steps out of tolerance: refused.
 	problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now().Add(90*time.Second))), identity.ErrInvalidMFACode)
@@ -229,7 +229,7 @@ func TestRecoveryCode_SingleUse(t *testing.T) {
 	}
 	// Recovery codes are not a re-authentication proof (03 §6.2).
 	_, a := e.loginMFA(t, "recovery@example.com", codes[2])
-	err = e.svc.RequestEmailChange(ctx, a, "x@example.com", identity.ReauthProof{TOTPCode: codes[3]})
+	err = e.svc.RequestEmailChange(ctx, a, "x@example.com", identity.ReauthProof{TOTPCode: codes[3]}, "")
 	problemtest.WantErr(t, err, identity.ErrReauthFailed)
 }
 
@@ -398,9 +398,9 @@ func TestReauth_TOTPPathForMFAUsers(t *testing.T) {
 	u, a, secret, _ := e.mfaUser(t, "reauth-mfa@example.com")
 
 	// An MFA account proves itself with TOTP: the password alone is no proof.
-	problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "n1@example.com", identity.ReauthProof{Password: goodPassword}), identity.ErrReauthRequired)
-	problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "n1@example.com", identity.ReauthProof{TOTPCode: "123456"}), identity.ErrReauthFailed)
-	if err := e.svc.RequestEmailChange(ctx, a, "n1@example.com", identity.ReauthProof{TOTPCode: e.nextCode(t, secret)}); err != nil {
+	problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "n1@example.com", identity.ReauthProof{Password: goodPassword}, ""), identity.ErrReauthRequired)
+	problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "n1@example.com", identity.ReauthProof{TOTPCode: "123456"}, ""), identity.ErrReauthFailed)
+	if err := e.svc.RequestEmailChange(ctx, a, "n1@example.com", identity.ReauthProof{TOTPCode: e.nextCode(t, secret)}, ""); err != nil {
 		t.Fatalf("totp proof: %v", err)
 	}
 	ev := e.audit.of(string(authz.IdentityEmailChangeRequest))

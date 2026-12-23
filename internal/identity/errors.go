@@ -168,9 +168,9 @@ var (
 	// is on (BE-186).
 	ErrSMSResetNotAllowed = problem.New(problem.Conflict, "identity.sms_reset_not_allowed", "Password reset by SMS is not available for this account")
 	// ErrPhoneCodeRequired: the SMS second step is on and the proof is the
-	// password: a change of the second step (the number, the step, a new
-	// authenticator app) also takes the code of sendPhoneChangeCode (BE-186,
-	// BE-314).
+	// password: a security change (the number, the step, a new authenticator
+	// app, the password, the e-mail address) also takes the code of
+	// sendPhoneChangeCode (BE-186, BE-314, BE-318).
 	ErrPhoneCodeRequired = problem.New(problem.Forbidden, "identity.phone_code_required", "A code sent to your current number is required")
 	// ErrPhoneCodeNotRequired: sendPhoneChangeCode without a reason: the SMS
 	// second step is off or the proof is a TOTP code (BE-186).

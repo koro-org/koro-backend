@@ -75,7 +75,7 @@ func TestSetPassword_ClosesEveryResetProof(t *testing.T) {
 			}
 			moveTo := func(a authz.Actor, address, password string) string {
 				t.Helper()
-				if err := e.svc.RequestEmailChange(t.Context(), a, address, identity.ReauthProof{Password: password}); err != nil {
+				if err := e.svc.RequestEmailChange(t.Context(), a, address, identity.ReauthProof{Password: password}, ""); err != nil {
 					t.Fatal(err)
 				}
 				return e.lastToken(t, "identity.email_change")
@@ -180,7 +180,7 @@ func TestConfirmEmailChange_ClosesEveryResetProof(t *testing.T) {
 	}
 	code, before := lastSMSCode(t, f, testPhone), link(oldMail)
 
-	if err := e.svc.RequestEmailChange(ctx, a, newMail, pwProof); err != nil {
+	if err := e.svc.RequestEmailChange(ctx, a, newMail, pwProof, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.ConfirmEmailChange(ctx, authz.Anonymous(), e.lastToken(t, "identity.email_change")); err != nil {

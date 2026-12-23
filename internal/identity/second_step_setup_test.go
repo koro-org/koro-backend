@@ -31,8 +31,9 @@ import (
 // BE-314: what a change of the second step asks for, which request may renew
 // a session, and what clears the lockout counter.
 
-// txStore remembers the transaction in which codes were spent and the
-// authenticator was confirmed, and can fail the insert of a session.
+// txStore remembers the transaction in which codes were spent, e-mail links
+// closed and the authenticator was confirmed, and can fail the insert of a
+// session.
 type txStore struct {
 	*spyStore
 	mu        sync.Mutex
@@ -66,6 +67,11 @@ func (s *txStore) UseRecoveryCode(ctx context.Context, userID uuid.UUID, hash []
 func (s *txStore) ConfirmTOTP(ctx context.Context, userID uuid.UUID, secretEnc []byte, step int64, at time.Time) (bool, error) {
 	s.saw(ctx, "TOTP")
 	return s.spyStore.ConfirmTOTP(ctx, userID, secretEnc, step, at)
+}
+
+func (s *txStore) CloseOpenTokens(ctx context.Context, userID uuid.UUID, purpose identity.TokenPurpose, at time.Time) error {
+	s.saw(ctx, "e-mail links")
+	return s.spyStore.CloseOpenTokens(ctx, userID, purpose, at)
 }
 
 func (s *txStore) InsertSession(ctx context.Context, x identity.Session) error {
@@ -199,6 +205,12 @@ func TestSecondStep_StepTurnedOnMeanwhile(t *testing.T) {
 		"number removed": func(ctx context.Context, e *reauthEnv, a authz.Actor, _ string) error {
 			return renewErr(e.svc.RemovePhone(ctx, a, pwProof, ""))
 		},
+		"password": func(ctx context.Context, e *reauthEnv, a authz.Actor, _ string) error {
+			return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword})
+		},
+		"e-mail address": func(ctx context.Context, e *reauthEnv, a authz.Actor, _ string) error {
+			return e.svc.RequestEmailChange(ctx, a, "new.ada@example.com", pwProof, "")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -211,7 +223,7 @@ func TestSecondStep_StepTurnedOnMeanwhile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tasks := len(e.q.Tasks())
+			tasks, before := len(e.q.Tasks()), e.accountState(t, u.ID)
 			e.lock.armAfter(1, func() { // the first lock accepts the proof, the second writes
 				now := e.clk.Now()
 				if ok, err := e.store.SetSMSMFA(ctx, u.ID, &now); !ok || err != nil {
@@ -223,6 +235,9 @@ func TestSecondStep_StepTurnedOnMeanwhile(t *testing.T) {
 			sec, _, _ := e.store.TOTP(ctx, u.ID)
 			if !found || p.SMSMFAEnabledAt == nil || p.Number != testPhone || sec.ConfirmedAt != nil || len(e.q.Tasks()) != tasks {
 				t.Fatalf("after the refusal: phone %+v, TOTP confirmed %v, %d new tasks", p, sec.ConfirmedAt, len(e.q.Tasks())-tasks)
+			}
+			if e.accountState(t, u.ID) != before {
+				t.Fatal("the refused change wrote the password, a link or a session")
 			}
 		})
 	}
@@ -381,11 +396,16 @@ func TestLockout_CodesAddUpUnderTheSMSStep(t *testing.T) {
 			_, r, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), pwProof, code)
 			return renewErr(r, err)
 		},
+		func(code string) error {
+			return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword, PhoneCode: code})
+		},
+		func(code string) error {
+			return e.svc.RequestEmailChange(ctx, a, "new.lock@example.com", pwProof, code)
+		},
 	}
 	passwordAlone := map[string]func() error{
 		"sendPhoneChangeCode":   func() error { _, err := e.svc.SendPhoneChangeCode(ctx, a, pwProof); return err },
 		"revokeMyOtherSessions": func() error { return e.svc.RevokeMyOtherSessions(ctx, a, pwProof) },
-		"requestEmailChange":    func() error { return e.svc.RequestEmailChange(ctx, a, "new.lock@example.com", pwProof) },
 		"another module": func() error {
 			p, err := e.svc.Verify(ctx, u.ID, pwProof)
 			if err != nil {
@@ -394,14 +414,9 @@ func TestLockout_CodesAddUpUnderTheSMSStep(t *testing.T) {
 			denied := audit.Event{Action: string(authz.PaymentsRefundApprove), ResourceType: authz.TypeRefund}.By(a)
 			return p.DeniedAs(e.audit, nil, denied).WithTx(ctx, e.tx, func(context.Context) error { return nil })
 		},
-		"changeMyPassword": func() error {
-			if err := e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword}); err != nil {
-				return err
-			}
-			return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: otherPassword, NewPassword: goodPassword})
-		},
 	}
-	for i, try := range tries {
+	const lock = 5 // failures that lock the account
+	for i, try := range tries[:lock-1] {
 		problemtest.WantErr(t, try(wrong), identity.ErrInvalidSMSCode)
 		if n := e.failures(t, u.ID); n != i+1 {
 			t.Fatalf("%d failures after %d wrong codes", n, i+1)
@@ -411,16 +426,18 @@ func TestLockout_CodesAddUpUnderTheSMSStep(t *testing.T) {
 		if err := op(); err != nil {
 			t.Fatalf("%s = %v", name, err)
 		}
-		if n := e.failures(t, u.ID); n != len(tries) {
-			t.Fatalf("%s left %d failures, want %d", name, n, len(tries))
+		if n := e.failures(t, u.ID); n != lock-1 {
+			t.Fatalf("%s left %d failures, want %d", name, n, lock-1)
 		}
 	}
-	problemtest.WantErr(t, tries[0](wrong), identity.ErrInvalidSMSCode) // the fifth
+	problemtest.WantErr(t, tries[lock-1](wrong), identity.ErrInvalidSMSCode)
 	cur, _ := e.store.User(ctx, u.ID)
 	if cur.LockedUntil == nil {
 		t.Fatalf("no lock after %d wrong codes", cur.FailedLogins)
 	}
-	problemtest.WantErr(t, tries[0](wrong), problem.ErrRateLimited)
+	for _, try := range tries {
+		problemtest.WantErr(t, try(wrong), problem.ErrRateLimited)
+	}
 
 	// The right code clears them.
 	e.clk.Advance(2 * time.Hour) // past the lock and the limits of the SMS
@@ -701,7 +718,7 @@ func TestRequestEmailChange_SameForEveryAddress(t *testing.T) {
 			e.activeUser(t, "bora@example.com")
 			e.activeUser(t, "ada@example.com")
 			_, a := e.login(t, "ada@example.com", identity.ClientWeb)
-			if err := e.svc.RequestEmailChange(ctx, a, "earlier@example.com", pwProof); err != nil {
+			if err := e.svc.RequestEmailChange(ctx, a, "earlier@example.com", pwProof, ""); err != nil {
 				t.Fatal(err)
 			}
 			earlier := e.lastToken(t, "identity.email_change")
@@ -717,7 +734,7 @@ func TestRequestEmailChange_SameForEveryAddress(t *testing.T) {
 			}
 			before := links()
 
-			if err := e.svc.RequestEmailChange(ctx, a, target, pwProof); err != nil {
+			if err := e.svc.RequestEmailChange(ctx, a, target, pwProof, ""); err != nil {
 				t.Fatal(err)
 			}
 			if n := e.noticesOf(t, identity.NoticeEmailChangeRequested); n != 1 {
@@ -750,14 +767,14 @@ func TestRequestEmailChange_AnswerFloor(t *testing.T) {
 			{"bora@example.com", answerTrace{tasks: 1, audits: 1}},
 		} {
 			got, took, err := heldAnswer(t, e, nil, 0, func(ctx context.Context) error {
-				return e.svc.RequestEmailChange(ctx, a, c.target, pwProof)
+				return e.svc.RequestEmailChange(ctx, a, c.target, pwProof, "")
 			})
 			if err != nil || took != identity.AnswerFloor || got != c.want {
 				t.Errorf("%s = %v after %v, left %+v; want nil after %v, %+v", c.target, err, took, got, identity.AnswerFloor, c.want)
 			}
 		}
 		start := time.Now()
-		problemtest.WantErr(t, e.svc.RequestEmailChange(t.Context(), a, "nobody@example.com", identity.ReauthProof{}), identity.ErrReauthRequired)
+		problemtest.WantErr(t, e.svc.RequestEmailChange(t.Context(), a, "nobody@example.com", identity.ReauthProof{}, ""), identity.ErrReauthRequired)
 		if took := time.Since(start); took != 0 {
 			t.Errorf("a missing proof answered after %v", took)
 		}

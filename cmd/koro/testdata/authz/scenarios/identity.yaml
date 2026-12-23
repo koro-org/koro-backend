@@ -134,6 +134,23 @@ scenarios:
       - { persona: student, operation: confirmTotp, expect: 403, code: identity.phone_code_required }
       - { persona: student, operation: confirmTotp, body: bodies/identity/mfa_confirm_phone_code_wrong.json, expect: 422, code: identity.invalid_sms_code }
       - { persona: student, operation: confirmTotp, body: bodies/identity/mfa_confirm_phone_code.json, expect: 200 }
+  change_password_phone_code:
+    note: "BE-318: while the SMS second step is on, a new password takes the code of the current number too; a refused
+      password leaves the code usable, a used one is over"
+    config: { identity_phone: sms_mfa }
+    steps:
+      - { persona: student, operation: changeMyPassword, expect: 403, code: identity.phone_code_required }
+      - { persona: student, operation: changeMyPassword, body: bodies/identity/change_password_phone_code_wrong.json, expect: 422, code: identity.invalid_sms_code }
+      - { persona: student, operation: changeMyPassword, body: bodies/identity/change_password_phone_code_same.json, expect: 422, code: identity.password_unchanged }
+      - { persona: student, operation: changeMyPassword, body: bodies/identity/change_password_phone_code.json, expect: 204 }
+  email_change_phone_code:
+    note: "BE-318: while the SMS second step is on, a new e-mail address takes the code of the current number too, once"
+    config: { identity_phone: sms_mfa }
+    steps:
+      - { persona: student, operation: requestEmailChange, expect: 403, code: identity.phone_code_required }
+      - { persona: student, operation: requestEmailChange, body: bodies/identity/email_change_phone_code_wrong.json, expect: 422, code: identity.invalid_sms_code }
+      - { persona: student, operation: requestEmailChange, body: bodies/identity/email_change_phone_code.json, expect: 202 }
+      - { persona: student, operation: requestEmailChange, body: bodies/identity/email_change_phone_code.json, expect: 422, code: identity.invalid_sms_code }
   four_eyes_suspend_privileged:
     note: "06 H-47: suspending a finance_admin opens a request (202); the requester cannot approve it, a second platform_admin does"
     steps:

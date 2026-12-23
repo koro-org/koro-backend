@@ -3603,6 +3603,10 @@ components:
           maxLength: 128
           minLength: 6
           type: string
+        phone_code:
+          description: The code of sendPhoneChangeCode, while the SMS second step is on and the proof is the password
+          maxLength: 16
+          type: string
         reauth:
           $ref: "#/components/schemas/ReauthDTO"
           description: "MFA accounts: reauth.totp_code"
@@ -7228,6 +7232,10 @@ components:
       properties:
         new_email:
           maxLength: 254
+          type: string
+        phone_code:
+          description: The code of sendPhoneChangeCode, while the SMS second step is on and the proof is the password
+          maxLength: 16
           type: string
         reauth:
           $ref: "#/components/schemas/ReauthDTO"
@@ -36739,7 +36747,7 @@ paths:
       x-koro-terms-gate: enforced
   /api/v1/me/email-change:
     post:
-      description: "A confirmation link goes to the new address, a notice to the current one. The answer, its time (at least 0.5 s past the proof) and the notice are the same when another account has the address; that one gets no link. A new request or a new password ends an unconfirmed change: ask for it again."
+      description: "A confirmation link goes to the new address, a notice to the current one. The answer, its time (at least 0.5 s past the proof) and the notice are the same when another account has the address; that one gets no link. A new request or a new password ends an unconfirmed change: ask for it again. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code. confirmEmailChange takes none."
       operationId: requestEmailChange
       requestBody:
         content:
@@ -37126,7 +37134,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/sms/disable:
     post:
-      description: "reauth is the proof. The number stays. Already off: 204, nothing changes. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
+      description: "reauth is the proof. The number stays. Already off: 204, nothing changes. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: disableSmsMfa
       requestBody:
         content:
@@ -37288,7 +37296,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/totp/confirm:
     post:
-      description: "reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code is 422 identity.invalid_mfa_code; 409 identity.mfa_not_enrolled when there is no enrollment to confirm, or another one replaced the one whose code this is. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason, so one SMS is enough for the setup. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
+      description: "reauth.password is the proof (06 H-46). The first code from the authenticator turns MFA on and returns ten single-use recovery codes (shown once). The current session becomes MFA-verified. A wrong code is 422 identity.invalid_mfa_code; 409 identity.mfa_not_enrolled when there is no enrollment to confirm, or another one replaced the one whose code this is. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. One SMS is enough for the setup. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: confirmTotp
       requestBody:
         content:
@@ -37760,7 +37768,7 @@ paths:
       x-koro-surface: self
   /api/v1/me/password:
     post:
-      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working."
+      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code. The other sessions are closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working."
       operationId: changeMyPassword
       requestBody:
         content:
@@ -37793,7 +37801,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/phone:
     post:
-      description: reauth is the proof (password, or totp_code on a TOTP account). A 6-digit code goes by SMS to the Turkish mobile number (valid 10 minutes); confirmPhoneVerification makes it the account's. The answer is the same whether or not another account holds the number (only its holder learns that, at confirmation). 422 identity.invalid_phone for anything but +90 5XX XXX XX XX; 503 identity.sms_unavailable without an SMS provider or while the platform's SMS budget is spent (with Retry-After). Sends are limited per number and purpose, account and address, and per day to a number the account does not hold (429). While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code.
+      description: reauth is the proof (password, or totp_code on a TOTP account). A 6-digit code goes by SMS to the Turkish mobile number (valid 10 minutes); confirmPhoneVerification makes it the account's. The answer is the same whether or not another account holds the number (only its holder learns that, at confirmation). 422 identity.invalid_phone for anything but +90 5XX XXX XX XX; 503 identity.sms_unavailable without an SMS provider or while the platform's SMS budget is spent (with Retry-After). Sends are limited per number and purpose, account and address, and per day to a number the account does not hold (429). While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code.
       operationId: startPhoneVerification
       requestBody:
         content:
@@ -37830,7 +37838,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/phone/change-code:
     post:
-      description: reauth is the proof. A 6-digit code goes by SMS to the account's number (valid 10 minutes); startPhoneVerification, removeMyPhone, disableSmsMfa and confirmTotp take it as phone_code while the SMS second step is on, from the session that asked for it. 409 identity.phone_not_verified without a number; 409 identity.phone_code_not_required when the step is off or the proof is a totp_code. Without the phone, an admin's MFA reset turns the step off. Sends are limited (429); 503 identity.sms_unavailable without an SMS provider or while the platform's SMS budget is spent (with Retry-After).
+      description: reauth is the proof. A 6-digit code goes by SMS to the account's number (valid 10 minutes); startPhoneVerification, removeMyPhone, disableSmsMfa, confirmTotp, changeMyPassword and requestEmailChange take it as phone_code while the SMS second step is on, once and from the session that asked for it. 409 identity.phone_not_verified without a number; 409 identity.phone_code_not_required when the step is off or the proof is a totp_code. Without the phone, an admin's MFA reset turns the step off. Sends are limited (429); 503 identity.sms_unavailable without an SMS provider or while the platform's SMS budget is spent (with Retry-After).
       operationId: sendPhoneChangeCode
       requestBody:
         content:
@@ -37912,7 +37920,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/phone/remove:
     post:
-      description: "reauth is the proof. The number goes, and with it the SMS second step and the password reset by SMS. 409 identity.phone_not_verified without a number. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). A totp_code proof needs no phone_code. When the SMS second step was on: Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
+      description: "reauth is the proof. The number goes, and with it the SMS second step and the password reset by SMS. 409 identity.phone_not_verified without a number. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code. When the SMS second step was on: Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working)."
       operationId: removeMyPhone
       requestBody:
         content:

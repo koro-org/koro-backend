@@ -185,6 +185,16 @@ operations:
     action: identity.password.change
     body: bodies/identity/change_password.json
     expect: { anonymous: 401, "@signed_in": 204 }
+    variants:
+      - name: sms_mfa_without_code
+        config: { identity_phone: sms_mfa }
+        note: BE-318 - the SMS second step on - identity.phone_code_required
+        expect: { anonymous: 401, "@signed_in": 403 }
+      - name: sms_mfa_with_code
+        config: { identity_phone: sms_mfa }
+        body: bodies/identity/change_password_phone_code.json
+        note: BE-318 - the open code of the current number
+        expect: { anonymous: 401, "@signed_in": 204 }
 
   requestEmailChange:
     method: POST
@@ -192,6 +202,16 @@ operations:
     action: identity.email_change.request
     body: bodies/identity/email_change.json
     expect: { anonymous: 401, "@signed_in": 202 }
+    variants:
+      - name: sms_mfa_without_code
+        config: { identity_phone: sms_mfa }
+        note: BE-318 - the SMS second step on - identity.phone_code_required
+        expect: { anonymous: 401, "@signed_in": 403 }
+      - name: sms_mfa_with_code
+        config: { identity_phone: sms_mfa }
+        body: bodies/identity/email_change_phone_code.json
+        note: BE-318 - the open code of the current number
+        expect: { anonymous: 401, "@signed_in": 202 }
 
   confirmEmailChange:
     method: POST

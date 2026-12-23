@@ -405,7 +405,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			_, a := e.login(t, "mail@example.com", identity.ClientMobile)
 			return e.password(rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
-					return e.svc.RequestEmailChange(ctx, a, "new-mail@example.com", p)
+					return e.svc.RequestEmailChange(ctx, a, "new-mail@example.com", p, "")
 				},
 				denied: deniedRow(authz.IdentityEmailChangeRequest, u.ID, "user", &u.ID, nil)})
 		}},

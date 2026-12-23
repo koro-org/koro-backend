@@ -21,11 +21,13 @@ import (
 )
 
 // PasswordChange is the body of changeMyPassword: current_password always,
-// the TOTP code too on an MFA account (03 §6.2).
+// the TOTP code too on an MFA account (03 §6.2), and without TOTP the code of
+// the current number while the SMS second step is on (checkChangeCode).
 type PasswordChange struct {
 	CurrentPassword string
 	NewPassword     string
 	TOTPCode        string
+	PhoneCode       string
 }
 
 // String keeps the passwords out of %v.
@@ -330,7 +332,10 @@ func (s *service) reauthFailed(ctx context.Context, u User) error {
 // The proof is current_password, plus the TOTP code on an MFA account
 // (03 §6.2); a refused one, or one of a password that is no longer the
 // account's when the new one is written (whileProven), is the denied record
-// of the action, like every R operation (audit.ReauthFailed, BE-075).
+// of the action, like every R operation (audit.ReauthFailed, BE-075). While
+// the SMS second step is on and TOTP is not, the change takes the code of the
+// current number too (in.PhoneCode, as in StartPhoneVerification; BE-318):
+// used with the change, left for the next try by a refused new password.
 func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) error {
 	if err := authz.Can(ctx, a, authz.IdentityPasswordChange, ownUser(a)); err != nil {
 		return err
@@ -340,6 +345,10 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 	}
 	p, err := s.reauthWith(ctx, a, ReauthProof{Password: in.CurrentPassword, TOTPCode: in.TOTPCode}, proofWithPassword,
 		reauthDenied(authz.IdentityPasswordChange, resourceUser, &a.UserID, nil))
+	if err != nil {
+		return err
+	}
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPasswordChange, p.kind, in.PhoneCode)
 	if err != nil {
 		return err
 	}
@@ -358,12 +367,15 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 		if p.clears {
 			cur.FailedLogins, cur.LockedUntil = 0, nil
 		}
+		if err := s.takeChangeCode(ctx, &cur, p.kind, changeCode); err != nil {
+			return err
+		}
 		n, err := s.setPassword(ctx, cur, hash, &keep, s.now())
 		if err != nil {
 			return err
 		}
-		return s.d.Audit.Log(ctx, event(authz.IdentityPasswordChange, audit.Success, resourceUser, cur.ID,
-			map[string]any{audit.MetaReauth: p.kind, "sessions_revoked": n}).By(a))
+		return s.d.Audit.Log(ctx, event(authz.IdentityPasswordChange, audit.Success, resourceUser, cur.ID, withChangeCode(
+			map[string]any{audit.MetaReauth: p.kind, "sessions_revoked": n}, changeCode)).By(a))
 	})
 	if err != nil {
 		return err
@@ -644,7 +656,12 @@ func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email s
 // lookup on), the same notice and the same end of an earlier request, whose
 // link stops working. Only the audit record tells the two apart
 // (metadata.result, for staff).
-func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof) error {
+//
+// phoneCode is the code of the current number, when the change asks for one
+// (as in StartPhoneVerification; BE-318). It is checked and used before the
+// address is looked up, so it says nothing about the address. The link then
+// stands for the whole proof: ConfirmEmailChange asks for no code.
+func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof, phoneCode string) error {
 	if err := authz.Can(ctx, a, authz.IdentityEmailChangeRequest, ownUser(a)); err != nil {
 		return err
 	}
@@ -653,6 +670,10 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 		return err
 	}
 	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentityEmailChangeRequest, resourceUser, &a.UserID, nil))
+	if err != nil {
+		return err
+	}
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityEmailChangeRequest, p.kind, phoneCode)
 	if err != nil {
 		return err
 	}
@@ -665,7 +686,10 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 		if u.EmailNormalized == normalized {
 			return invalid(ErrInvalidEmail, "body.new_email", "is the current address")
 		}
-		meta := map[string]any{audit.MetaReauth: p.kind}
+		if err := s.takeChangeCode(ctx, &u, p.kind, changeCode); err != nil {
+			return err
+		}
+		meta := withChangeCode(map[string]any{audit.MetaReauth: p.kind}, changeCode)
 		other, taken, err := s.users().UserByEmail(ctx, normalized)
 		if err != nil {
 			return err

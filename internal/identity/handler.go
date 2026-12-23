@@ -140,7 +140,8 @@ func Register(api huma.API, svc Service) {
 		OperationID: "changeMyPassword", Method: http.MethodPost, Path: "/me/password", DefaultStatus: http.StatusNoContent,
 		Summary: "Change my password",
 		Description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 " +
-			"identity.reauth_required, wrong → 403 identity.reauth_failed. The other sessions are closed. " + resetProofsClose,
+			"identity.reauth_required, wrong → 403 identity.reauth_failed. " + phoneCodeRule + " The other sessions are closed. " +
+			resetProofsClose,
 	}, op.Meta{Action: string(authz.IdentityPasswordChange), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.changePassword)
 
@@ -149,7 +150,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Change my e-mail address",
 		Description: "A confirmation link goes to the new address, a notice to the current one. The answer, its time (at " +
 			"least 0.5 s past the proof) and the notice are the same when another account has the address; that one gets no " +
-			"link. A new request or a new password ends an unconfirmed change: ask for it again.",
+			"link. A new request or a new password ends an unconfirmed change: ask for it again. " + phoneCodeRule +
+			" confirmEmailChange takes none.",
 	}, op.Meta{Action: string(authz.IdentityEmailChangeRequest), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.emailChange)
 
@@ -512,6 +514,7 @@ type changePasswordInput struct {
 		CurrentPassword string             `json:"current_password,omitempty" maxLength:"1024" doc:"Re-authentication proof (03 §6.2)"`
 		NewPassword     passwordText       `json:"new_password"`
 		Reauth          *consent.ReauthDTO `json:"reauth,omitempty" doc:"MFA accounts: reauth.totp_code"`
+		PhoneCode       string             `json:"phone_code,omitempty" maxLength:"16" doc:"The code of sendPhoneChangeCode, while the SMS second step is on and the proof is the password"`
 	}
 }
 
@@ -522,6 +525,7 @@ func (h handler) changePassword(ctx context.Context, in *changePasswordInput) (*
 	}
 	return nil, h.svc.ChangePassword(ctx, a, PasswordChange{
 		CurrentPassword: in.Body.CurrentPassword, NewPassword: string(in.Body.NewPassword), TOTPCode: reauthProof(in.Body.Reauth).TOTPCode,
+		PhoneCode: in.Body.PhoneCode,
 	})
 }
 
@@ -529,8 +533,9 @@ func (h handler) changePassword(ctx context.Context, in *changePasswordInput) (*
 
 type emailChangeInput struct {
 	Body struct {
-		NewEmail emailText          `json:"new_email"`
-		Reauth   *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (03 §6.2)"`
+		NewEmail  emailText          `json:"new_email"`
+		Reauth    *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (03 §6.2)"`
+		PhoneCode string             `json:"phone_code,omitempty" maxLength:"16" doc:"The code of sendPhoneChangeCode, while the SMS second step is on and the proof is the password"`
 	}
 }
 
@@ -539,7 +544,7 @@ func (h handler) emailChange(ctx context.Context, in *emailChangeInput) (*accept
 	if err != nil {
 		return nil, err
 	}
-	if err := h.svc.RequestEmailChange(ctx, a, string(in.Body.NewEmail), reauthProof(in.Body.Reauth)); err != nil {
+	if err := h.svc.RequestEmailChange(ctx, a, string(in.Body.NewEmail), reauthProof(in.Body.Reauth), in.Body.PhoneCode); err != nil {
 		return nil, err
 	}
 	return &acceptedOutput{}, nil

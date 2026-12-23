@@ -402,7 +402,7 @@ func TestCampus_EduStartsSpendOnlyTheirOwnBuckets(t *testing.T) {
 			t.Fatalf("resend to the address: %v", err)
 		}
 	}
-	if err := e.svc.RequestEmailChange(ctx, changerActor, "kurban@ogr.uni.edu.tr", identity.ReauthProof{Password: goodPassword}); err != nil {
+	if err := e.svc.RequestEmailChange(ctx, changerActor, "kurban@ogr.uni.edu.tr", identity.ReauthProof{Password: goodPassword}, ""); err != nil {
 		t.Fatalf("address change to the address: %v", err)
 	}
 	// And the other way round: resends spent, the edu start still goes.

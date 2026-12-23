@@ -409,11 +409,7 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	if err != nil {
 		return fail(err)
 	}
-	phone, _, err := s.phones().Phone(ctx, u.ID)
-	if err != nil {
-		return fail(err)
-	}
-	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityMfaConfirm, phone, p.kind, phoneCode)
+	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityMfaConfirm, p.kind, phoneCode)
 	if err != nil {
 		return fail(err)
 	}
@@ -427,11 +423,7 @@ func (s *service) ConfirmTOTP(ctx context.Context, a authz.Actor, raw string, pr
 	}
 	var renewed SessionRenewal
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
-		// As it is under the lock: the SMS step may have gone on since.
-		if phone, _, err = s.phones().Phone(ctx, u.ID); err != nil {
-			return err
-		}
-		if err := s.takeChangeCode(ctx, &cur, phone, p.kind, changeCode); err != nil {
+		if err := s.takeChangeCode(ctx, &cur, p.kind, changeCode); err != nil {
 			return err
 		}
 		now := s.now()

@@ -594,7 +594,7 @@ func TestReauth_HangUpAfterTheComparison(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			h.end = cancel
-			problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "yeni@example.com", c.proof), identity.ErrReauthFailed)
+			problemtest.WantErr(t, e.svc.RequestEmailChange(ctx, a, "yeni@example.com", c.proof, ""), identity.ErrReauthFailed)
 			if ctx.Err() == nil {
 				t.Fatal("nobody hung up")
 			}

@@ -79,6 +79,16 @@ func (s *txStore) RotateSessionToken(ctx context.Context, userID, id uuid.UUID, 
 	return s.spyStore.RotateSessionToken(ctx, userID, id, old, hash)
 }
 
+func (s *txStore) MarkSessionMFA(ctx context.Context, userID, id uuid.UUID, at time.Time) (bool, error) {
+	s.saw(ctx, "session raised")
+	return s.spyStore.MarkSessionMFA(ctx, userID, id, at)
+}
+
+func (s *txStore) LockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
+	s.saw(ctx, "account locked")
+	return s.spyStore.LockUser(ctx, id)
+}
+
 func (s *txStore) InsertSession(ctx context.Context, x identity.Session) error {
 	s.saw(ctx, "session")
 	if s.noSession != nil {
@@ -211,7 +221,7 @@ func TestSecondStep_StepTurnedOnMeanwhile(t *testing.T) {
 			return renewErr(e.svc.RemovePhone(ctx, a, pwProof, ""))
 		},
 		"password": func(ctx context.Context, e *reauthEnv, a authz.Actor, _ string) error {
-			return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword})
+			return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword}))
 		},
 		"e-mail address": func(ctx context.Context, e *reauthEnv, a authz.Actor, _ string) error {
 			return e.svc.RequestEmailChange(ctx, a, "new.ada@example.com", pwProof, "")
@@ -402,7 +412,7 @@ func TestLockout_CodesAddUpUnderTheSMSStep(t *testing.T) {
 			return renewErr(r, err)
 		},
 		func(code string) error {
-			return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword, PhoneCode: code})
+			return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword, PhoneCode: code}))
 		},
 		func(code string) error {
 			return e.svc.RequestEmailChange(ctx, a, "new.lock@example.com", pwProof, code)
@@ -482,10 +492,10 @@ func TestLockout_PasswordClearsWithoutASecondStep(t *testing.T) {
 		for name, op := range map[string]func() error{
 			"revokeMyOtherSessions": func() error { return e.svc.RevokeMyOtherSessions(ctx, a, pwProof) },
 			"changeMyPassword": func() error {
-				if err := e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword}); err != nil {
+				if err := renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword})); err != nil {
 					return err
 				}
-				return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: otherPassword, NewPassword: goodPassword})
+				return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: otherPassword, NewPassword: goodPassword}))
 			},
 		} {
 			for range 2 {

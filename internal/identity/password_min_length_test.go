@@ -28,10 +28,10 @@ func TestPasswordMinLength_Configured(t *testing.T) {
 	}
 	demo.activeUser(t, "degisim@example.com")
 	_, a := demo.login(t, "degisim@example.com", identity.ClientWeb)
-	if err := demo.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Pq7!ws"}); err != nil {
+	if err := renewErr(demo.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Pq7!ws"})); err != nil {
 		t.Fatalf("change to six characters at 6: %v", err)
 	}
-	if err := demo.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: "Pq7!ws", NewPassword: "Pq7!w"}); !errors.Is(err, identity.ErrWeakPassword) {
+	if err := renewErr(demo.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: "Pq7!ws", NewPassword: "Pq7!w"})); !errors.Is(err, identity.ErrWeakPassword) {
 		t.Fatalf("five characters at 6 = %v, want %v", err, identity.ErrWeakPassword)
 	}
 

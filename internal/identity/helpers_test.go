@@ -448,6 +448,14 @@ func digestOf(s identity.Session) authz.CredentialDigest {
 	return authz.NewCredentialDigest([32]byte(s.TokenHash))
 }
 
+func (h holder) ChangePassword(ctx context.Context, a authz.Actor, in identity.PasswordChange) (identity.SessionRenewal, error) {
+	return h.Service.ChangePassword(ctx, h.actor(ctx, a), in)
+}
+
+func (h holder) VerifyMFA(ctx context.Context, a authz.Actor, code string) (identity.SessionRenewal, error) {
+	return h.Service.VerifyMFA(ctx, h.actor(ctx, a), code)
+}
+
 func (h holder) ConfirmTOTP(ctx context.Context, a authz.Actor, code string, p identity.ReauthProof, phoneCode string) (identity.RecoveryCodes, identity.SessionRenewal, error) {
 	return h.Service.ConfirmTOTP(ctx, h.actor(ctx, a), code, p, phoneCode)
 }

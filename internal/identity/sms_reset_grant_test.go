@@ -197,8 +197,8 @@ func TestPasswordResetSMS_GrantEndsWithTheReset(t *testing.T) {
 			}
 		}},
 		{"the holder's change", func(t *testing.T, e *env, _ *smsfake.Fake, a authz.Actor, _ string) {
-			if err := e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword,
-				NewPassword: "Baska-Bir-Uzun-Parola-31"}); err != nil {
+			if err := renewErr(e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword,
+				NewPassword: "Baska-Bir-Uzun-Parola-31"})); err != nil {
 				t.Fatal(err)
 			}
 		}},

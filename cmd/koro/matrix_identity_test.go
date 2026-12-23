@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"uuid"
 
@@ -456,4 +459,39 @@ func (w *identityWiring) matrixRole(ctx context.Context, fx *matrixFixtures, f f
 		}
 	}
 	return w.store.InsertRoleAssignment(ctx, ra)
+}
+
+// TestMatrixIdentity_FollowsARenewedSession (BE-320): after an operation that
+// renews a persona's session, the persona's next requests carry the new token,
+// and a step that overrides the session's MFA state still stands for the
+// session: the refusals below are the service's own, not 401.
+func TestMatrixIdentity_FollowsARenewedSession(t *testing.T) {
+	t.Parallel()
+	env := &matrixEnv{opts: realMatrixOptions()}
+	m, probs := loadMatrix(os.DirFS("testdata/authz"), env.opts.modules)
+	if len(probs) > 0 {
+		t.Fatal(strings.Join(probs, "\n"))
+	}
+	env.m = m
+	a := env.newMatrixApp(t, mergeConfig(m.config, map[string]any{"identity_mfa": "enabled"}))
+	noMFA := false
+	for _, st := range []struct {
+		persona, operation string
+		mfa                *bool
+		want               int
+	}{
+		{"student", "verifyMfa", nil, http.StatusNoContent},
+		{"student", "verifyMfa", nil, http.StatusUnprocessableEntity}, // the same code
+		{"student", "regenerateRecoveryCodes", nil, http.StatusForbidden},
+		{"platform_admin", "verifyMfa", &noMFA, http.StatusNoContent},
+		{"platform_admin", "verifyMfa", &noMFA, http.StatusUnprocessableEntity},
+		{"platform_admin", "regenerateRecoveryCodes", nil, http.StatusForbidden},
+	} {
+		o := m.ops[st.operation]
+		code, body := a.do(t, m, matrixCase{name: "renewed session " + st.operation, method: o.Method, path: o.Path,
+			req: o.matrixRequest, persona: st.persona, mfa: st.mfa})
+		if code != st.want {
+			t.Fatalf("%s as %s = %d %s, want %d", st.operation, st.persona, code, body, st.want)
+		}
+	}
 }

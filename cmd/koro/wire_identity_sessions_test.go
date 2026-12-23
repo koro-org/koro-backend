@@ -10,10 +10,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
+	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/notify"
 	"koro/internal/platform/httpx"
@@ -107,6 +109,25 @@ func (d *device) want(code int, method, path, body string) answer {
 	return a
 }
 
+// wantNoCredential checks that a refusal gives the device no new credential.
+func (a answer) wantNoCredential(t *testing.T) {
+	t.Helper()
+	if c, h := a.rec.Header().Get("Set-Cookie"), a.rec.Header().Get(identity.HeaderSessionToken); c != "" || h != "" {
+		t.Fatal("the refusal carries a credential")
+	}
+}
+
+// eachClient runs test for the web and for the mobile app.
+func eachClient(t *testing.T, test func(t *testing.T, mobile bool)) {
+	t.Helper()
+	for name, mobile := range map[string]bool{"web": false, "mobile": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, mobile)
+		})
+	}
+}
+
 // sessionsHTTP is an account and the container its devices talk to.
 type sessionsHTTP struct {
 	*actorEnv
@@ -135,6 +156,15 @@ func newSessionsHTTP(t *testing.T, setup ...func(c *container, app *httpx.App)) 
 
 func (s *sessionsHTTP) device(mobile bool) *device {
 	return &device{t: s.t, app: s.app, mobile: mobile}
+}
+
+// opened is a device that holds a session of the account already, without the
+// second step.
+func (s *sessionsHTTP) opened(mobile bool) *device {
+	s.t.Helper()
+	d := s.device(mobile)
+	d.cred = s.session(s.t, s.u, map[bool]identity.ClientKind{false: identity.ClientWeb, true: identity.ClientMobile}[mobile])
+	return d
 }
 
 func (s *sessionsHTTP) login(d *device, u identity.User) {
@@ -189,9 +219,7 @@ func TestSession_OtherSessionsEndWithMFA(t *testing.T) {
 				copied := *mine
 				others := []*device{&copied}
 				for _, kind := range []bool{false, true} {
-					d := s.device(kind)
-					d.cred = s.session(t, s.u, map[bool]identity.ClientKind{false: identity.ClientWeb, true: identity.ClientMobile}[kind])
-					others = append(others, d)
+					others = append(others, s.opened(kind))
 				}
 				for _, d := range others {
 					d.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
@@ -283,41 +311,174 @@ func (b *lateBody) Read(p []byte) (int, error) {
 // TestSession_RenewedWhileARequestArrives (BE-314): a request is authenticated
 // before its body is read. When the holder renews the session in between, the
 // request's credential is not the session's any more: 401, no new credential
-// in the answer, and the holder's goes on working. On the web and in the mobile
-// app.
+// in the answer, and the holder's goes on working. The refusal spends nothing:
+// the same body is good for the session's own credential. So for every kind of
+// operation that renews a session (BE-320), on the web and in the mobile app.
 func TestSession_RenewedWhileARequestArrives(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v1/me/mfa/recovery-codes"
-	for name, mobile := range map[string]bool{"web": false, "mobile": true} {
+	const recovery = "/api/v1/me/mfa/recovery-codes"
+	for name, tc := range map[string]struct {
+		path string
+		body func(code string) string
+		ok   int
+	}{
+		"regenerateRecoveryCodes": {recovery, func(code string) string { return `{"reauth":{"totp_code":"` + code + `"}}` }, http.StatusOK},
+		"verifyMfa":               {verifyPath, func(code string) string { return `{"code":"` + code + `"}` }, http.StatusNoContent},
+		"changeMyPassword": {passwordPath, func(code string) string {
+			return `{"current_password":"` + matrixReauthPassword + `","new_password":"` + anotherPassword + `","reauth":{"totp_code":"` + code + `"}}`
+		}, http.StatusNoContent},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := newSessionsHTTP(t)
-			mine := s.device(mobile)
-			s.login(mine, s.u)
-			secret, _ := mine.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp", "{"+pwReauth+"}").body["secret_base32"].(string)
-			mine.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+s.code(secret)+`",`+pwReauth+`}`)
-			body := func() string { return `{"reauth":{"totp_code":"` + s.code(secret) + `"}}` }
+			eachClient(t, func(t *testing.T, mobile bool) {
+				s := newSessionsHTTP(t)
+				mine := s.device(mobile)
+				s.login(mine, s.u)
+				secret := s.enableMFA(mine)
 
-			early := *mine
-			arrived := false
-			a := early.send(http.MethodPost, path, &lateBody{arrive: func() string {
-				arrived = true
-				mine.want(http.StatusOK, http.MethodPost, path, body())
-				return body()
-			}})
-			if !arrived || early.cred == mine.cred {
-				t.Fatalf("the session was not renewed while the body arrived (%v)", arrived)
-			}
-			if a.code != http.StatusUnauthorized || a.body["code"] != "unauthenticated" || a.body["recovery_codes"] != nil {
-				t.Fatalf("the earlier request = %d %v, want 401", a.code, a.body["code"])
-			}
-			if c, h := a.rec.Header().Get("Set-Cookie"), a.rec.Header().Get(identity.HeaderSessionToken); c != "" || h != "" {
-				t.Fatal("the refusal carries a credential")
-			}
-			mine.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
-			mine.want(http.StatusOK, http.MethodPost, path, body())
+				early := *mine
+				var late string // the body that arrived too late
+				a := early.send(http.MethodPost, tc.path, &lateBody{arrive: func() string {
+					mine.want(http.StatusOK, http.MethodPost, recovery, `{"reauth":{"totp_code":"`+s.code(secret)+`"}}`)
+					late = tc.body(s.code(secret))
+					return late
+				}})
+				if late == "" || early.cred == mine.cred {
+					t.Fatalf("the session was not renewed while the body arrived (%v)", late != "")
+				}
+				if a.code != http.StatusUnauthorized || a.body["code"] != "unauthenticated" || a.body["recovery_codes"] != nil {
+					t.Fatalf("the earlier request = %d %v, want 401", a.code, a.body["code"])
+				}
+				a.wantNoCredential(t)
+				mine.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
+				mine.want(tc.ok, http.MethodPost, tc.path, late)
+			})
 		})
 	}
+}
+
+const (
+	passwordPath    = "/api/v1/me/password"
+	verifyPath      = "/api/v1/me/mfa/verify"
+	anotherPassword = "Yeni-Ve-Uzun-Parola-4821"
+)
+
+// enableMFA turns the authenticator of d's account on and returns its secret.
+func (s *sessionsHTTP) enableMFA(d *device) string {
+	d.t.Helper()
+	secret, _ := d.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp", "{"+pwReauth+"}").body["secret_base32"].(string)
+	d.want(http.StatusOK, http.MethodPost, "/api/v1/me/mfa/totp/confirm", `{"code":"`+s.code(secret)+`",`+pwReauth+`}`)
+	return secret
+}
+
+// TestSession_PasswordChangeRenewsTheCredential (BE-320): a new password ends
+// the account's other sessions and gives the holder's own a new credential in
+// the answer; the earlier one, and every copy of it, stops working. A refused
+// change leaves all of them as they were.
+func TestSession_PasswordChangeRenewsTheCredential(t *testing.T) {
+	t.Parallel()
+	eachClient(t, func(t *testing.T, mobile bool) {
+		s := newSessionsHTTP(t)
+		mine := s.device(mobile)
+		s.login(mine, s.u)
+		copied := *mine
+		others := []*device{&copied, s.opened(false), s.opened(true)}
+		all := func(code int) {
+			t.Helper()
+			for _, d := range others {
+				d.want(code, http.MethodGet, "/api/v1/me", "")
+			}
+			mine.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
+		}
+		body := func(current, next string) string {
+			return `{"current_password":"` + current + `","new_password":"` + next + `"}`
+		}
+		for _, refused := range []struct {
+			code          int
+			current, next string
+		}{
+			{http.StatusForbidden, "Yanlis-Parola-Deneme-1", anotherPassword},
+			{http.StatusUnprocessableEntity, matrixReauthPassword, matrixReauthPassword},
+			{http.StatusUnprocessableEntity, matrixReauthPassword, "kisa"},
+		} {
+			mine.want(refused.code, http.MethodPost, passwordPath, body(refused.current, refused.next)).wantNoCredential(t)
+			all(http.StatusOK)
+		}
+
+		a := mine.want(http.StatusNoContent, http.MethodPost, passwordPath, body(matrixReauthPassword, anotherPassword))
+		if mine.cred == copied.cred || mine.cred == "" {
+			t.Fatal("the current session kept its credential")
+		}
+		if a.rec.Body.Len() != 0 {
+			t.Fatal("204 with a body")
+		}
+		all(http.StatusUnauthorized)
+		if log := s.logs.String(); strings.Contains(log, mine.cred) || strings.Contains(log, copied.cred) {
+			t.Fatal("the log holds a session's token")
+		}
+		// The new credential serves the next change as the first one did.
+		mine.want(http.StatusNoContent, http.MethodPost, passwordPath, body(anotherPassword, matrixReauthPassword))
+		mine.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
+	})
+}
+
+// TestSession_StepUpRenewsTheCredential (BE-320): a role that requires MFA
+// refuses the session until verifyMfa; the accepted code raises the session
+// and gives it a new credential in the answer, with which the refused request
+// then works. The earlier credential does not get the raised session: it stops
+// working. A refused code changes nothing, the account's other sessions stay
+// open and as they were, and a session that is verified already is renewed
+// again by the next accepted code.
+func TestSession_StepUpRenewsTheCredential(t *testing.T) {
+	t.Parallel()
+	const roles = "/api/v1/admin/platform-roles"
+	eachClient(t, func(t *testing.T, mobile bool) {
+		s := newSessionsHTTP(t)
+		now := s.clk.Now()
+		if err := s.store.InsertRoleAssignment(t.Context(), identity.RoleAssignment{ID: uuid.NewV7(), UserID: s.u.ID, Role: authz.PlatformAdmin,
+			Reason: "bootstrap", Status: identity.RoleActive, RequestedAt: now, GrantedAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+		secret := s.enableMFA(s.opened(false))
+		mine, other := s.opened(mobile), s.opened(!mobile)
+		copied := *mine
+		needsMFA := func(d *device) {
+			t.Helper()
+			if a := d.want(http.StatusForbidden, http.MethodGet, roles, ""); a.body["code"] != "authz.mfa_required" {
+				t.Fatalf("without the second step = %v", a.body["code"])
+			}
+		}
+		for _, d := range []*device{mine, &copied, other} {
+			needsMFA(d)
+		}
+
+		code := s.code(secret)
+		mine.want(http.StatusNoContent, http.MethodPost, verifyPath, `{"code":"`+code+`"}`)
+		if mine.cred == copied.cred || mine.cred == "" {
+			t.Fatal("the session kept its credential")
+		}
+		mine.want(http.StatusOK, http.MethodGet, roles, "")
+		copied.want(http.StatusUnauthorized, http.MethodGet, roles, "")
+		copied.want(http.StatusUnauthorized, http.MethodGet, "/api/v1/me", "")
+		needsMFA(other)
+
+		// The same code a second time is a wrong one.
+		before := *mine
+		a := mine.want(http.StatusUnprocessableEntity, http.MethodPost, verifyPath, `{"code":"`+code+`"}`)
+		a.wantNoCredential(t)
+		before.want(http.StatusOK, http.MethodGet, roles, "")
+
+		mine.want(http.StatusNoContent, http.MethodPost, verifyPath, `{"code":"`+s.code(secret)+`"}`)
+		if mine.cred == before.cred {
+			t.Fatal("a verified session kept its credential")
+		}
+		before.want(http.StatusUnauthorized, http.MethodGet, "/api/v1/me", "")
+		mine.want(http.StatusOK, http.MethodGet, roles, "")
+		needsMFA(other)
+		if log := s.logs.String(); strings.Contains(log, mine.cred) || strings.Contains(log, before.cred) || strings.Contains(log, copied.cred) {
+			t.Fatal("the log holds a session's token")
+		}
+	})
 }
 
 // TestSession_SignInReplacesTheClientsSession (BE-302): a sign-in that

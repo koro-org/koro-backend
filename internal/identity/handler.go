@@ -140,7 +140,7 @@ func Register(api huma.API, svc Service) {
 		OperationID: "changeMyPassword", Method: http.MethodPost, Path: "/me/password", DefaultStatus: http.StatusNoContent,
 		Summary: "Change my password",
 		Description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 " +
-			"identity.reauth_required, wrong → 403 identity.reauth_failed. " + phoneCodeRule + " The other sessions are closed. " +
+			"identity.reauth_required, wrong → 403 identity.reauth_failed. " + phoneCodeRule + " " + renewedSessionDoc + " " +
 			resetProofsClose,
 	}, op.Meta{Action: string(authz.IdentityPasswordChange), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.changePassword)
@@ -349,11 +349,14 @@ func renewedHeaders(r SessionRenewal) RenewedSessionHeaders {
 	return RenewedSessionHeaders{SetCookie: sessionCookie(r.Token, r.AbsoluteExpiresAt, int(r.AbsoluteExpiresAt.Sub(r.RenewedAt).Seconds()))}
 }
 
-// renewedSessionDoc describes RenewedSessionHeaders in the operations that
-// change the second step (BE-302).
-const renewedSessionDoc = "Every other session of the account closes, and the current one goes on with a new credential: the " +
-	"cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; " +
-	"the credential of this request stops working)."
+// newCredentialDoc describes RenewedSessionHeaders; renewedSessionDoc is the
+// text of the operations that close the other sessions too (BE-302).
+const (
+	newCredentialDoc = "the current one goes on with a new credential: the " +
+		"cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; " +
+		"the credential of this request stops working)."
+	renewedSessionDoc = "Every other session of the account closes, and " + newCredentialDoc
+)
 
 // logout ends the session and expires its cookie. It sends no
 // Clear-Site-Data (BE-312): the API shares its origin with the web app, so
@@ -519,15 +522,19 @@ type changePasswordInput struct {
 	}
 }
 
-func (h handler) changePassword(ctx context.Context, in *changePasswordInput) (*struct{}, error) {
+func (h handler) changePassword(ctx context.Context, in *changePasswordInput) (*renewedOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.svc.ChangePassword(ctx, a, PasswordChange{
+	renewed, err := h.svc.ChangePassword(ctx, a, PasswordChange{
 		CurrentPassword: in.Body.CurrentPassword, NewPassword: string(in.Body.NewPassword), TOTPCode: reauthProof(in.Body.Reauth).TOTPCode,
 		PhoneCode: in.Body.PhoneCode,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
 // ---- requestEmailChange

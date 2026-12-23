@@ -33,6 +33,7 @@ func (p *pgIdentity) resetProofs(t *testing.T, store identity.Store, n int) pgPr
 	ctx := t.Context()
 	out := pgProofs{email: fmt.Sprintf("pg-proofs-%d@example.com", n), code: "123456"}
 	out.actor = p.pgUser(t, store, out.email)
+	p.openSession(t, out.actor)
 	user, number := out.actor.UserID, fmt.Sprintf("+90555%07d", n)
 	now := p.clk.Now()
 	on := now.Add(-identity.SMSResetWait)
@@ -102,14 +103,14 @@ func TestSetPassword_Postgres_ProofsCloseWithThePassword(t *testing.T) {
 
 	before := passwordHash()
 	failing := p.build(t, nil, func(d *identity.Deps) { d.Audit = noAudit{} })
-	if err := failing.ChangePassword(ctx, mine.actor, change); !errors.Is(err, errAuditDown) {
+	if err := renewErr(failing.ChangePassword(ctx, mine.actor, change)); !errors.Is(err, errAuditDown) {
 		t.Fatalf("ChangePassword = %v, want the audit failure", err)
 	}
 	if n := p.openProofs(t, mine.actor.UserID); n != 3 || passwordHash() != before {
 		t.Fatalf("after the rollback: %d open proofs (want 3), password changed %v", n, passwordHash() != before)
 	}
 
-	if err := p.build(t, nil).ChangePassword(ctx, mine.actor, change); err != nil {
+	if err := renewErr(p.build(t, nil).ChangePassword(ctx, mine.actor, change)); err != nil {
 		t.Fatal(err)
 	}
 	if n := p.openProofs(t, mine.actor.UserID); n != 0 || passwordHash() == before {

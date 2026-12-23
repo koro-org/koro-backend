@@ -124,7 +124,7 @@ func TestChangePassword_ReauthMissing_403(t *testing.T) {
 	e := newEnv(t)
 	e.activeUser(t, "c@example.com")
 	_, a := e.login(t, "c@example.com", identity.ClientWeb)
-	err := e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{NewPassword: "Yeni-Ve-Uzun-Parola-4821"})
+	err := renewErr(e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{NewPassword: "Yeni-Ve-Uzun-Parola-4821"}))
 	problemtest.WantErr(t, err, identity.ErrReauthRequired)
 	wantStatus(t, err, http.StatusForbidden)
 	// The same proof is required by e-mail change.
@@ -141,7 +141,7 @@ func TestChangePassword_ReauthWrong_403AndRateLimited(t *testing.T) {
 	_ = keepActor
 	wrong := identity.PasswordChange{CurrentPassword: "not-the-password-1", NewPassword: "Yeni-Ve-Uzun-Parola-4821"}
 	for i := range 5 {
-		err := e.svc.ChangePassword(ctx, a, wrong)
+		err := renewErr(e.svc.ChangePassword(ctx, a, wrong))
 		problemtest.WantErr(t, err, identity.ErrReauthFailed)
 		wantStatus(t, err, http.StatusForbidden) // 403, not 401: the client keeps its session
 		if i == 0 {
@@ -152,7 +152,7 @@ func TestChangePassword_ReauthWrong_403AndRateLimited(t *testing.T) {
 		}
 	}
 	// Locked: even the right password is refused until the lock ends.
-	err := e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Ve-Uzun-Parola-4821"})
+	err := renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Ve-Uzun-Parola-4821"}))
 	problemtest.WantErr(t, err, problem.ErrRateLimited)
 	wantStatus(t, err, http.StatusTooManyRequests)
 	// The reauth class counts failures per user in the service (06 H-6).
@@ -160,7 +160,7 @@ func TestChangePassword_ReauthWrong_403AndRateLimited(t *testing.T) {
 		t.Fatalf("reauth class not applied: %v", e.lim.Calls())
 	}
 	e.clk.Advance(16 * time.Minute)
-	if err := e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Ve-Uzun-Parola-4821"}); err != nil {
+	if err := renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Ve-Uzun-Parola-4821"})); err != nil {
 		t.Fatalf("after the lock: %v", err)
 	}
 	// The current session stays, the others close.

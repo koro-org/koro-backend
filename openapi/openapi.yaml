@@ -37384,7 +37384,7 @@ paths:
       x-koro-terms-gate: exempt
   /api/v1/me/mfa/verify:
     post:
-      description: Step-up after a role that requires MFA arrived (403 authz.mfa_required). A code is accepted once; recovery codes are not accepted here.
+      description: "Step-up after a role that requires MFA arrived (403 authz.mfa_required). A code is accepted once; recovery codes are not accepted here. The other sessions stay as they are, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working). A session that is verified already gets a new one too."
       operationId: verifyMfa
       requestBody:
         content:
@@ -37395,6 +37395,15 @@ paths:
       responses:
         "204":
           description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
@@ -37768,7 +37777,7 @@ paths:
       x-koro-surface: self
   /api/v1/me/password:
     post:
-      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code. The other sessions are closed. Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working."
+      description: "current_password is the re-authentication proof (MFA accounts add reauth.totp_code): missing → 403 identity.reauth_required, wrong → 403 identity.reauth_failed. While the SMS second step is on and the proof is the password, phone_code must carry the code of sendPhoneChangeCode (403 identity.phone_code_required without it; 422 identity.invalid_sms_code for a wrong, used or expired one, counted towards the account lockout). The code stays usable when the call fails for another reason. A totp_code proof needs no phone_code. Every other session of the account closes, and the current one goes on with a new credential: the cookie for web clients, the X-Koro-Session-Token response header for mobile ones (store it before the next request; the credential of this request stops working). Every open password reset of the account (e-mail link, SMS code, reset_token) and its unconfirmed e-mail change stop working."
       operationId: changeMyPassword
       requestBody:
         content:
@@ -37779,6 +37788,15 @@ paths:
       responses:
         "204":
           description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: The new cookie of a web session
+                type: string
+            X-Koro-Session-Token:
+              schema:
+                description: "The new bearer token of a mobile session: store it before the next request, the old one stopped working"
+                type: string
         "429":
           $ref: "#/components/responses/RateLimited"
         default:

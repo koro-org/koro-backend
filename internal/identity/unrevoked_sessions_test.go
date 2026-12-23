@@ -48,7 +48,7 @@ func TestUnrevokedSessionIDs_FollowsTheSessionsLife(t *testing.T) {
 	wantUnrevoked(t, e, u.ID, web.Session.ID, mob.Session.ID)
 
 	// A password change keeps the session that made it.
-	if err := e.svc.ChangePassword(ctx, webActor, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Ve-Uzun-Parola-4821"}); err != nil {
+	if err := renewErr(e.svc.ChangePassword(ctx, webActor, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Ve-Uzun-Parola-4821"})); err != nil {
 		t.Fatal(err)
 	}
 	wantUnrevoked(t, e, u.ID, web.Session.ID)

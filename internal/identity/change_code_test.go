@@ -34,7 +34,7 @@ type codeChange struct {
 func codeChanges(email string) []codeChange {
 	password := func(pw string) func(context.Context, *env, authz.Actor, identity.ReauthProof, string) error {
 		return func(ctx context.Context, e *env, a authz.Actor, p identity.ReauthProof, phoneCode string) error {
-			return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: pw, PhoneCode: phoneCode})
+			return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: pw, PhoneCode: phoneCode}))
 		}
 	}
 	address := func(to string) func(context.Context, *env, authz.Actor, identity.ReauthProof, string) error {

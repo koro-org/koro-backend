@@ -161,10 +161,10 @@ func TestTOTPChange(t *testing.T) {
 			if s := e.session(t, u.ID, other); s.RevokedAt != nil || !bytes.Equal(e.session(t, u.ID, a.SessionID).TokenHash, token) {
 				t.Fatal("the start touched the sessions")
 			}
-			if err := e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret)); err != nil {
+			if err := renewErr(e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret))); err != nil {
 				t.Fatalf("the app in use after the start: %v", err)
 			}
-			problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, totpCode(t, c.Secret, e.clk.Now())), identity.ErrInvalidMFACode)
+			problemtest.WantErr(t, renewErr(e.svc.VerifyMFA(ctx, a, totpCode(t, c.Secret, e.clk.Now()))), identity.ErrInvalidMFACode)
 
 			// The same 30-second step as the old app's last code: another
 			// secret's code of it is a new one.
@@ -191,9 +191,9 @@ func TestTOTPChange(t *testing.T) {
 			}
 
 			// The new app's code works once, the old app's no more.
-			problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, first), identity.ErrInvalidMFACode)
-			problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret)), identity.ErrInvalidMFACode)
-			if err := e.svc.VerifyMFA(ctx, a, totpCode(t, c.Secret, e.clk.Now())); err != nil {
+			problemtest.WantErr(t, renewErr(e.svc.VerifyMFA(ctx, a, first)), identity.ErrInvalidMFACode)
+			problemtest.WantErr(t, renewErr(e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret))), identity.ErrInvalidMFACode)
+			if err := renewErr(e.svc.VerifyMFA(ctx, a, totpCode(t, c.Secret, e.clk.Now()))); err != nil {
 				t.Fatalf("the new app: %v", err)
 			}
 			problemtest.WantErr(t, e.signInWith(t, email, identity.MFALogin{RecoveryCode: codes[5]}), identity.ErrMFALoginFailed)
@@ -433,7 +433,7 @@ func TestTOTPChange_LeftOpen(t *testing.T) {
 	if n := e.chal.Len(); n != 0 {
 		t.Fatalf("%d entries left in the store", n)
 	}
-	if err := e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret)); err != nil {
+	if err := renewErr(e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret))); err != nil {
 		t.Fatalf("the app in use: %v", err)
 	}
 

@@ -18,8 +18,11 @@ import (
 //   - a change of the second step (TOTP on or off, new recovery codes, the
 //     SMS step on or off, another number under it) ends every session but the
 //     caller's, and the caller's goes on with a new token (renewSession);
-//   - a new password ends every other session (setPassword), an
-//     administrator's action every one (admin.go, roles.go);
+//   - a new password ends every other session (setPassword), and the caller's
+//     goes on with a new token (ChangePassword; BE-320); a reset ends every one;
+//   - a step-up ends none, and the session it raises goes on with a new token
+//     (VerifyMFA; BE-320);
+//   - an administrator's action ends every one (admin.go, roles.go);
 //   - revokeMyOtherSessions ends every session but the caller's on request.
 //
 // Each of them decides under the lock of the account's row, as openSession
@@ -34,10 +37,10 @@ import (
 // renews the session.
 
 // SessionRenewal is the caller's session after an operation that changed how
-// the account signs in: the same session (ID, windows, step-up) with a new
-// token, returned exactly once; the token of the request stopped working when
-// the operation committed. The zero value: nothing changed, the session keeps
-// its token.
+// the account signs in or proved its second factor again: the same session
+// (ID, windows, step-up) with a new token, returned exactly once; the token of
+// the request stopped working when the operation committed. The zero value:
+// nothing changed, the session keeps its token.
 type SessionRenewal struct {
 	Token             string
 	Client            ClientKind
@@ -67,29 +70,38 @@ func (s *service) callerSession(ctx context.Context, a authz.Actor) (Session, er
 	return sess, nil
 }
 
-// renewSession ends what the earlier way to sign in opened, in the
-// transaction carried by ctx, whose caller holds the account's row: the
-// session mine, as callerSession accepted it before the proof, gets a new token
-// and every other one closes with reason mfa_change. It returns how many
-// closed. ErrUnauthenticated (roll back) when mine ended or was renewed
-// meanwhile: the request's credential no longer stands for the account.
-func (s *service) renewSession(ctx context.Context, mine Session, now time.Time) (SessionRenewal, int, error) {
+// rotateSession gives the session mine, as callerSession accepted it before
+// the proof, a new token, in the transaction carried by ctx, whose caller holds
+// the account's row. ErrUnauthenticated (roll back) when mine ended or was
+// renewed meanwhile: the request's credential no longer stands for the account.
+func (s *service) rotateSession(ctx context.Context, mine Session, now time.Time) (SessionRenewal, error) {
 	raw, hash, err := token.New()
 	if err != nil {
-		return SessionRenewal{}, 0, err
+		return SessionRenewal{}, err
 	}
 	rotated, err := s.sessions().RotateSessionToken(ctx, mine.UserID, mine.ID, mine.TokenHash, hash)
 	if err != nil {
-		return SessionRenewal{}, 0, err
+		return SessionRenewal{}, err
 	}
 	if !rotated {
-		return SessionRenewal{}, 0, ErrUnauthenticated
+		return SessionRenewal{}, ErrUnauthenticated
+	}
+	return SessionRenewal{Token: raw, Client: mine.ClientKind, AbsoluteExpiresAt: mine.AbsoluteExpiresAt, RenewedAt: now}, nil
+}
+
+// renewSession ends what the earlier way to sign in opened: the session mine
+// goes on with a new token (rotateSession, in the same transaction) and every
+// other one closes with reason mfa_change. It returns how many closed.
+func (s *service) renewSession(ctx context.Context, mine Session, now time.Time) (SessionRenewal, int, error) {
+	renewed, err := s.rotateSession(ctx, mine, now)
+	if err != nil {
+		return SessionRenewal{}, 0, err
 	}
 	n, err := s.sessions().RevokeUserSessions(ctx, mine.UserID, &mine.ID, now, RevokeMFAChange)
 	if err != nil {
 		return SessionRenewal{}, 0, err
 	}
-	return SessionRenewal{Token: raw, Client: mine.ClientKind, AbsoluteExpiresAt: mine.AbsoluteExpiresAt, RenewedAt: now}, n, nil
+	return renewed, n, nil
 }
 
 // replaceSession closes the session that the sign-in opened by the request of

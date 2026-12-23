@@ -176,7 +176,7 @@ func TestChangePassword_PastRequestDeadline_503NoPartialWrite(t *testing.T) {
 		o := newOverload(t)
 		o.h.late = map[string]bool{"hash": true}
 		start := time.Now()
-		err := o.svc.ChangePassword(request(t), o.a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword})
+		err := renewErr(o.svc.ChangePassword(request(t), o.a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword}))
 		wantOverload(t, err)
 		if waited := time.Since(start); waited != httpx.DefaultRequestTimeout {
 			t.Fatalf("the request ended after %v, want the whole budget %v", waited, httpx.DefaultRequestTimeout)
@@ -185,7 +185,7 @@ func TestChangePassword_PastRequestDeadline_503NoPartialWrite(t *testing.T) {
 
 		// The same request with a fresh budget goes through.
 		o.h.late = nil
-		if err := o.svc.ChangePassword(request(t), o.a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword}); err != nil {
+		if err := renewErr(o.svc.ChangePassword(request(t), o.a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword})); err != nil {
 			t.Fatalf("retry: %v", err)
 		}
 		if s, _ := o.store.Session(t.Context(), o.webSID); s.RevokeReason != identity.RevokePasswordChange {
@@ -215,7 +215,7 @@ func TestPasswordPaths_PastRequestDeadline_503NoLockout(t *testing.T) {
 	}{
 		{name: "changeMyPassword reauth", late: "verify", action: authz.IdentityPasswordChange,
 			call: func(t *testing.T, o *overload) error {
-				return o.svc.ChangePassword(request(t), o.a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword})
+				return renewErr(o.svc.ChangePassword(request(t), o.a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword}))
 			}},
 		{name: "reauth hook of other modules", late: "verify", action: authz.IdentityPasswordChange,
 			call: func(t *testing.T, o *overload) error {

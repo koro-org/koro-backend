@@ -379,7 +379,7 @@ func TestNewSignIn_AttackerCannotSuppressTheAlert(t *testing.T) {
 	if err := e.svc.RevokeMySession(t.Context(), a, holder.Session.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Baska-Bir-Uzun-Parola-4417"}); err != nil {
+	if err := renewErr(e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Baska-Bir-Uzun-Parola-4417"})); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.DeleteCurrentSession(t.Context(), a); err != nil {

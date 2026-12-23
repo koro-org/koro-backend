@@ -328,7 +328,8 @@ func (s *service) reauthFailed(ctx context.Context, u User) error {
 }
 
 // ChangePassword implements Service (changeMyPassword, R): every other
-// session closes (password_change) and the owner gets a security notice.
+// session closes (password_change), the current one goes on with a new token
+// (rotateSession; BE-320) and the owner gets a security notice.
 // The proof is current_password, plus the TOTP code on an MFA account
 // (03 §6.2); a refused one, or one of a password that is no longer the
 // account's when the new one is written (whileProven), is the denied record
@@ -336,33 +337,38 @@ func (s *service) reauthFailed(ctx context.Context, u User) error {
 // the SMS second step is on and TOTP is not, the change takes the code of the
 // current number too (in.PhoneCode, as in StartPhoneVerification; BE-318):
 // used with the change, left for the next try by a refused new password.
-func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) error {
+func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) (SessionRenewal, error) {
+	fail := func(err error) (SessionRenewal, error) { return SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityPasswordChange, ownUser(a)); err != nil {
-		return err
+		return fail(err)
 	}
 	if s.d.Hasher == nil {
-		return ErrUnavailable
+		return fail(ErrUnavailable)
+	}
+	mine, err := s.callerSession(ctx, a)
+	if err != nil {
+		return fail(err)
 	}
 	p, err := s.reauthWith(ctx, a, ReauthProof{Password: in.CurrentPassword, TOTPCode: in.TOTPCode}, proofWithPassword,
 		reauthDenied(authz.IdentityPasswordChange, resourceUser, &a.UserID, nil))
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	changeCode, err := s.checkChangeCode(ctx, a, authz.IdentityPasswordChange, p.kind, in.PhoneCode)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if err := s.checkNewPassword(in.NewPassword, userPasswordContext(p.account), "body.new_password"); err != nil {
-		return err
+		return fail(err)
 	}
 	if subtle.ConstantTimeCompare([]byte(norm.NFKC.String(in.NewPassword)), []byte(norm.NFKC.String(in.CurrentPassword))) == 1 {
-		return invalid(ErrPasswordUnchanged, "body.new_password", "must differ from the current password")
+		return fail(invalid(ErrPasswordUnchanged, "body.new_password", "must differ from the current password"))
 	}
 	hash, err := s.d.Hasher.Hash(ctx, in.NewPassword)
 	if err != nil {
-		return err // before the transaction: nothing is written
+		return fail(err) // before the transaction: nothing is written
 	}
-	keep := a.SessionID
+	var renewed SessionRenewal
 	err = s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, cur User) error {
 		if p.clears {
 			cur.FailedLogins, cur.LockedUntil = 0, nil
@@ -370,7 +376,11 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 		if err := s.takeChangeCode(ctx, &cur, p.kind, changeCode); err != nil {
 			return err
 		}
-		n, err := s.setPassword(ctx, cur, hash, &keep, s.now())
+		now := s.now()
+		if renewed, err = s.rotateSession(ctx, mine, now); err != nil {
+			return err
+		}
+		n, err := s.setPassword(ctx, cur, hash, &mine.ID, now)
 		if err != nil {
 			return err
 		}
@@ -378,10 +388,10 @@ func (s *service) ChangePassword(ctx context.Context, a authz.Actor, in Password
 			map[string]any{audit.MetaReauth: p.kind, "sessions_revoked": n}, changeCode)).By(a))
 	})
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "password changed", slog.String("user_id", a.UserID.String()))
-	return nil
+	return renewed, nil
 }
 
 // setPassword sets hash as the password of cur, an account its caller locked

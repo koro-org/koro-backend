@@ -55,7 +55,8 @@ func registerMFAAndAdmin(api huma.API, h handler) {
 		OperationID: "verifyMfa", Method: http.MethodPost, Path: "/me/mfa/verify", DefaultStatus: http.StatusNoContent,
 		Summary: "Make the current session MFA-verified",
 		Description: "Step-up after a role that requires MFA arrived (403 authz.mfa_required). A code is accepted " +
-			"once; recovery codes are not accepted here.",
+			"once; recovery codes are not accepted here. The other sessions stay as they are, and " + newCredentialDoc +
+			" A session that is verified already gets a new one too.",
 	}, op.Meta{Action: string(authz.IdentityMfaVerify), Surface: op.SurfaceSelf, Idempotency: op.IdempotencyOptional}, h.verifyMFA)
 
 	op.Register(api, "identity", huma.Operation{
@@ -326,12 +327,16 @@ func (h handler) confirmTOTPChange(ctx context.Context, in *changeConfirmInput) 
 	return &recoveryCodesOutput{RenewedSessionHeaders: renewedHeaders(renewed), Body: RecoveryCodesDTO{RecoveryCodes: codes}}, nil
 }
 
-func (h handler) verifyMFA(ctx context.Context, in *codeInput) (*struct{}, error) {
+func (h handler) verifyMFA(ctx context.Context, in *codeInput) (*renewedOutput, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.svc.VerifyMFA(ctx, a, in.Body.Code)
+	renewed, err := h.svc.VerifyMFA(ctx, a, in.Body.Code)
+	if err != nil {
+		return nil, err
+	}
+	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
 type reauthOnlyInput struct {

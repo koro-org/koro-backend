@@ -52,8 +52,8 @@ func TestCompleteMFALogin_EndsWithThePassword(t *testing.T) {
 			return secret
 		},
 		"password change": func(t *testing.T, e *env, a authz.Actor, secret string) string {
-			if err := e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword,
-				TOTPCode: e.nextCode(t, secret)}); err != nil {
+			if err := renewErr(e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword,
+				TOTPCode: e.nextCode(t, secret)})); err != nil {
 				t.Fatal(err)
 			}
 			return secret

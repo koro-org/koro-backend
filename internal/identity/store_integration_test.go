@@ -345,6 +345,15 @@ func (p *pgIdentity) pgUser(t *testing.T, store identity.Store, email string, ro
 	return authz.Actor{Kind: authz.KindUser, UserID: u.ID, SessionID: uuid.NewV7(), PlatformRoles: roles, MFAVerified: true}
 }
 
+// openSession opens the session that a, an actor of pgUser, names.
+func (p *pgIdentity) openSession(t *testing.T, a authz.Actor) {
+	t.Helper()
+	if _, err := p.d.Pool.Exec(t.Context(), `INSERT INTO sessions (id, user_id, token_hash, client_kind, idle_expires_at, absolute_expires_at)
+		VALUES ($1, $2, $3, 'web', now() + interval '1 hour', now() + interval '2 hours')`, a.SessionID, a.UserID, token.Hash(a.SessionID.String())); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestRoles_FourEyesOnPostgres runs the 06 H-17 flow over PostgreSQL:
 // serializable transactions, the CHECKs and the 06 H-33 reader.
 func TestRoles_FourEyesOnPostgres(t *testing.T) {
@@ -412,10 +421,7 @@ func TestMFA_OnPostgres(t *testing.T) {
 	store := identity.NewGormStore(p.d.ORM)
 	ctx := t.Context()
 	u := p.pgUser(t, store, "pg-mfa@example.com")
-	if _, err := p.d.Pool.Exec(ctx, `INSERT INTO sessions (id, user_id, token_hash, client_kind, idle_expires_at, absolute_expires_at)
-		VALUES ($1, $2, $3, 'web', now() + interval '1 hour', now() + interval '2 hours')`, u.SessionID, u.UserID, token.Hash(u.SessionID.String())); err != nil {
-		t.Fatal(err)
-	}
+	p.openSession(t, u)
 	enr, err := svc.EnrollTOTP(ctx, u, identity.ReauthProof{Password: goodPassword})
 	if err != nil {
 		t.Fatal(err)
@@ -434,10 +440,10 @@ func TestMFA_OnPostgres(t *testing.T) {
 	}
 	p.clk.Advance(30 * time.Second)
 	code := totpCode(t, enr.Secret, p.clk.Now())
-	if err := svc.VerifyMFA(ctx, u, code); err != nil {
+	if err := renewErr(svc.VerifyMFA(ctx, u, code)); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if err := svc.VerifyMFA(ctx, u, code); !errors.Is(err, identity.ErrInvalidMFACode) {
+	if err := renewErr(svc.VerifyMFA(ctx, u, code)); !errors.Is(err, identity.ErrInvalidMFACode) {
 		t.Fatalf("replay = %v", err)
 	}
 	sup := p.pgUser(t, store, "pg-sup@koro.test", authz.PlatformSupport)

@@ -4,6 +4,7 @@ package ledger_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"testing"
 	"uuid"
@@ -96,6 +97,11 @@ func TestApprovePayout_PasswordChangedBeforeTheWrite_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.w.exec(`UPDATE users SET password_hash = $2 WHERE id = $1`, b.UserID, hash)
+	// b changes the password with a session of their own (BE-320).
+	holder, credential := b, sha256.Sum256(b.UserID[:])
+	holder.SessionID, holder.Credential = uuid.NewV7(), authz.NewCredentialDigest(credential)
+	e.w.exec(`INSERT INTO sessions (id, user_id, token_hash, client_kind, idle_expires_at, absolute_expires_at)
+		VALUES ($1, $2, $3, 'web', now() + interval '1 hour', now() + interval '2 hours')`, holder.SessionID, holder.UserID, credential[:])
 	p, err := e.svc.AdminCreatePayout(ctxOf(t, a), a, ledger.CreatePayoutInput{PayeeID: payee})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +126,8 @@ func TestApprovePayout_PasswordChangedBeforeTheWrite_Postgres(t *testing.T) {
 	}
 
 	reauth.then = func(ctx context.Context) error {
-		return reauth.ChangePassword(ctx, b, identity.PasswordChange{CurrentPassword: reauthPassword, NewPassword: newPassword})
+		_, err := reauth.ChangePassword(ctx, holder, identity.PasswordChange{CurrentPassword: reauthPassword, NewPassword: newPassword})
+		return err
 	}
 	if _, err := e.svc.AdminApprovePayout(ctx, b, p.ID, identity.ReauthProof{Password: reauthPassword}); !errors.Is(err, identity.ErrReauthFailed) {
 		t.Fatalf("approval after the password changed: %v, want %v", err, identity.ErrReauthFailed)

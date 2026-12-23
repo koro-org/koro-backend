@@ -42,7 +42,7 @@ func TestSetPassword_ClosesEveryResetProof(t *testing.T) {
 		set  func(t *testing.T, e *env, a authz.Actor, p proofs) error
 	}{
 		{"the holder's change", func(t *testing.T, e *env, a authz.Actor, _ proofs) error {
-			return e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: changed})
+			return renewErr(e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: changed}))
 		}},
 		{"the e-mail link", func(t *testing.T, e *env, _ authz.Actor, p proofs) error {
 			return e.svc.ConfirmPasswordReset(t.Context(), authz.Anonymous(), p.link, changed)

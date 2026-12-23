@@ -490,44 +490,63 @@ func (s *service) settleTOTP(ctx context.Context, cur User, mine Session, hashes
 }
 
 // VerifyMFA implements Service (verifyMfa): step-up of the current session
-// after a role arrived (03 §6.4-2). Recovery codes are not accepted here.
-func (s *service) VerifyMFA(ctx context.Context, a authz.Actor, raw string) error {
+// after a role arrived (03 §6.4-2). Recovery codes are not accepted here. An
+// accepted code raises the session and gives it a new token in one transaction
+// (rotateSession; BE-320): the earlier token never stands for the raised
+// session. A session that is MFA-verified already gets a new one too, since the
+// code authenticates its holder again. The account's other sessions stay as they
+// are.
+func (s *service) VerifyMFA(ctx context.Context, a authz.Actor, raw string) (SessionRenewal, error) {
+	fail := func(err error) (SessionRenewal, error) { return SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityMfaVerify, ownUser(a)); err != nil {
-		return err
+		return fail(err)
 	}
 	if err := s.mfaReady(); err != nil {
-		return err
+		return fail(err)
 	}
 	u, err := s.users().User(ctx, a.UserID)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if !u.MFAEnabled {
-		return ErrMFANotEnabled
+		return fail(ErrMFANotEnabled)
+	}
+	mine, err := s.callerSession(ctx, a) // before the code: a request that cannot succeed spends none
+	if err != nil {
+		return fail(err)
 	}
 	if u.locked(s.now()) {
-		return problem.ErrRateLimited
+		return fail(problem.ErrRateLimited)
 	}
 	ok, err := s.verifyTOTP(ctx, u.ID, raw)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if !ok {
-		return s.mfaCodeFailed(ctx, u, codeDenied(authz.IdentityMfaVerify, resourceSession, a.SessionID, a, nil))
+		return fail(s.mfaCodeFailed(ctx, u, codeDenied(authz.IdentityMfaVerify, resourceSession, a.SessionID, a, nil)))
 	}
-	if err := s.resetFailures(ctx, u); err != nil {
-		return err
-	}
-	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		marked, err := s.sessions().MarkSessionMFA(ctx, u.ID, a.SessionID, s.now())
+	var renewed SessionRenewal
+	err = s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.resetFailures(ctx, u); err != nil { // locks the account's row
+			return err
+		}
+		now := s.now()
+		marked, err := s.sessions().MarkSessionMFA(ctx, u.ID, mine.ID, now)
 		if err != nil {
 			return err
 		}
 		if !marked {
 			return ErrUnauthenticated // the session ended meanwhile
 		}
-		return s.d.Audit.Log(ctx, event(authz.IdentityMfaVerify, audit.Success, resourceSession, a.SessionID, nil).By(a))
+		if renewed, err = s.rotateSession(ctx, mine, now); err != nil {
+			return err
+		}
+		return s.d.Audit.Log(ctx, event(authz.IdentityMfaVerify, audit.Success, resourceSession, mine.ID, nil).By(a))
 	})
+	if err != nil {
+		return fail(err)
+	}
+	return renewed, nil
 }
 
 // DisableTOTP implements Service (disableTotp, R): refused for MFA roles

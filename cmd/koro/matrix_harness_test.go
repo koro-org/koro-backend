@@ -70,6 +70,7 @@ import (
 
 	"koro/internal/authz"
 	"koro/internal/authz/authztest"
+	"koro/internal/identity"
 	"koro/internal/notify"
 	"koro/internal/platform/config"
 	"koro/internal/platform/httpx"
@@ -1006,6 +1007,10 @@ type matrixApp struct {
 	res *authztest.Resolver
 	fx  *matrixFixtures
 	cfg map[string]any
+	// renewed holds the tokens of the personas whose session an earlier step
+	// renewed (BE-320). Only a request that succeeds writes it, and none of
+	// those runs on a shared application (sharedSafe).
+	renewed map[string]string
 }
 
 func realMatrixOptions() matrixOptions {
@@ -1031,7 +1036,7 @@ func (env *matrixEnv) newMatrixApp(t *testing.T, cfg map[string]any) *matrixApp 
 		}
 		c.notify.templates = tpl
 	}
-	a := &matrixApp{c: c, fx: &matrixFixtures{m: env.m, saved: map[string]uuid.UUID{}}, cfg: cfg}
+	a := &matrixApp{c: c, fx: &matrixFixtures{m: env.m, saved: map[string]uuid.UUID{}}, cfg: cfg, renewed: map[string]string{}}
 	for _, k := range slices.Sorted(maps.Keys(cfg)) {
 		claimed := env.opts.configKeys[k]
 		for _, mod := range c.modules() {
@@ -1369,23 +1374,43 @@ func (a *matrixApp) do(t *testing.T, m *matrix, c matrixCase) (int, string) {
 	}
 	rec := httptest.NewRecorder()
 	a.app.Handler().ServeHTTP(rec, req)
+	if tok := rec.Header().Get(identity.HeaderSessionToken); tok != "" {
+		a.renew(t, c.persona, tok)
+	}
 	return rec.Code, rec.Body.String()
 }
 
+// renew makes tok, the answer of an operation that renewed the session of a
+// persona, the token of its next requests, as a client does.
+func (a *matrixApp) renew(t *testing.T, name, tok string) {
+	t.Helper()
+	p, ok := authztest.Get(name)
+	if !ok {
+		t.Fatalf("unknown persona %q", name)
+	}
+	a.renewed[name] = tok
+	a.res.Add(tok, p.Actor)
+}
+
 // token returns the bearer token of a persona or helper ("" for
-// anonymous); mfa overrides the session's MFA state (scenario steps).
+// anonymous); mfa overrides the session's MFA state (scenario steps): another
+// token for the resolver, the same session and credential for the service.
 func (a *matrixApp) token(t *testing.T, name string, mfa *bool) string {
 	t.Helper()
 	p, ok := authztest.Get(name)
 	if !ok {
 		t.Fatalf("unknown persona %q", name)
 	}
-	if mfa == nil || p.Token == "" || *mfa == p.Actor.MFAVerified {
-		return p.Token
+	tok := p.Token
+	if renewed, ok := a.renewed[name]; ok {
+		tok = renewed
+	}
+	if mfa == nil || tok == "" || *mfa == p.Actor.MFAVerified {
+		return tok
 	}
 	actor := p.Actor
-	actor.MFAVerified = *mfa
-	tok := fmt.Sprintf("%s#mfa=%v", p.Token, *mfa)
+	actor.MFAVerified, actor.Credential = *mfa, authz.NewCredentialDigest(sha256.Sum256([]byte(tok)))
+	tok = fmt.Sprintf("%s#mfa=%v", tok, *mfa)
 	a.res.Add(tok, actor)
 	return tok
 }

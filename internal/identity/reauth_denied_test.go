@@ -381,7 +381,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			_, a := e.login(t, "pw@example.com", identity.ClientMobile)
 			return e.password(rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
-					return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: newPassword})
+					return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: newPassword}))
 				},
 				denied: deniedRow(authz.IdentityPasswordChange, u.ID, "user", &u.ID, nil)})
 		}},
@@ -396,7 +396,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			u, a, secret, _ := e.mfaUser(t, "pwmfa@example.com")
 			return e.totpProof(t, rOperation{user: u.ID,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
-					return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: newPassword})
+					return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: newPassword}))
 				},
 				denied: deniedRow(authz.IdentityPasswordChange, u.ID, "user", &u.ID, nil)}, secret, true)
 		}},

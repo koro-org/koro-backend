@@ -38,7 +38,7 @@ func TestReauth_EndsWithThePassword(t *testing.T) {
 	} {
 		for opName, op := range map[authz.Action]func(ctx context.Context, e *reauthEnv, a authz.Actor) error{
 			authz.IdentityPasswordChange: func(ctx context.Context, e *reauthEnv, a authz.Actor) error {
-				return e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword})
+				return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: newPassword}))
 			},
 			authz.IdentityEmailChangeRequest: func(ctx context.Context, e *reauthEnv, a authz.Actor) error {
 				return e.svc.RequestEmailChange(ctx, a, "other@koro.test", pwProof, "")

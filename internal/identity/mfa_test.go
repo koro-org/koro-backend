@@ -102,26 +102,26 @@ func TestTOTP_ReplaySameCode_Rejected(t *testing.T) {
 	ctx := t.Context()
 
 	// The confirmation code itself is used: the same step is refused.
-	if err := e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now())); err == nil {
+	if err := renewErr(e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now()))); err == nil {
 		t.Fatal("the confirmation code was accepted a second time")
 	}
 	c := e.nextCode(t, secret)
-	if err := e.svc.VerifyMFA(ctx, a, c); err != nil {
+	if err := renewErr(e.svc.VerifyMFA(ctx, a, c)); err != nil {
 		t.Fatalf("first use: %v", err)
 	}
 	// Same code, same 30-second window: refused (R-002: the library does not do this).
-	err := e.svc.VerifyMFA(ctx, a, c)
+	err := renewErr(e.svc.VerifyMFA(ctx, a, c))
 	problemtest.WantErr(t, err, identity.ErrInvalidMFACode)
 	// The previous step is still inside the ±1 tolerance but older than the
 	// last used one: refused too.
-	problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now().Add(-30*time.Second))), identity.ErrInvalidMFACode)
+	problemtest.WantErr(t, renewErr(e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now().Add(-30*time.Second)))), identity.ErrInvalidMFACode)
 	// The same code as a re-authentication proof: refused as well.
 	err = e.svc.RequestEmailChange(ctx, a, "new@example.com", identity.ReauthProof{TOTPCode: c}, "")
 	problemtest.WantErr(t, err, identity.ErrReauthFailed)
 	// Two steps out of tolerance: refused.
-	problemtest.WantErr(t, e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now().Add(90*time.Second))), identity.ErrInvalidMFACode)
+	problemtest.WantErr(t, renewErr(e.svc.VerifyMFA(ctx, a, totpCode(t, secret, e.clk.Now().Add(90*time.Second)))), identity.ErrInvalidMFACode)
 	// The next window works again (inside the reauth class: 4 failures so far).
-	if err := e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret)); err != nil {
+	if err := renewErr(e.svc.VerifyMFA(ctx, a, e.nextCode(t, secret))); err != nil {
 		t.Fatalf("next window: %v", err)
 	}
 }
@@ -414,9 +414,9 @@ func TestReauth_TOTPPathForMFAUsers(t *testing.T) {
 	}
 	// changeMyPassword: current password AND the TOTP code.
 	in := identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Yeni-Parola-Kayik-77"}
-	problemtest.WantErr(t, e.svc.ChangePassword(ctx, a, in), identity.ErrReauthRequired)
+	problemtest.WantErr(t, renewErr(e.svc.ChangePassword(ctx, a, in)), identity.ErrReauthRequired)
 	in.TOTPCode = e.nextCode(t, secret)
-	if err := e.svc.ChangePassword(ctx, a, in); err != nil {
+	if err := renewErr(e.svc.ChangePassword(ctx, a, in)); err != nil {
 		t.Fatalf("change password: %v", err)
 	}
 	// A wrong proof counts towards the lockout (05 §14.1).

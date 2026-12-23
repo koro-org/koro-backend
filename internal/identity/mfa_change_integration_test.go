@@ -51,7 +51,7 @@ func TestTOTPChange_Postgres(t *testing.T) {
 		if n := s.count(t, `SELECT count(*) FROM mfa_recovery_codes WHERE user_id = $1 AND used_at IS NULL`, s.a.UserID); n != 9 {
 			t.Fatalf("%d unused recovery codes after the start, want 9", n)
 		}
-		if err := s.svc.VerifyMFA(ctx, s.a, totpCode(t, s.secret, s.clk.Now())); err != nil {
+		if err := renewErr(s.svc.VerifyMFA(ctx, s.a, totpCode(t, s.secret, s.clk.Now()))); err != nil {
 			t.Fatalf("the app in use: %v", err)
 		}
 		codes, r, err := s.svc.ConfirmTOTPChange(ctx, s.a, totpCode(t, c.Secret, s.clk.Now()), pwProof)
@@ -66,10 +66,10 @@ func TestTOTPChange_Postgres(t *testing.T) {
 			t.Fatal("the account does not have the new authenticator, sealed")
 		}
 		s.clk.Advance(30 * time.Second)
-		if err := s.svc.VerifyMFA(ctx, s.a, totpCode(t, s.secret, s.clk.Now())); !errors.Is(err, identity.ErrInvalidMFACode) {
+		if err := renewErr(s.svc.VerifyMFA(ctx, s.a, totpCode(t, s.secret, s.clk.Now()))); !errors.Is(err, identity.ErrInvalidMFACode) {
 			t.Fatalf("the old app = %v", err)
 		}
-		if err := s.svc.VerifyMFA(ctx, s.a, totpCode(t, c.Secret, s.clk.Now())); err != nil {
+		if err := renewErr(s.svc.VerifyMFA(ctx, s.a, totpCode(t, c.Secret, s.clk.Now()))); err != nil {
 			t.Fatalf("the new app: %v", err)
 		}
 	})

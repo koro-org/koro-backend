@@ -694,7 +694,7 @@ func TestSignIn_LockedMeanwhile(t *testing.T) {
 		_, a, secret, _ := e.mfaUser(t, address)
 		code := e.nextCode(t, secret)
 		e.lock.arm(guesses(t, e.env))
-		problemtest.WantErr(t, e.svc.VerifyMFA(t.Context(), a, code), problem.ErrRateLimited)
+		problemtest.WantErr(t, renewErr(e.svc.VerifyMFA(t.Context(), a, code)), problem.ErrRateLimited)
 		refused(t, e.env, 1, 5, "invalid_credentials")
 	})
 }

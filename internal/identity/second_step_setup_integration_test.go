@@ -168,7 +168,7 @@ func TestSecurityChangeCode_Postgres(t *testing.T) {
 	}{
 		"password": {
 			func(ctx context.Context, svc identity.Service, a authz.Actor, phoneCode string) error {
-				return svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword, PhoneCode: phoneCode})
+				return renewErr(svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: otherPassword, PhoneCode: phoneCode}))
 			},
 			func(t *testing.T, s *pgSessions) int {
 				return s.count(t, `SELECT count(*) FROM sessions WHERE id = $1 AND revoke_reason = 'password_change'`, s.b.SessionID)

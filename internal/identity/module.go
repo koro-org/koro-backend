@@ -227,8 +227,9 @@ type Service interface {
 	RequestPasswordReset(ctx context.Context, a authz.Actor, email string) error
 	// ConfirmPasswordReset is confirmPasswordReset: every session closes.
 	ConfirmPasswordReset(ctx context.Context, a authz.Actor, token, newPassword string) error
-	// ChangePassword is changeMyPassword (R): the other sessions close.
-	ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) error
+	// ChangePassword is changeMyPassword (R): the other sessions close and the
+	// current one gets a new token (BE-320).
+	ChangePassword(ctx context.Context, a authz.Actor, in PasswordChange) (SessionRenewal, error)
 	// RequestEmailChange is requestEmailChange (R): a token to the new
 	// address, a notice to the old one. phoneCode as in StartPhoneVerification.
 	RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof, phoneCode string) error
@@ -250,12 +251,13 @@ type Service interface {
 	EnrollTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) (TOTPEnrollment, error)
 	// ConfirmTOTP is confirmTotp (R, 06 H-46): MFA on, ten recovery codes,
 	// the current session becomes MFA verified. Like every change of the
-	// second step (the operations that answer a SessionRenewal), it closes
-	// the account's other sessions and gives the current one a new token
-	// (BE-302). phoneCode as in StartPhoneVerification (BE-314).
+	// second step, it closes the account's other sessions and gives the
+	// current one a new token (SessionRenewal; BE-302). phoneCode as in
+	// StartPhoneVerification (BE-314).
 	ConfirmTOTP(ctx context.Context, a authz.Actor, code string, proof ReauthProof, phoneCode string) (RecoveryCodes, SessionRenewal, error)
-	// VerifyMFA is verifyMfa: step-up of the current session.
-	VerifyMFA(ctx context.Context, a authz.Actor, code string) error
+	// VerifyMFA is verifyMfa: step-up of the current session, which gets a new
+	// token; the other sessions stay (BE-320).
+	VerifyMFA(ctx context.Context, a authz.Actor, code string) (SessionRenewal, error)
 	// DisableTOTP is disableTotp (R; 409 for MFA roles, k1).
 	DisableTOTP(ctx context.Context, a authz.Actor, proof ReauthProof) (SessionRenewal, error)
 	// StartTOTPChange is startTotpChange (R; BE-311): a new secret, returned

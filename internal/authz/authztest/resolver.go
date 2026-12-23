@@ -15,8 +15,8 @@ import (
 // bearer tokens to actors, so the full HTTP stack runs without identity
 // (BE-014). It follows the production contract: unknown tokens and cookie
 // credentials are problem.ErrUnauthenticated, the actor carries the digest of
-// the request's credential and goes into ctx with authz.WithActor and
-// obs.WithActorID.
+// the request's credential (or its own, see Add) and goes into ctx with
+// authz.WithActor and obs.WithActorID.
 type Resolver struct {
 	mu     sync.RWMutex
 	actors map[[sha256.Size]byte]authz.Actor
@@ -35,7 +35,9 @@ func NewResolver(ps ...Persona) *Resolver {
 }
 
 // Add registers a bearer token for a (scenario variants: a session without
-// MFA, a lapsed verification, ...). It is safe for concurrent use.
+// MFA, a lapsed verification, ...). A variant that stands for the session of
+// another token brings that one's digest in a.Credential. It is safe for
+// concurrent use.
 func (r *Resolver) Add(token string, a authz.Actor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -54,6 +56,8 @@ func (r *Resolver) Resolve(ctx context.Context, cred httpx.Credential) (context.
 	if !ok {
 		return nil, problem.ErrUnauthenticated
 	}
-	a.Credential = authz.NewCredentialDigest(cred.TokenHash)
+	if a.Credential == (authz.CredentialDigest{}) {
+		a.Credential = authz.NewCredentialDigest(cred.TokenHash)
+	}
 	return obs.WithActorID(authz.WithActor(ctx, a), a.UserID.String()), nil
 }

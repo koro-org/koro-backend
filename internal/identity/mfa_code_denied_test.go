@@ -299,7 +299,7 @@ func TestMFACodeDenied_ActorReasonAndOwnSecurityEvents(t *testing.T) {
 			u, a, secret, _ := e.mfaUser(t, "verify@example.com")
 			return codeOperation{user: u.ID,
 				attempt: func(_ *testing.T, c string) func(ctx context.Context) error {
-					return func(ctx context.Context) error { return e.svc.VerifyMFA(ctx, a, c) }
+					return func(ctx context.Context) error { return renewErr(e.svc.VerifyMFA(ctx, a, c)) }
 				},
 				wrong:   func(t *testing.T) string { return e.wrongCode(t, secret) },
 				good:    func(t *testing.T) string { return totpCode(t, secret, e.clk.Now()) },

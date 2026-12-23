@@ -163,6 +163,32 @@ func TestSessionCleanup_Postgres(t *testing.T) {
 		})
 	}
 
+	// Two devices name each other's session at once (BE-321): one closes the
+	// other's, which then stands for nothing.
+	t.Run("two devices close each other", func(t *testing.T) {
+		t.Parallel()
+		s := newPGSessions(t)
+		ctx := t.Context()
+		var (
+			wg         sync.WaitGroup
+			errA, errB error
+		)
+		wg.Go(func() { errA = s.svc.RevokeMySession(ctx, s.a, s.b.SessionID, pwProof) })
+		wg.Go(func() { errB = s.svc.RevokeMySession(ctx, s.b, s.a.SessionID, pwProof) })
+		wg.Wait()
+		winner, lost := s.a, errB
+		if errA != nil {
+			winner, lost = s.b, errA
+			if errB != nil {
+				t.Fatalf("A = %v, B = %v; want one of them to close the other", errA, errB)
+			}
+		}
+		if n := s.count(t, `SELECT count(*) FROM sessions WHERE id = $1 AND revoked_at IS NULL`, winner.SessionID); n != 1 || s.live(t) != 1 ||
+			!errors.Is(lost, identity.ErrUnauthenticated) {
+			t.Fatalf("live sessions %d, the winner's %d, the other device got %v; want the winner's alone and 401", s.live(t), n, lost)
+		}
+	})
+
 	// Sign-ins that race with the change either come before it and are closed,
 	// or after it and get a challenge or a refusal.
 	t.Run("sign-ins next to the change", func(t *testing.T) {

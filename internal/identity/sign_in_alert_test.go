@@ -376,7 +376,7 @@ func TestNewSignIn_AttackerCannotSuppressTheAlert(t *testing.T) {
 		t.Fatal("the takeover sign-in did not alert")
 	}
 	a := authz.Actor{Kind: authz.KindUser, UserID: u.ID, SessionID: res.Session.ID}
-	if err := e.svc.RevokeMySession(t.Context(), a, holder.Session.ID); err != nil {
+	if err := e.svc.RevokeMySession(t.Context(), a, holder.Session.ID, pwProof); err != nil {
 		t.Fatal(err)
 	}
 	if err := renewErr(e.svc.ChangePassword(t.Context(), a, identity.PasswordChange{CurrentPassword: goodPassword, NewPassword: "Baska-Bir-Uzun-Parola-4417"})); err != nil {

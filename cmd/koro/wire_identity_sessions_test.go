@@ -548,6 +548,76 @@ func TestSession_RevokeMyOtherSessions(t *testing.T) {
 	}
 }
 
+// TestSession_RevokeMySession (BE-321) over HTTP, on the web and in the mobile
+// app: one session of the list closes with the proof and not without it. The
+// others and the caller's credential stay as they are, a refused proof is
+// answered alike for a session of somebody else and for none, and the current
+// one may be closed too.
+func TestSession_RevokeMySession(t *testing.T) {
+	t.Parallel()
+	const wrong = `{"reauth":{"password":"Yanlis-Parola-Deneme-1"}}`
+	eachClient(t, func(t *testing.T, mobile bool) {
+		s := newSessionsHTTP(t)
+		current := func(d *device) string {
+			t.Helper()
+			items, _ := d.want(http.StatusOK, http.MethodGet, "/api/v1/me/sessions", "").body["items"].([]any)
+			for _, it := range items {
+				if m := it.(map[string]any); m["current"] == true {
+					return m["session_id"].(string)
+				}
+			}
+			t.Fatal("the list does not name the current session")
+			return ""
+		}
+		mine, lost, other, theirs := s.device(mobile), s.device(!mobile), s.device(mobile), s.device(mobile)
+		for _, d := range []*device{mine, lost, other} {
+			s.login(d, s.u)
+		}
+		s.login(theirs, s.user(t, nil))
+		signedIn := func(ds ...*device) {
+			t.Helper()
+			for _, d := range ds {
+				d.want(http.StatusOK, http.MethodGet, "/api/v1/me", "")
+			}
+		}
+		path := func(id string) string { return "/api/v1/me/sessions/" + id + "/revoke" }
+		id, before := current(lost), mine.cred
+
+		if a := mine.do(http.MethodDelete, "/api/v1/me/sessions/"+id, ""); a.code < http.StatusBadRequest {
+			t.Fatalf("a session closed without a proof: DELETE = %d", a.code)
+		}
+		s.device(mobile).want(http.StatusUnauthorized, http.MethodPost, path(id), "{"+pwReauth+"}")
+		const unknown = "00000000-0000-7000-8000-0000000000e1"
+		for _, x := range []string{id, current(theirs), unknown} {
+			if a := mine.want(http.StatusForbidden, http.MethodPost, path(x), "{}"); a.body["code"] != "identity.reauth_required" {
+				t.Fatalf("without a proof = %v", a.body)
+			}
+			if a := mine.want(http.StatusForbidden, http.MethodPost, path(x), wrong); a.body["code"] != "identity.reauth_failed" {
+				t.Fatalf("with a wrong proof = %v", a.body)
+			}
+		}
+		for _, x := range []string{current(theirs), unknown, "not-a-session"} {
+			if a := mine.want(http.StatusNotFound, http.MethodPost, path(x), "{"+pwReauth+"}"); a.body["code"] != "not_found" {
+				t.Fatalf("a session that is not the caller's = %v", a.body)
+			}
+		}
+		signedIn(mine, lost, other, theirs)
+
+		for range 2 { // the second time it has ended already
+			mine.want(http.StatusNoContent, http.MethodPost, path(id), "{"+pwReauth+"}").wantNoCredential(t)
+			lost.want(http.StatusUnauthorized, http.MethodGet, "/api/v1/me", "")
+			signedIn(mine, other, theirs)
+		}
+		if mine.cred != before {
+			t.Fatal("the current session got another credential")
+		}
+
+		mine.want(http.StatusNoContent, http.MethodPost, path(current(mine)), "{"+pwReauth+"}").wantNoCredential(t)
+		mine.want(http.StatusUnauthorized, http.MethodGet, "/api/v1/me", "")
+		signedIn(other, theirs)
+	})
+}
+
 // TestSession_SecondStepNoticesNameTheClosedSessions (BE-302): the e-mail and
 // the in-app notice of a change that closes the other sessions say so, as
 // the one of a new password does.

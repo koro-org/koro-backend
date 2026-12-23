@@ -14,7 +14,7 @@ package authz
 //	identity.email_change.confirm          P
 //	identity.session.delete_current        O
 //	identity.session.list_own              O
-//	identity.session.revoke_own            O (another user's session → 404)
+//	identity.session.revoke_own            O · R (another user's session → 404)
 //	identity.session.revoke_others         O · R (every session but the current one)
 //	identity.account.read_own              O
 //	identity.account.update_own            O

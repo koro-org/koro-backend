@@ -96,11 +96,12 @@ operations:
     expect: { anonymous: 401, "@signed_in": 200 }
 
   revokeMySession:
-    method: DELETE
-    path: /api/v1/me/sessions/{session_id}
+    method: POST
+    path: /api/v1/me/sessions/{session_id}/revoke
     action: identity.session.revoke_own
     path_params: { session_id: session_student_2 }
-    note: the second session of student; anyone else's view of it is 404 (O cell)
+    body: bodies/identity/role_reauth.json
+    note: O · R (BE-321) - the second session of student; anyone else's view of it is 404 (O cell)
     expect:
       anonymous: 401
       student: 204
@@ -124,6 +125,15 @@ operations:
       - name: missing
         path_params: { session_id: "literal:00000000-0000-7000-8000-0000000000e1" }
         expect: { anonymous: 401, "@signed_in": 404 }
+      - name: without_proof
+        body: bodies/identity/no_reauth.json
+        note: identity.reauth_required (R), whoever owns the session
+        expect: { anonymous: 401, "@signed_in": 403 }
+      - name: missing_without_proof
+        path_params: { session_id: "literal:00000000-0000-7000-8000-0000000000e1" }
+        body: bodies/identity/no_reauth.json
+        note: the proof comes before the lookup - the same answer as for a session that exists
+        expect: { anonymous: 401, "@signed_in": 403 }
 
   revokeMyOtherSessions:
     method: POST

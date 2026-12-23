@@ -36,6 +36,16 @@ scenarios:
     steps:
       - { persona: student_b, operation: revokeMySession, expect: 404, code: not_found }
       - { persona: student, operation: revokeMySession, expect: 204 }
+  reauth_revoke_one:
+    note: "BE-321: revokeMySession without / with a wrong / with the right proof; the refusals are the same for
+      another user's session"
+    steps:
+      - { persona: student, operation: revokeMySession, body: bodies/identity/no_reauth.json, expect: 403, code: identity.reauth_required }
+      - { persona: student_b, operation: revokeMySession, body: bodies/identity/reauth_wrong.json, expect: 403, code: identity.reauth_failed }
+      - { persona: student, operation: revokeMySession, body: bodies/identity/reauth_wrong.json, expect: 403, code: identity.reauth_failed }
+      - { persona: student, operation: revokeMySession, expect: 204 }
+      - { persona: student, operation: revokeMySession, expect: 204 }
+      - { persona: student, operation: listMySessions, expect: 200 }
   reauth_revoke_others:
     note: "BE-302: revokeMyOtherSessions without / with a wrong / with the right proof; again with nothing left to close"
     steps:

@@ -339,10 +339,14 @@ func (h handler) verifyMFA(ctx context.Context, in *codeInput) (*renewedOutput, 
 	return &renewedOutput{renewedHeaders(renewed)}, nil
 }
 
+// ReauthOnlyInputBody is the body of the R operations that take the proof
+// alone, with or without path parameters.
+type ReauthOnlyInputBody struct {
+	Reauth *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (03 §6.2): totp_code on an MFA account"`
+}
+
 type reauthOnlyInput struct {
-	Body struct {
-		Reauth *consent.ReauthDTO `json:"reauth,omitempty" doc:"Re-authentication proof (03 §6.2): totp_code on an MFA account"`
-	}
+	Body ReauthOnlyInputBody
 }
 
 func (h handler) disableTOTP(ctx context.Context, in *reauthOnlyInput) (*renewedOutput, error) {

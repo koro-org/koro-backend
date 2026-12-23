@@ -214,8 +214,9 @@ type Service interface {
 	DeleteCurrentSession(ctx context.Context, a authz.Actor) error
 	// ListMySessions is listMySessions: the caller's live sessions.
 	ListMySessions(ctx context.Context, a authz.Actor, q SessionQuery) (SessionPage, error)
-	// RevokeMySession is revokeMySession; another user's session is 404.
-	RevokeMySession(ctx context.Context, a authz.Actor, id uuid.UUID) error
+	// RevokeMySession is revokeMySession (R; BE-321): one session of the
+	// caller closes; another user's is 404.
+	RevokeMySession(ctx context.Context, a authz.Actor, id uuid.UUID, proof ReauthProof) error
 	// RevokeMyOtherSessions is revokeMyOtherSessions (R; BE-302): every
 	// session of the caller but the current one closes.
 	RevokeMyOtherSessions(ctx context.Context, a authz.Actor, proof ReauthProof) error

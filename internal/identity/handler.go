@@ -79,9 +79,14 @@ func Register(api huma.API, svc Service) {
 	}, op.Meta{Action: string(authz.IdentitySessionListOwn), Surface: op.SurfaceSelf}, h.listSessions)
 
 	op.Register(api, "identity", huma.Operation{
-		OperationID: "revokeMySession", Method: http.MethodDelete, Path: "/me/sessions/{session_id}", DefaultStatus: http.StatusNoContent,
-		Summary: "Revoke one of my sessions", Description: "Another user's session is 404.",
-	}, op.Meta{Action: string(authz.IdentitySessionRevokeOwn), Surface: op.SurfaceSelf}, h.revokeSession)
+		OperationID: "revokeMySession", Method: http.MethodPost, Path: "/me/sessions/{session_id}/revoke", DefaultStatus: http.StatusNoContent,
+		Summary: "Revoke one of my sessions",
+		Description: "reauth is the proof (password, or totp_code on a TOTP account), checked before the session is looked up. " +
+			"Another user's session and an unknown one are 404. The account's other sessions stay open and the current one keeps " +
+			"its credential; the ID of the current one ends it without clearing its cookie (deleteCurrentSession signs out and " +
+			"takes no proof). A session that has ended already: 204 as well.",
+	}, op.Meta{Action: string(authz.IdentitySessionRevokeOwn), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
+		Idempotency: op.IdempotencyOptional}, h.revokeSession)
 
 	op.Register(api, "identity", huma.Operation{
 		OperationID: "revokeMyOtherSessions", Method: http.MethodPost, Path: "/me/sessions/revoke-others", DefaultStatus: http.StatusNoContent,
@@ -424,11 +429,12 @@ func (h handler) listSessions(ctx context.Context, in *listSessionsInput) (*list
 
 // ---- revokeMySession
 
-type sessionIDInput struct {
+type revokeSessionInput struct {
 	SessionID string `path:"session_id" doc:"Session ID (an unknown or malformed ID is 404)"`
+	Body      ReauthOnlyInputBody
 }
 
-func (h handler) revokeSession(ctx context.Context, in *sessionIDInput) (*struct{}, error) {
+func (h handler) revokeSession(ctx context.Context, in *revokeSessionInput) (*struct{}, error) {
 	a, err := authz.ActorFrom(ctx)
 	if err != nil {
 		return nil, err
@@ -437,7 +443,7 @@ func (h handler) revokeSession(ctx context.Context, in *sessionIDInput) (*struct
 	if err != nil {
 		return nil, ErrNotFound
 	}
-	return nil, h.svc.RevokeMySession(ctx, a, id)
+	return nil, h.svc.RevokeMySession(ctx, a, id, reauthProof(in.Body.Reauth))
 }
 
 // ---- revokeMyOtherSessions

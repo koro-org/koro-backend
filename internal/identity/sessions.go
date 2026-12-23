@@ -615,31 +615,6 @@ func (s *service) ListMySessions(ctx context.Context, a authz.Actor, q SessionQu
 	return SessionPage{Items: items, Current: a.SessionID, More: more}, nil
 }
 
-// RevokeMySession implements Service (revokeMySession). Another user's
-// session is 404 (O cell, 03 §5.0); revoking the current one is a logout.
-func (s *service) RevokeMySession(ctx context.Context, a authz.Actor, id uuid.UUID) error {
-	sess, err := s.sessions().Session(ctx, id)
-	switch {
-	case isNotFound(err):
-		if err := authz.Can(ctx, a, authz.IdentitySessionRevokeOwn, authz.Resource{Type: authz.TypeSession, ID: id}); err != nil {
-			return err // anonymous → 401 first; everyone else → 404
-		}
-		return ErrNotFound
-	case err != nil:
-		return err
-	}
-	if err := authz.Can(ctx, a, authz.IdentitySessionRevokeOwn, sessionResource(sess)); err != nil {
-		return err
-	}
-	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		revoked, err := s.sessions().RevokeSession(ctx, a.UserID, id, s.now(), RevokeLogout)
-		if err != nil || !revoked {
-			return err
-		}
-		return s.d.Audit.Log(ctx, event(authz.IdentitySessionRevokeOwn, audit.Success, resourceSession, id, nil).By(a))
-	})
-}
-
 // RevokeAll implements Sessions.
 func (s *service) RevokeAll(ctx context.Context, userID uuid.UUID, reason RevokeReason) (int, error) {
 	if !reason.valid() {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/audit/audittest"
 	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/platform/problem/problemtest"
@@ -453,14 +455,7 @@ func TestSecondStep_TheSameChangeTwice(t *testing.T) {
 // transaction wrote before is rolled back: TestSessionCleanup_Postgres.)
 func TestSecondStep_EndedSessionChangesNothing(t *testing.T) {
 	t.Parallel()
-	for _, tc := range append(secondStepChanges(), secondStepChange{"other sessions", authz.IdentitySessionRevokeOthers,
-		func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
-			e.activeUser(t, email)
-			_, a := e.login(t, email, identity.ClientWeb)
-			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
-				return identity.SessionRenewal{}, e.svc.RevokeMyOtherSessions(ctx, a, pwProof)
-			}
-		}}) {
+	for _, tc := range credentialCases() {
 		for how, end := range map[string]func(e *reauthEnv, a authz.Actor) error{
 			"ended": func(e *reauthEnv, a authz.Actor) error {
 				_, err := e.store.RevokeSession(context.Background(), a.UserID, a.SessionID, e.clk.Now(), identity.RevokeLogout)
@@ -677,5 +672,96 @@ func TestRevokeMyOtherSessions(t *testing.T) {
 	e.wantSessions(t, "another account's", v.ID, map[uuid.UUID]identity.RevokeReason{theirs.Session.ID: open})
 	if !bytes.Equal(e.session(t, u.ID, a.SessionID).TokenHash, token.Hash(mine.Token)) {
 		t.Fatal("the current session got another token")
+	}
+}
+
+// TestRevokeMySession (BE-321): the session named by the request ends as a
+// sign-out, the account's others stay and the caller's keeps its token. The
+// proof comes first: without the right one nothing closes, and the refusal is
+// the same whoever has the session and whether there is one.
+func TestRevokeMySession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	u, v := e.activeUser(t, "ada@example.com"), e.activeUser(t, "bora@example.com")
+	mine, a := e.login(t, u.Email, identity.ClientMobile)
+	web, _ := e.login(t, u.Email, identity.ClientWeb)
+	phone, _ := e.login(t, u.Email, identity.ClientMobile)
+	theirs, _ := e.login(t, v.Email, identity.ClientWeb)
+	unknown := uuid.NewV7()
+	sessions := map[uuid.UUID]identity.RevokeReason{mine.Session.ID: open, web.Session.ID: open, phone.Session.ID: open}
+	check := func(when string) {
+		t.Helper()
+		e.wantSessions(t, when, u.ID, sessions)
+		e.wantSessions(t, when+", another account's", v.ID, map[uuid.UUID]identity.RevokeReason{theirs.Session.ID: open})
+		if !bytes.Equal(e.session(t, u.ID, a.SessionID).TokenHash, token.Hash(mine.Token)) {
+			t.Fatalf("%s: the current session got another token", when)
+		}
+	}
+	problemtest.WantErr(t, e.svc.RevokeMySession(ctx, authz.Anonymous(), web.Session.ID, pwProof), authz.ErrForbidden)
+
+	for name, refused := range map[string]struct {
+		proof identity.ReauthProof
+		want  error
+	}{
+		"without a proof":    {identity.ReauthProof{}, identity.ErrReauthRequired},
+		"with a wrong proof": {identity.ReauthProof{Password: "Yanlis-Parola-Deneme-1"}, identity.ErrReauthFailed},
+	} {
+		for _, id := range []uuid.UUID{web.Session.ID, theirs.Session.ID, unknown} {
+			before, failures := len(e.audit.rows()), e.failures(t, u.ID)
+			problemtest.WantErr(t, e.svc.RevokeMySession(ctx, a, id, refused.proof), refused.want)
+			audittest.WantDenied(t, e.audit.rows()[before:], deniedRow(authz.IdentitySessionRevokeOwn, u.ID, "session", &id, nil))
+			counted := map[bool]int{true: 1}[errors.Is(refused.want, identity.ErrReauthFailed)]
+			if n := e.failures(t, u.ID); n != failures+counted {
+				t.Fatalf("%s: %d failures counted, want %d", name, n-failures, counted)
+			}
+		}
+		check(name)
+	}
+
+	rows := func() []audittest.Row {
+		var out []audittest.Row
+		for _, r := range e.audit.rows() {
+			if r.Action == string(authz.IdentitySessionRevokeOwn) && r.Outcome == audittest.Success {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	for _, id := range []uuid.UUID{theirs.Session.ID, unknown} {
+		problemtest.WantErr(t, e.svc.RevokeMySession(ctx, a, id, pwProof), identity.ErrNotFound)
+	}
+	check("after a session that is not the caller's")
+	if n := len(rows()); n != 0 {
+		t.Fatalf("%d records before anything closed", n)
+	}
+
+	sessions[web.Session.ID] = identity.RevokeLogout
+	for range 2 { // the second time it has ended already
+		if err := e.svc.RevokeMySession(ctx, a, web.Session.ID, pwProof); err != nil {
+			t.Fatal(err)
+		}
+		check("after the call")
+		r := rows()
+		if len(r) != 1 || r[0].Metadata[audittest.MetaReauth] != "password" || r[0].ResourceType != "session" ||
+			r[0].ResourceID == nil || *r[0].ResourceID != web.Session.ID || r[0].ActorUserID == nil || *r[0].ActorUserID != u.ID {
+			t.Fatalf("records %+v, want the one that closed the session", r)
+		}
+	}
+
+	// The current session may be named; it stands for nothing afterwards, and
+	// no proof is looked at for it.
+	if err := e.svc.RevokeMySession(ctx, a, a.SessionID, pwProof); err != nil {
+		t.Fatal(err)
+	}
+	sessions[mine.Session.ID] = identity.RevokeLogout
+	check("after the current session")
+	n, failures := len(e.audit.rows()), e.failures(t, u.ID)
+	for _, p := range []identity.ReauthProof{pwProof, {Password: "Yanlis-Parola-Deneme-1"}} {
+		problemtest.WantErr(t, e.svc.RevokeMySession(ctx, a, phone.Session.ID, p), identity.ErrUnauthenticated)
+	}
+	check("after the calls of an ended session")
+	if e.failures(t, u.ID) != failures || len(e.audit.rows()) != n {
+		t.Fatal("the proof of an ended session was checked")
 	}
 }

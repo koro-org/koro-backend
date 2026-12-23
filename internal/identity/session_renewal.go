@@ -23,7 +23,8 @@ import (
 //   - a step-up ends none, and the session it raises goes on with a new token
 //     (VerifyMFA; BE-320);
 //   - an administrator's action ends every one (admin.go, roles.go);
-//   - revokeMyOtherSessions ends every session but the caller's on request.
+//   - revokeMyOtherSessions ends every session but the caller's on request,
+//     revokeMySession the one it names; both take the same proof (BE-321).
 //
 // Each of them decides under the lock of the account's row, as openSession
 // does, so of two that arrive together the later one sees what the earlier
@@ -130,6 +131,44 @@ func (s *service) replaceSession(ctx context.Context, caller authz.Actor, client
 	}
 	return s.d.Audit.Log(ctx, event(authz.IdentitySessionDeleteCurrent, audit.Success, resourceSession, old.ID,
 		map[string]any{audit.MetaReplaced: true}).By(caller))
+}
+
+// RevokeMySession implements Service (revokeMySession, R; BE-321): the session
+// id of the caller closes, the others and the caller's credential stay as they
+// are. The proof comes before the session is looked up, so a refused one says
+// nothing about id. Another user's session is 404 (O cell, 03 §5.0) like an
+// unknown one; one that has ended already is a success without a record. The
+// current one may be named: it ends like any other.
+func (s *service) RevokeMySession(ctx context.Context, a authz.Actor, id uuid.UUID, proof ReauthProof) error {
+	me := a.UserID
+	if err := authz.Can(ctx, a, authz.IdentitySessionRevokeOwn, authz.Resource{Type: authz.TypeSession, ID: id, OwnerUserID: &me}); err != nil {
+		return err
+	}
+	if _, err := s.callerSession(ctx, a); err != nil {
+		return err
+	}
+	p, err := s.reauth(ctx, a, proof, reauthDenied(authz.IdentitySessionRevokeOwn, resourceSession, &id, nil))
+	if err != nil {
+		return err
+	}
+	return s.whileProven(ctx, p, s.d.Tx.WithTx, func(ctx context.Context, _ User) error {
+		if _, err := s.callerSession(ctx, a); err != nil { // again under the lock: it may have ended or been renewed
+			return err
+		}
+		sess, err := s.sessions().Session(ctx, id) // an unknown one: ErrNotFound
+		if err != nil {
+			return err
+		}
+		if err := authz.Can(ctx, a, authz.IdentitySessionRevokeOwn, sessionResource(sess)); err != nil {
+			return err
+		}
+		revoked, err := s.sessions().RevokeSession(ctx, a.UserID, id, s.now(), RevokeLogout)
+		if err != nil || !revoked {
+			return err
+		}
+		return s.d.Audit.Log(ctx, event(authz.IdentitySessionRevokeOwn, audit.Success, resourceSession, id,
+			map[string]any{audit.MetaReauth: p.kind}).By(a))
+	})
 }
 
 // RevokeMyOtherSessions implements Service (revokeMyOtherSessions, R): every

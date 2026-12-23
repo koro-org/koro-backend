@@ -230,20 +230,20 @@ func TestRevokeMySession_OtherUsersSession_404(t *testing.T) {
 	e.activeUser(t, "b@example.com")
 	sa, a := e.login(t, "a@example.com", identity.ClientWeb)
 	_, b := e.login(t, "b@example.com", identity.ClientWeb)
-	err := e.svc.RevokeMySession(ctx, b, sa.Session.ID)
+	err := e.svc.RevokeMySession(ctx, b, sa.Session.ID, pwProof)
 	problemtest.WantErr(t, err, identity.ErrNotFound)
 	wantStatus(t, err, http.StatusNotFound)
 	if s, _ := e.store.Session(ctx, sa.Session.ID); s.RevokedAt != nil {
 		t.Fatal("another user's session was revoked")
 	}
-	problemtest.WantErr(t, e.svc.RevokeMySession(ctx, b, uuid.NewV7()), identity.ErrNotFound)
+	problemtest.WantErr(t, e.svc.RevokeMySession(ctx, b, uuid.NewV7(), pwProof), identity.ErrNotFound)
 	// Its owner may, and sees only live sessions afterwards.
 	second, _ := e.login(t, "a@example.com", identity.ClientMobile)
 	p, err := e.svc.ListMySessions(ctx, a, identity.SessionQuery{})
 	if err != nil || len(p.Items) != 2 {
 		t.Fatalf("ListMySessions = %d, %v", len(p.Items), err)
 	}
-	if err := e.svc.RevokeMySession(ctx, a, second.Session.ID); err != nil {
+	if err := e.svc.RevokeMySession(ctx, a, second.Session.ID, pwProof); err != nil {
 		t.Fatal(err)
 	}
 	if p, _ := e.svc.ListMySessions(ctx, a, identity.SessionQuery{}); len(p.Items) != 1 || p.Items[0].ID != sa.Session.ID {

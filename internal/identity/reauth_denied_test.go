@@ -392,6 +392,21 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMyOtherSessions(ctx, a, p) },
 				denied: deniedRow(authz.IdentitySessionRevokeOthers, u.ID, "user", &u.ID, nil)})
 		}},
+		{"revokeMySession", func(t *testing.T, e *reauthEnv) rOperation {
+			u := e.activeUser(t, "one@example.com")
+			_, a := e.login(t, "one@example.com", identity.ClientMobile)
+			id := e.foreignSession(t, u.ID, identity.ClientWeb)
+			return e.password(rOperation{user: u.ID,
+				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMySession(ctx, a, id, p) },
+				denied: deniedRow(authz.IdentitySessionRevokeOwn, u.ID, "session", &id, nil)})
+		}},
+		{"revokeMySession MFA account", func(t *testing.T, e *reauthEnv) rOperation {
+			u, a, secret, _ := e.mfaUser(t, "onemfa@example.com")
+			id := e.foreignSession(t, u.ID, identity.ClientWeb)
+			return e.totpProof(t, rOperation{user: u.ID,
+				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMySession(ctx, a, id, p) },
+				denied: deniedRow(authz.IdentitySessionRevokeOwn, u.ID, "session", &id, nil)}, secret, false)
+		}},
 		{"changeMyPassword MFA account", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "pwmfa@example.com")
 			return e.totpProof(t, rOperation{user: u.ID,

@@ -488,6 +488,10 @@ func (h holder) DisableSMSMFA(ctx context.Context, a authz.Actor, p identity.Rea
 	return h.Service.DisableSMSMFA(ctx, h.actor(ctx, a), p, phoneCode)
 }
 
+func (h holder) RevokeMySession(ctx context.Context, a authz.Actor, id uuid.UUID, p identity.ReauthProof) error {
+	return h.Service.RevokeMySession(ctx, h.actor(ctx, a), id, p)
+}
+
 func (h holder) RevokeMyOtherSessions(ctx context.Context, a authz.Actor, p identity.ReauthProof) error {
 	return h.Service.RevokeMyOtherSessions(ctx, h.actor(ctx, a), p)
 }

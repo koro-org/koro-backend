@@ -79,7 +79,7 @@ var termsExemptOperations = map[string]string{
 	// deleteMyPushToken is the
 	// mobile logout's first step: the device stops receiving pushes.
 	"deleteCurrentSession":  "DELETE " + APIPrefix + "/auth/sessions/current",
-	"revokeMySession":       "DELETE " + APIPrefix + "/me/sessions/{session_id}",
+	"revokeMySession":       "POST " + APIPrefix + "/me/sessions/{session_id}/revoke",
 	"revokeMyOtherSessions": "POST " + APIPrefix + "/me/sessions/revoke-others",
 	"deleteMyPushToken":     "DELETE " + APIPrefix + "/me/push-tokens/{push_token_id}",
 

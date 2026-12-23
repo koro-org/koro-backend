@@ -294,7 +294,8 @@ func TestConfirmTOTP_ConfirmsTheCheckedSecret(t *testing.T) {
 }
 
 // credentialCases are the operations that act for the session of their
-// request: every change of the second step and revokeMyOtherSessions.
+// request: every change of the second step, revokeMyOtherSessions and
+// revokeMySession.
 func credentialCases() []secondStepChange {
 	return append(secondStepChanges(), secondStepChange{"other sessions", authz.IdentitySessionRevokeOthers,
 		func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
@@ -304,7 +305,31 @@ func credentialCases() []secondStepChange {
 			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
 				return identity.SessionRenewal{}, e.svc.RevokeMyOtherSessions(ctx, a, pwProof)
 			}
+		}}, secondStepChange{"one session", authz.IdentitySessionRevokeOwn,
+		func(t *testing.T, e *reauthEnv, email string) (authz.Actor, func(context.Context) (identity.SessionRenewal, error)) {
+			t.Helper()
+			e.activeUser(t, email)
+			_, a := e.login(t, email, identity.ClientWeb)
+			return a, func(ctx context.Context) (identity.SessionRenewal, error) {
+				return identity.SessionRenewal{}, e.svc.RevokeMySession(ctx, a, e.elsewhere(ctx, t, a), pwProof)
+			}
 		}})
+}
+
+// elsewhere is an open session of a's account that is not a's.
+func (e *env) elsewhere(ctx context.Context, t *testing.T, a authz.Actor) uuid.UUID {
+	t.Helper()
+	all, err := e.store.SessionsOf(ctx, a.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range all {
+		if s.RevokedAt == nil && s.ID != a.SessionID {
+			return s.ID
+		}
+	}
+	t.Fatal("no other session is open")
+	return uuid.Nil()
 }
 
 // TestRenewal_StandsForTheRequestsCredential: a request stands for its session
@@ -418,7 +443,9 @@ func TestLockout_CodesAddUpUnderTheSMSStep(t *testing.T) {
 			return e.svc.RequestEmailChange(ctx, a, "new.lock@example.com", pwProof, code)
 		},
 	}
+	second := e.foreignSession(t, u.ID, identity.ClientWeb)
 	passwordAlone := map[string]func() error{
+		"revokeMySession":       func() error { return e.svc.RevokeMySession(ctx, a, second, pwProof) },
 		"sendPhoneChangeCode":   func() error { _, err := e.svc.SendPhoneChangeCode(ctx, a, pwProof); return err },
 		"revokeMyOtherSessions": func() error { return e.svc.RevokeMyOtherSessions(ctx, a, pwProof) },
 		"another module": func() error {

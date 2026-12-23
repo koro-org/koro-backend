@@ -42,7 +42,7 @@ func TestUnrevokedSessionIDs_FollowsTheSessionsLife(t *testing.T) {
 	wantUnrevoked(t, e, u.ID, web.Session.ID, mob.Session.ID, third.Session.ID)
 	wantUnrevoked(t, e, other.ID, theirs.Session.ID)
 
-	if err := e.svc.RevokeMySession(ctx, webActor, third.Session.ID); err != nil {
+	if err := e.svc.RevokeMySession(ctx, webActor, third.Session.ID, pwProof); err != nil {
 		t.Fatal(err)
 	}
 	wantUnrevoked(t, e, u.ID, web.Session.ID, mob.Session.ID)

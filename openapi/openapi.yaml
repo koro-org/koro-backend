@@ -38706,9 +38706,9 @@ paths:
       x-koro-reauth: true
       x-koro-surface: self
       x-koro-terms-gate: exempt
-  /api/v1/me/sessions/{session_id}:
-    delete:
-      description: Another user's session is 404.
+  /api/v1/me/sessions/{session_id}/revoke:
+    post:
+      description: "reauth is the proof (password, or totp_code on a TOTP account), checked before the session is looked up. Another user's session and an unknown one are 404. The account's other sessions stay open and the current one keeps its credential; the ID of the current one ends it without clearing its cookie (deleteCurrentSession signs out and takes no proof). A session that has ended already: 204 as well."
       operationId: revokeMySession
       parameters:
         - description: Session ID (an unknown or malformed ID is 404)
@@ -38719,6 +38719,12 @@ paths:
             description: Session ID (an unknown or malformed ID is 404)
             format: uuid
             type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReauthOnlyInputBody"
+        required: true
       responses:
         "204":
           description: No Content
@@ -38737,7 +38743,9 @@ paths:
       tags:
         - identity
       x-koro-action: identity.session.revoke_own
-      x-koro-rate-limit: write_default
+      x-koro-idempotency: optional
+      x-koro-rate-limit: reauth
+      x-koro-reauth: true
       x-koro-surface: self
       x-koro-terms-gate: exempt
   /api/v1/me/staff-events:

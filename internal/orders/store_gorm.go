@@ -401,6 +401,24 @@ func (s gormStore) OpenOrdersWithOffering(ctx context.Context, offeringID uuid.U
 	return rows, nil
 }
 
+// OpenDirectOrders implements Store (orders_pending_idx: the orders awaiting
+// payment, a payment window's worth).
+//
+// cross-org: every buyer who pays the payee directly is told that its
+// account is no longer valid (BE-323).
+func (s gormStore) OpenDirectOrders(ctx context.Context, payeeID uuid.UUID) ([]Order, error) {
+	var rows []Order
+	err := db.Conn(ctx, s.orm).
+		Where(`status = 'awaiting_payment' AND collection_method = 'direct_to_payee' AND direct_confirmed_at IS NULL
+		   AND EXISTS (SELECT 1 FROM order_lines l WHERE l.order_id = orders.id AND l.org_id = orders.org_id
+		     AND l.payee_id = ? AND l.dropped_at IS NULL)`, payeeID).
+		Order("placed_at, id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("orders: open direct orders of a payee: %w", err)
+	}
+	return rows, nil
+}
+
 // BuyerHeld implements Store.
 func (s gormStore) BuyerHeld(ctx context.Context, offeringID, buyerOrgID uuid.UUID) (int, error) {
 	var n int64

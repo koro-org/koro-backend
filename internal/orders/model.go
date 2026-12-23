@@ -181,6 +181,13 @@ func (o Order) LinesDroppable() bool {
 	return o.Status == StatusAwaitingPayment && o.PaidAmount == 0 && o.DirectConfirmedAt == nil
 }
 
+// AwaitsDirectPayment reports whether the buyer of o still has to pay its
+// payees directly: a model C order awaiting payment whose direct payment no
+// finance admin confirmed yet.
+func (o Order) AwaitsDirectPayment() bool {
+	return o.DirectToPayee() && o.Status == StatusAwaitingPayment && o.DirectConfirmedAt == nil
+}
+
 // withTotals is o with the frozen amounts of t (placement, and the
 // recomputation after a line dropped: totalsOf of the live lines).
 func (o Order) withTotals(t orderTotals) Order {

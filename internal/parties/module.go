@@ -59,6 +59,9 @@
 //   - Security notices (01 §6.2): a submission tells the payee org's admins
 //     (an IBAN change they did not make is an account takeover) and every
 //     finance admin; approval, rejection and revocation are notified too.
+//     A revocation (payee_bank_account.revoked) and the suspension or
+//     closure of an active payee (payee.deactivated) also reach orders,
+//     which warns the buyers who pay the payee directly (BE-323).
 package parties
 
 import (
@@ -76,7 +79,6 @@ import (
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/privacy"
-	"koro/internal/platform/queue"
 )
 
 // Parties is the read contract of other modules (01 §4.12). The returned
@@ -255,12 +257,10 @@ type Deps struct {
 	// encryption.
 	AllowNaturalPersonPayees bool
 
-	// Outbox writes payee_bank_account.submitted/approved (O) in the
-	// business transaction and .rejected (A) after it (01 §6.2).
+	// Outbox writes payee_bank_account.submitted, .approved and .revoked and
+	// payee.deactivated (O) in the business transaction and
+	// payee_bank_account.rejected (A) after it (01 §6.2).
 	Outbox outbox.Writer
-	// Queue enqueues the revocation notice after commit (A; 01 §6.2 has no
-	// topic for it).
-	Queue queue.Enqueuer
 	// Reauth verifies the proof of the R operations (submit, approve,
 	// revoke). nil → they fail closed with 503.
 	Reauth Reauthenticator
@@ -272,6 +272,11 @@ type Deps struct {
 	Sender        Sender
 	Users         Users
 	FinanceAdmins func(ctx context.Context) ([]uuid.UUID, error)
+	// OpenDirectOrders returns the reference codes of the open orders whose
+	// buyers pay a payee directly (orders, a higher layer: bound late by
+	// cmd/koro; BE-323). They go into the finance admins' e-mail about a
+	// revoked account. nil → that e-mail names no orders.
+	OpenDirectOrders func(ctx context.Context, payeeID uuid.UUID) ([]string, error)
 }
 
 func (d Deps) validate() error {
@@ -282,7 +287,7 @@ func (d Deps) validate() error {
 	}{
 		{"Store", d.Store != nil}, {"Tx", d.Tx != nil}, {"Audit", d.Audit != nil},
 		{"Idempotency", d.Idempotency != nil}, {"Orgs", d.Orgs != nil}, {"Clock", d.Clock != nil}, {"Log", d.Log != nil},
-		{"Outbox", d.Outbox != nil}, {"Queue", d.Queue != nil},
+		{"Outbox", d.Outbox != nil},
 	} {
 		if !c.ok {
 			errs = append(errs, fmt.Errorf("parties.Deps.%s is missing", c.name))

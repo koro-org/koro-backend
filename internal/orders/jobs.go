@@ -29,6 +29,10 @@ const (
 	// NotifyRejectedEvidenceTaskName is the file.rejected subscription of
 	// the delivery evidence (BE-154, T-393).
 	NotifyRejectedEvidenceTaskName = "orders.notify_rejected_evidence"
+	// The warnings to the buyers who pay a payee directly (BE-323,
+	// payee_notice.go).
+	NotifyPayeeAccountRevokedTaskName = "orders.notify_payee_account_revoked"
+	NotifyPayeeDeactivatedTaskName    = "orders.notify_payee_deactivated"
 )
 
 // Notice templates (internal/notify/templates/orders). In-app texts are
@@ -43,6 +47,9 @@ const (
 	// tmplEvidenceRejected: the seller's markers (and finance while the line
 	// is disputed): the delivery evidence was rejected after its upload.
 	tmplEvidenceRejected = "orders.delivery_evidence_rejected"
+	// tmplPayeeAccountInvalid: the buyer's admins (e-mail + in-app): do not
+	// transfer to the account of the seller shown before (BE-323).
+	tmplPayeeAccountInvalid = "orders.payee_account_invalid"
 )
 
 // Subscribe registers the outbox subscriptions of orders (01 §6.2):
@@ -50,7 +57,9 @@ const (
 // order.placed, .cancelled, .expired, order_line.fulfillment_marked and
 // .fulfilled → the notices; file.rejected of a delivery evidence → the
 // seller's markers (and finance while the line is disputed; BE-154, T-393:
-// the line keeps the reference, the seller uploads it again).
+// the line keeps the reference, the seller uploads it again);
+// payee_bank_account.revoked and payee.deactivated → the buyers who pay the
+// payee directly (critical: a transfer may be on its way; BE-323).
 func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(domainevent.TopicOfferingCancelled, CancelOfferingOrdersTaskName, m.svc.handleOfferingCancelled,
 		outbox.Queue(queue.Critical), outbox.MaxRetry(queue.MoneyMaxRetry))
@@ -61,6 +70,10 @@ func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(domainevent.TopicOrderLineFulfillmentMarked, NotifyDeliveryMarkedTaskName, m.svc.handleMarked, q)
 	r.Subscribe(domainevent.TopicOrderLineFulfilled, NotifyLineFulfilledTaskName, m.svc.handleFulfilled, q)
 	files.SubscribeRejected(r, evidenceModule, NotifyRejectedEvidenceTaskName, m.svc.notifyRejectedEvidence)
+	r.Subscribe(domainevent.TopicPayeeBankAccountRevoked, NotifyPayeeAccountRevokedTaskName, m.svc.handlePayeeAccountRevoked,
+		outbox.Queue(queue.Critical))
+	r.Subscribe(domainevent.TopicPayeeDeactivated, NotifyPayeeDeactivatedTaskName, m.svc.handlePayeeDeactivated,
+		outbox.Queue(queue.Critical))
 }
 
 // handlePlaced sends the payment instructions to the buyer who placed the

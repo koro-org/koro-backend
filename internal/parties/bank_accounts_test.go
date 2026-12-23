@@ -122,15 +122,6 @@ func (e *env) handle(t *testing.T) {
 			}
 		}
 	}
-	for _, task := range e.queue.Tasks() {
-		for _, h := range e.mod.Tasks() {
-			if h.Name == task.Type {
-				if err := h.Handle(t.Context(), task.Payload); err != nil {
-					t.Fatalf("%s: %v", h.Name, err)
-				}
-			}
-		}
-	}
 }
 
 // recipients returns the users a template reached on a channel.

@@ -14,7 +14,6 @@ import (
 	"koro/internal/platform/clock"
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/outbox"
-	"koro/internal/platform/queue"
 	"koro/internal/platform/testutil"
 )
 
@@ -36,7 +35,7 @@ func TestLegalParty_IndexKeySwitch_TwoReplicas(t *testing.T) {
 		mod, err := parties.New(parties.Deps{
 			Store: parties.NewGormStore(d.ORM), Tx: d.Tx, Orgs: newFakeOrgs(), Files: newFakeFiles(), Clock: clk, Log: discard(),
 			Audit:  audit.New(audit.Deps{Store: audit.NewGormStore(d.ORM), Tx: d.Tx, Clock: clk, Log: discard()}).Service,
-			Sealer: sealer, Indexer: idx, AllowNaturalPersonPayees: true, Outbox: outbox.NewMem(clk), Queue: queue.NewMem(),
+			Sealer: sealer, Indexer: idx, AllowNaturalPersonPayees: true, Outbox: outbox.NewMem(clk),
 			Idempotency: idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: discard()}),
 		})
 		if err != nil {

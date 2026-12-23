@@ -1,4 +1,5 @@
 <p style="margin:0 0 12px 0;">Merhaba {{index .Data "name"}},</p>
 <p style="margin:0 0 12px 0;">Koro finans ekibi bir alacaklının onaylı banka hesabını iptal etti. Yeni bir hesap iki aşamalı onaydan geçene kadar ödeme yapılmaz.</p>
 <p style="margin:0 0 12px 0;">İptal edilen IBAN: {{index .Data "iban_masked"}}</p>
-<p style="margin:0;">Gerekçeyi Koro'da alacaklının banka hesapları sayfasında görebilirsin.</p>
+{{if index .Data "reference_codes"}}<p style="margin:0 0 12px 0;">Alıcıların bu alacaklıya doğrudan ödeyeceği açık siparişler ({{index .Data "order_count"}}): {{index .Data "reference_codes"}}. Alıcı şirketlerin yöneticilerine, bu hesaba havale yapmamaları için bildirim gider.</p>
+{{end}}<p style="margin:0;">Gerekçeyi Koro'da alacaklının banka hesapları sayfasında görebilirsin.</p>

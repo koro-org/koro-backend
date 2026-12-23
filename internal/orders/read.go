@@ -8,6 +8,7 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
+	"koro/internal/catalog"
 	"koro/internal/parties"
 	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
@@ -133,17 +134,17 @@ var errNaturalPersonPayee = errors.New("orders: a natural person payee is not pa
 // support or ordinary buyer-member shortcut may disclose another party's
 // bank account.
 func directVisible(a authz.Actor, o Order) bool {
-	return o.DirectToPayee() && o.Status == StatusAwaitingPayment && o.DirectConfirmedAt == nil &&
-		a.MFAVerified && a.HasOrgRole(o.OrgID, authz.MemberCompanyAdmin, authz.MemberCompanyOwner)
+	return o.AwaitsDirectPayment() && a.MFAVerified && a.HasOrgRole(o.OrgID, authz.MemberCompanyAdmin, authz.MemberCompanyOwner)
 }
 
 // orderDirect is the direct status of getOrder (BE-109). getOrder never
 // carries a payee's bank account (BE-127, data minimisation: the order
 // page needs no IBAN, and every account disclosure is an audited access);
 // getOrderPaymentInstructions does. A payee that cannot be paid directly
-// now (no approved bank account: revoked or never approved; a natural
-// person, 06 H-54) does not hide the order: the buyer still reads it and
-// may cancel it, the status says the transfers are unavailable. Nothing is
+// now (not active: suspended, closed or outside its validity, BE-323; no
+// approved bank account: revoked or never approved; a natural person, 06
+// H-54) does not hide the order: the buyer still reads it and may cancel
+// it, the status says the transfers are unavailable. Nothing is
 // disclosed, so nothing is audited. Any other failure (a missing payee, a
 // total that does not match) stays an error.
 func (s *service) orderDirect(ctx context.Context, a authz.Actor, o Order, lines []Line) (DirectStatus, error) {
@@ -152,7 +153,7 @@ func (s *service) orderDirect(ctx context.Context, a authz.Actor, o Order, lines
 	}
 	_, err := s.directPlan(ctx, o, lines)
 	switch {
-	case errors.Is(err, parties.ErrNoApprovedAccount) || errors.Is(err, errNaturalPersonPayee):
+	case errors.Is(err, catalog.ErrPayeeNotActive), errors.Is(err, parties.ErrNoApprovedAccount), errors.Is(err, errNaturalPersonPayee):
 		return DirectUnavailable, nil
 	case err != nil:
 		return "", err
@@ -187,8 +188,10 @@ func (s *service) directInstructions(ctx context.Context, a authz.Actor, o Order
 
 // directPlan groups the frozen direct amount of o by payee with each
 // payee's current approved account (409 parties.no_approved_account
-// otherwise): the transfers are all or nothing. The caller decides what is
-// disclosed.
+// otherwise). Only a payee that may be paid now has one: the account of a
+// suspended or closed payee stays approved, so its status is checked first
+// (409 catalog.payee_not_active, as at the placement: 06 H-52; BE-323). The
+// transfers are all or nothing. The caller decides what is disclosed.
 func (s *service) directPlan(ctx context.Context, o Order, lines []Line) ([]DirectInstruction, error) {
 	amounts := make(map[uuid.UUID]int64)
 	var ids []uuid.UUID
@@ -218,6 +221,9 @@ func (s *service) directPlan(ctx context.Context, o Order, lines []Line) ([]Dire
 		}
 		if party.LegalType.NaturalPerson() {
 			return nil, ErrInvalidState.Wrap(errNaturalPersonPayee)
+		}
+		if !py.ActiveAt(s.now()) {
+			return nil, catalog.ErrPayeeNotActive
 		}
 		acct, err := s.d.Payees.ApprovedAccount(ctx, id)
 		if err != nil {

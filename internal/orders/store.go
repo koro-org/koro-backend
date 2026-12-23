@@ -79,6 +79,11 @@ type Store interface {
 	// cancelled, expired, completed or refunded and have a line of the
 	// offering.
 	OpenOrdersWithOffering(ctx context.Context, offeringID uuid.UUID) ([]Order, error)
+	// OpenDirectOrders returns the orders whose buyer still has to pay the
+	// payee directly, oldest placement first by (placed_at, id): model C,
+	// awaiting payment, no direct payment confirmed, with a line of the
+	// payee that did not drop out. It takes no lock (notices only).
+	OpenDirectOrders(ctx context.Context, payeeID uuid.UUID) ([]Order, error)
 	// BuyerHeld sums the quantity of the buyer's lines of the offering on
 	// open orders (lines not cancelled): catalog's per_buyer_limit.
 	BuyerHeld(ctx context.Context, offeringID, buyerOrgID uuid.UUID) (int, error)

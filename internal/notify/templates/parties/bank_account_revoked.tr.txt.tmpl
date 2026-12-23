@@ -4,4 +4,6 @@ Koro finans ekibi bir alacaklının onaylı banka hesabını iptal etti. Yeni bi
 
 İptal edilen IBAN: {{index .Data "iban_masked"}}
 
-Gerekçeyi Koro'da alacaklının banka hesapları sayfasında görebilirsin.
+{{if index .Data "reference_codes"}}Alıcıların bu alacaklıya doğrudan ödeyeceği açık siparişler ({{index .Data "order_count"}}): {{index .Data "reference_codes"}}. Alıcı şirketlerin yöneticilerine, bu hesaba havale yapmamaları için bildirim gider.
+
+{{end}}Gerekçeyi Koro'da alacaklının banka hesapları sayfasında görebilirsin.

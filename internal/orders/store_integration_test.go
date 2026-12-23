@@ -83,8 +83,9 @@ func pgWorld(d *db.DB) world {
 			s := sellerRef{org: orgOf(t, "club"), payee: uuid.NewV7()}
 			party := uuid.NewV7()
 			exec(t, `INSERT INTO legal_parties (id, kind, legal_type, title) VALUES ($1, 'payee', 'foundation', $2)`, party, "Vakıf "+nextN())
-			exec(t, `INSERT INTO payees (id, legal_party_id, org_id, status, verified_at, verified_by, created_by)
-				VALUES ($1, $2, $3, 'active', now(), $4, $5)`, s.payee, party, s.org, user(t), user(t))
+			// Valid since before t0: the module's clock is a fake one (BE-323).
+			exec(t, `INSERT INTO payees (id, legal_party_id, org_id, status, verified_at, verified_by, created_by, valid_from)
+				VALUES ($1, $2, $3, 'active', now(), $4, $5, $6)`, s.payee, party, s.org, user(t), user(t), policyFrom)
 			return s
 		},
 		offering: func(t *testing.T, s sellerRef) offeringRef {

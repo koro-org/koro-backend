@@ -8,11 +8,16 @@ import (
 	"koro/internal/audit"
 	"koro/internal/authz"
 	"koro/internal/orgs"
+	"koro/internal/platform/domainevent"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/idempotency"
+	"koro/internal/platform/outbox"
 	"koro/internal/platform/page"
 	"koro/internal/platform/problem"
 )
+
+// payeeAggregate names a payees row in an event.
+const payeeAggregate = "payee"
 
 // payeeCollection is the authz view of an org's payees on its surface
 // (03 §3.5: OrgID = the org of the path; 03 §5.13 S cells). Every org-surface
@@ -346,7 +351,8 @@ func checkPayeeFields(p Payee) error {
 // AdminUpdatePayee implements Service: authz (403 before reading) → the
 // payee (404) and the party rule (403, BE-229) → in one transaction: the
 // payee, locked → closed (409) → If-Match (428/412)
-// → the patch → audit. Making an active payee the default moves the
+// → the patch → audit → payee.deactivated (O; BE-323) when an active payee
+// is suspended or closed. Making an active payee the default moves the
 // default in the same transaction; suspending ends its default effect
 // (payees_default_uq counts active rows only); closing ends its validity.
 func (s *service) AdminUpdatePayee(ctx context.Context, a authz.Actor, payeeID uuid.UUID, ifMatch string, pt PayeePatch) (PayeeView, error) {
@@ -387,7 +393,13 @@ func (s *service) AdminUpdatePayee(ctx context.Context, a authz.Actor, payeeID u
 		if err != nil {
 			return err
 		}
-		return s.d.Audit.Log(ctx, payeeEvent(a, authz.PartiesPayeeManage, stored, meta))
+		if err := s.d.Audit.Log(ctx, payeeEvent(a, authz.PartiesPayeeManage, stored, meta)); err != nil {
+			return err
+		}
+		if cur.Status != PayeeActive || stored.Status == PayeeActive {
+			return nil
+		}
+		return outbox.Emit(ctx, s.d.Outbox, domainevent.PayeeDeactivated{PayeeID: stored.ID}, payeeAggregate, stored.ID)
 	})
 	if err != nil {
 		return PayeeView{}, err

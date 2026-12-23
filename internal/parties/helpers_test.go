@@ -29,7 +29,6 @@ import (
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/idempotency"
 	"koro/internal/platform/outbox"
-	"koro/internal/platform/queue"
 )
 
 // t0 is the test clock's start (microsecond precision, like PostgreSQL).
@@ -298,7 +297,6 @@ type env struct {
 	files  *fakeFiles
 	logs   *syncBuffer
 	outbox *outbox.Mem
-	queue  *queue.Mem
 	reauth *fakeReauth
 	late   *audittest.LateReauth[identity.ReauthProof] // reauth with an overload switch
 	sender *fakeSender
@@ -332,13 +330,13 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	t.Helper()
 	clk := clock.NewFake(t0)
 	e := &env{clk: clk, store: parties.NewMemStore(clk.Now), audit: &audittest.Recorder{}, orgs: newFakeOrgs(), files: newFakeFiles(),
-		logs: &syncBuffer{}, outbox: outbox.NewMem(clk), queue: queue.NewMem(), reauth: &fakeReauth{}, sender: &fakeSender{}}
+		logs: &syncBuffer{}, outbox: outbox.NewMem(clk), reauth: &fakeReauth{}, sender: &fakeSender{}}
 	e.late = &audittest.LateReauth[identity.ReauthProof]{Next: e.reauth}
 	sealer, indexer := testKeys(t)
 	tx := db.NopTx{}
 	d := parties.Deps{
 		Store: e.store, Tx: tx, Audit: e.audit, Orgs: e.orgs, Files: e.files, Clock: clk, Sealer: sealer, Indexer: indexer,
-		Outbox: e.outbox, Queue: e.queue, Reauth: e.late, Sender: e.sender, Users: fakeUsers{}, FinanceAdmins: financeAdmins,
+		Outbox: e.outbox, Reauth: e.late, Sender: e.sender, Users: fakeUsers{}, FinanceAdmins: financeAdmins,
 		// A plain JSON handler: no obs masks, so what the module logs is checked as is.
 		Log:         slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Idempotency: idempotency.New(idempotency.Deps{Tx: tx, Store: idempotency.NewMemStore(), Clock: clk, Log: slog.New(slog.DiscardHandler)}),

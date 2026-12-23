@@ -623,10 +623,11 @@ func (s *service) AdminRejectBankAccount(ctx context.Context, a authz.Actor, id 
 // AdminRevokeBankAccount implements Service (R): authz (403) → the reason
 // (required) → the account (404) → the party rule (403, BE-229) → the
 // re-authentication proof (403) → in one transaction: approved only (409; a
-// pending one is rejected) → revoked by, at, with the reason → audit → the
-// revocation notice (A). Money stops at once: no payout may name a revoked
-// account (payouts_bank_account_guard); a payout created before stays to be
-// cancelled (04 §2.13).
+// pending one is rejected) → revoked by, at, with the reason → audit →
+// payee_bank_account.revoked (O; BE-323): the notices of this module, and
+// orders' warning to the buyers who pay the payee directly. Money stops at
+// once: no payout may name a revoked account (payouts_bank_account_guard);
+// a payout created before stays to be cancelled (04 §2.13).
 func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id uuid.UUID, reason string, proof identity.ReauthProof) (BankAccountView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesBankAccountRevoke, adminSurface); err != nil {
 		return BankAccountView{}, err
@@ -673,9 +674,8 @@ func (s *service) AdminRevokeBankAccount(ctx context.Context, a authz.Actor, id 
 			map[string]any{"from": string(cur.Status), audit.MetaReauth: proven.Kind()})); err != nil {
 			return uuid.Nil(), err
 		}
-		s.d.Queue.AfterCommit(ctx, NotifyRevokedTaskName, accountNotice{BankAccountID: stored.ID, PayeeID: stored.PayeeID},
-			NotifyRevokedTaskName+":"+stored.ID.String())
-		return stored.ID, nil
+		return stored.ID, outbox.Emit(ctx, s.d.Outbox, domainevent.PayeeBankAccountRevoked{BankAccountID: stored.ID, PayeeID: stored.PayeeID},
+			accountAggregate, stored.ID)
 	})
 	if err != nil {
 		return BankAccountView{}, err

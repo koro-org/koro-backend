@@ -2,10 +2,10 @@ package parties
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"uuid"
 
 	"koro/internal/authz"
@@ -23,9 +23,7 @@ const (
 	NotifySubmittedTaskName = "parties.notify_bank_account_submitted"
 	NotifyApprovedTaskName  = "parties.notify_bank_account_approved"
 	NotifyRejectedTaskName  = "parties.notify_bank_account_rejected"
-	// NotifyRevokedTaskName is a plain task (A, queue.AfterCommit): 01 §6.2
-	// has no topic for a revocation (doc patch: payee_bank_account.revoked).
-	NotifyRevokedTaskName = "parties.notify_bank_account_revoked"
+	NotifyRevokedTaskName   = "parties.notify_bank_account_revoked"
 )
 
 // Notice templates (internal/notify/templates/parties; transactional,
@@ -40,14 +38,9 @@ const (
 	tmplRevoked  = "parties.bank_account_revoked"  // payee org admins + finance: payouts stop
 )
 
-// accountNotice is the payload of NotifyRevokedTaskName (IDs only).
-type accountNotice struct {
-	BankAccountID uuid.UUID `json:"bank_account_id"`
-	PayeeID       uuid.UUID `json:"payee_id"`
-}
-
 // Subscribe registers the outbox subscriptions of parties (01 §6.2):
-// payee_bank_account.submitted, .approved and .rejected → the notices;
+// payee_bank_account.submitted, .approved, .rejected and .revoked → the
+// notices;
 // file.rejected of a document or a bank account's evidence → the people
 // who upload it again (BE-154b).
 func (m Module) Subscribe(r *outbox.Registry) {
@@ -57,12 +50,9 @@ func (m Module) Subscribe(r *outbox.Registry) {
 		outbox.Queue(queue.Critical))
 	r.Subscribe(domainevent.TopicPayeeBankAccountRejected, NotifyRejectedTaskName, m.svc.handleRejected,
 		outbox.Queue(queue.Default))
+	r.Subscribe(domainevent.TopicPayeeBankAccountRevoked, NotifyRevokedTaskName, m.svc.handleRevoked,
+		outbox.Queue(queue.Critical))
 	files.SubscribeRejected(r, documentModule, NotifyRejectedEvidenceTaskName, m.svc.notifyRejectedEvidence)
-}
-
-// Tasks returns the plain task handlers of parties for the worker.
-func (m Module) Tasks() []queue.Task {
-	return []queue.Task{{Name: NotifyRevokedTaskName, Handle: m.svc.handleRevoked}}
 }
 
 // handleSubmitted tells every finance admin that an account waits for an
@@ -108,16 +98,29 @@ func (s *service) handleApproved(ctx context.Context, e domainevent.Envelope) er
 	if err != nil {
 		return queue.Permanent(err)
 	}
-	return s.notifyOrgAndFinance(ctx, p.BankAccountID, tmplApproved)
+	return s.notifyOrgAndFinance(ctx, p.BankAccountID, tmplApproved, nil)
 }
 
-// handleRevoked sends the notice of a revocation (payouts stop).
-func (s *service) handleRevoked(ctx context.Context, payload []byte) error {
-	var n accountNotice
-	if err := json.Unmarshal(payload, &n); err != nil || n.BankAccountID == uuid.Nil() {
-		return queue.Permanent(fmt.Errorf("parties: revoked notice payload: %w", errors.Join(err, errors.New("bank_account_id required"))))
+// handleRevoked sends the notice of a revocation (payouts stop). The
+// finance admins' e-mail also names the open orders whose buyers pay this
+// payee directly (BE-323): one of them may already have sent the transfer.
+// The payee org's admins get the notice without them.
+func (s *service) handleRevoked(ctx context.Context, e domainevent.Envelope) error {
+	p, err := domainevent.Decode[domainevent.PayeeBankAccountRevoked](e)
+	if err != nil {
+		return queue.Permanent(err)
 	}
-	return s.notifyOrgAndFinance(ctx, n.BankAccountID, tmplRevoked)
+	var finance map[string]any
+	if s.d.OpenDirectOrders != nil {
+		nos, err := s.d.OpenDirectOrders(ctx, p.PayeeID)
+		if err != nil {
+			return fmt.Errorf("parties: open direct orders of a payee: %w", err)
+		}
+		if len(nos) != 0 {
+			finance = map[string]any{"order_count": len(nos), "reference_codes": strings.Join(nos, ", ")}
+		}
+	}
+	return s.notifyOrgAndFinance(ctx, p.BankAccountID, tmplRevoked, finance)
 }
 
 // handleRejected tells the submitter that the account was rejected (the
@@ -138,7 +141,10 @@ func (s *service) handleRejected(ctx context.Context, e domainevent.Envelope) er
 	return s.notifyAll(ctx, b, tmplRejected, "parties.bank_account_rejected:"+b.ID.String(), []uuid.UUID{b.SubmittedBy}, link, nil)
 }
 
-func (s *service) notifyOrgAndFinance(ctx context.Context, accountID uuid.UUID, tmpl string) error {
+// notifyOrgAndFinance sends tmpl about an account to the payee org's admins
+// and to every finance admin; finance adds data to the finance admins'
+// e-mail only.
+func (s *service) notifyOrgAndFinance(ctx context.Context, accountID uuid.UUID, tmpl string, finance map[string]any) error {
 	b, py, err := s.noticeSubject(ctx, accountID)
 	if err != nil || b.ID == uuid.Nil() {
 		return err
@@ -154,7 +160,7 @@ func (s *service) notifyOrgAndFinance(ctx context.Context, accountID uuid.UUID, 
 	key := tmpl + ":" + b.ID.String()
 	return errors.Join(
 		s.notifyAll(ctx, b, tmpl, key, admins, notify.OrgPayeeLink(py.OrgID, py.ID), nil),
-		s.notifyAll(ctx, b, tmpl, key, fin, notify.AdminBankAccountsLink(), nil),
+		s.notifyAll(ctx, b, tmpl, key, fin, notify.AdminBankAccountsLink(), finance),
 	)
 }
 

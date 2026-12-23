@@ -37,8 +37,10 @@ import (
 //
 // Provided, set in build: svc (orders.Service), orders (orders.Orders for
 // payments, ledger and billing), catalog's per-buyer count
-// (c.catalog.buyerHeld, BE-038's late binding), the closeOrg check
-// (hooks.openCommerce) and the orders KVKK provider.
+// (c.catalog.buyerHeld, BE-038's late binding), the open direct orders of
+// a payee for parties' notices (c.parties.openDirectOrders, the same late
+// binding; BE-323), the closeOrg check (hooks.openCommerce) and the orders
+// KVKK provider.
 type ordersWiring struct {
 	store    orders.Store
 	newStore func(c *container) orders.Store
@@ -103,6 +105,7 @@ func (w *ordersWiring) build(c *container) error {
 	}
 	w.mod, w.svc, w.orders, w.built, w.late = mod, mod.Service, mod.Orders, store, c
 	c.catalog.buyerHeld = mod.BuyerHeld
+	c.parties.openDirectOrders = mod.OpenDirectOrders
 	c.hooks.openCommerce = append(c.hooks.openCommerce, mod.OpenCommerce)
 	c.privacy = append(c.privacy, mod.Privacy)
 	return nil
@@ -136,7 +139,9 @@ func (s ordersStaff) FinanceAdmins(ctx context.Context) ([]uuid.UUID, error) {
 
 // tasks: offering.cancelled → orders.cancel_offering_orders (critical);
 // order.placed, .cancelled, .expired, order_line.fulfillment_marked and
-// .fulfilled → the notices (01 §6.2); the tasks without a topic
+// .fulfilled → the notices (01 §6.2); payee_bank_account.revoked and
+// payee.deactivated → the warnings to the buyers who pay the payee directly
+// (critical; BE-323); the tasks without a topic
 // orders.notify_line_dropped (BE-134) and orders.notify_evidence_replaced
 // (BE-158); the jobs orders.expire_unpaid (:50)
 // and orders.close_dispute_windows (:55) (01 §7).

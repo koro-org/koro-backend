@@ -17,11 +17,11 @@ import (
 	"koro/internal/orders"
 	"koro/internal/parties"
 	"koro/internal/platform/problem/problemtest"
-	"koro/internal/platform/queue"
 )
 
 // pgDirectPayees serves the payee reads of the direct instructions from the
-// real parties module over PostgreSQL (BE-109): the frozen payee and its
+// real parties module over PostgreSQL (BE-109): the frozen payee, its
+// status and its
 // current approved bank account. The checkout's DefaultFor and IsActive
 // stay the env's fake (they run on the env's fake clock).
 type pgDirectPayees struct {
@@ -65,7 +65,8 @@ func (acceptReauth) Verify(_ context.Context, userID uuid.UUID, _ identity.Reaut
 // through parties on PostgreSQL (approved → revoked under the table's
 // CHECKs). getOrder still answers the order to the buyer administrator,
 // unavailable and without any account; the payment instructions answer
-// 409 parties.no_approved_account; the buyer can still cancel.
+// 409 parties.no_approved_account; the buyer can still cancel. Before that
+// the payee is suspended for a while: 409 catalog.payee_not_active (BE-323).
 func TestGetOrder_ModelC_RevokedAccount_Postgres(t *testing.T) {
 	t.Parallel()
 	var pm parties.Module
@@ -78,7 +79,7 @@ func TestGetOrder_ModelC_RevokedAccount_Postgres(t *testing.T) {
 	})
 	var err error
 	pm, err = parties.New(parties.Deps{Store: parties.NewGormStore(p.d.ORM), Tx: p.d.Tx, Audit: &audittest.Recorder{}, Idempotency: p.keeper,
-		Orgs: newFakeOrgs(), Clock: p.clk, Log: discardLog(), Outbox: p.outbox, Queue: queue.NewMem(), Reauth: acceptReauth{}})
+		Orgs: newFakeOrgs(), Clock: p.clk, Log: discardLog(), Outbox: p.outbox, Reauth: acceptReauth{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +116,16 @@ func TestGetOrder_ModelC_RevokedAccount_Postgres(t *testing.T) {
 	if err != nil || len(ins.DirectPayments) != 1 || ins.DirectPayments[0].IBAN != iban || ins.DirectPayments[0].Amount != o.DirectToPayeeAmount {
 		t.Fatalf("approved account instructions: direct=%d err=%v", len(ins.DirectPayments), err)
 	}
+
+	// BE-323: a suspended payee keeps its approved account, and still nobody
+	// reads it.
+	pgExec(t, p.d, `UPDATE payees SET status = 'suspended' WHERE id = $1`, p.seller.payee)
+	if v, err = p.mod.Service.GetOrder(ctx, buyer, o.ID); err != nil || v.DirectStatus != orders.DirectUnavailable {
+		t.Fatalf("suspended payee: status=%q err=%v", v.DirectStatus, err)
+	}
+	_, err = p.mod.Service.PaymentInstructions(ctx, buyer, o.ID)
+	problemtest.WantProblem(t, err, http.StatusConflict, "catalog.payee_not_active")
+	pgExec(t, p.d, `UPDATE payees SET status = 'active' WHERE id = $1`, p.seller.payee)
 
 	fin := actor(t, "finance_admin")
 	fin.UserID = pgUser(t, p.d)

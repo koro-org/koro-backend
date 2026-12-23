@@ -99,9 +99,10 @@ type DirectStatus string
 const (
 	// DirectAvailable: the payment instructions list every transfer.
 	DirectAvailable DirectStatus = "available"
-	// DirectUnavailable: a payee of the order has no approved bank account
-	// now (revoked or never approved; parties.no_approved_account), or may
-	// not be paid directly (06 H-54). The instructions answer 409: no payee
+	// DirectUnavailable: a payee of the order is not active now (suspended
+	// or closed; catalog.payee_not_active, BE-323), has no approved bank
+	// account (revoked or never approved; parties.no_approved_account), or
+	// may not be paid directly (06 H-54). The instructions answer 409: no payee
 	// account is disclosed, not even the ones that are approved, so the
 	// buyer never pays a part of the direct amount on partial instructions.
 	DirectUnavailable DirectStatus = "unavailable"

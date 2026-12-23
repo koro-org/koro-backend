@@ -4,4 +4,6 @@ A payee's approved bank account was revoked by Koro finance. No payout is made u
 
 Revoked IBAN: {{index .Data "iban_masked"}}
 
-The reason is on the payee's bank account page in Koro.
+{{if index .Data "reference_codes"}}Open orders whose buyers pay this payee directly ({{index .Data "order_count"}}): {{index .Data "reference_codes"}}. The administrators of the buying companies are told not to transfer to this account.
+
+{{end}}The reason is on the payee's bank account page in Koro.

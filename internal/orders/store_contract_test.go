@@ -429,6 +429,12 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 		}
 	})
 
+	t.Run("open direct orders of a payee", func(t *testing.T) {
+		t.Parallel()
+		s, w := newStore(t)
+		openDirectOrdersContract(t, s, w)
+	})
+
 	t.Run("payable lines, payout and refunds due", func(t *testing.T) {
 		t.Parallel()
 		s, w := newStore(t)
@@ -765,6 +771,58 @@ func storeContract(t *testing.T, newStore func(t *testing.T) (orders.Store, worl
 			t.Fatalf("HasOpenCommerce(seller) = %v, %v", ok, err)
 		}
 	})
+}
+
+// openDirectOrdersContract pins Store.OpenDirectOrders (BE-323): only the
+// orders whose buyer still pays the payee directly, of every buyer, oldest
+// placement first.
+func openDirectOrdersContract(t *testing.T, s orders.Store, w world) {
+	t.Helper()
+	ctx := t.Context()
+	b1, b2, sl, other := w.buyer(t), w.buyer(t), w.seller(t), w.seller(t)
+	put := func(b buyerRef, placed time.Duration, direct bool, sellers ...sellerRef) fixture {
+		offs := make([]offeringRef, len(sellers))
+		for i, x := range sellers {
+			offs[i] = w.offering(t, x)
+		}
+		f := newFixture(b, t0.Add(placed), offs, sellers)
+		if direct {
+			f = directFixture(f)
+		}
+		if err := s.InsertOrder(ctx, f.o, f.lines); err != nil {
+			t.Fatalf("InsertOrder: %v", err)
+		}
+		return f
+	}
+	update := func(f fixture, mut func(*orders.Order)) {
+		next := f.o
+		mut(&next)
+		if _, err := s.UpdateOrder(ctx, next, orders.StatusAwaitingPayment); err != nil {
+			t.Fatalf("UpdateOrder: %v", err)
+		}
+	}
+	at := t0.Add(3 * time.Hour)
+	late := put(b1, 2*time.Hour, true, sl)
+	mixed := put(b2, time.Hour, true, other, sl, sl) // two lines of the payee: the order comes once
+	feePaid := put(b1, 0, true, sl)                  // Koro's fee is in, the direct transfer still open
+	update(feePaid, func(o *orders.Order) { o.PaidAmount = o.KoroCollectAmount })
+	put(b1, 0, false, sl)   // model A: the buyer pays Koro
+	put(b1, 0, true, other) // another payee
+	update(put(b1, 0, true, sl), func(o *orders.Order) { o.DirectConfirmedAt = &at })
+	update(put(b1, 0, true, sl), func(o *orders.Order) { o.Status, o.CancelledAt = orders.StatusCancelled, &at })
+	dropped := put(b1, 0, true, other, sl)
+	left := directFixture(fixture{o: dropped.o, lines: dropped.lines[:1]}).o
+	left.SubtotalAmount, left.VATAmount = dropped.lines[0].NetAmount, dropped.lines[0].VATAmount
+	if _, _, err := s.DropLines(ctx, left, []uuid.UUID{dropped.lines[1].ID}, at); err != nil {
+		t.Fatalf("DropLines: %v", err)
+	}
+	got, err := s.OpenDirectOrders(ctx, sl.payee)
+	if want := []uuid.UUID{feePaid.o.ID, mixed.o.ID, late.o.ID}; err != nil || !slices.Equal(ids(got), want) {
+		t.Fatalf("OpenDirectOrders = %v, %v; want %v", ids(got), err, want)
+	}
+	if got, err := s.OpenDirectOrders(ctx, uuid.NewV7()); err != nil || len(got) != 0 {
+		t.Fatalf("OpenDirectOrders(unknown payee) = %v, %v", ids(got), err)
+	}
 }
 
 // directFixture turns a fixture into a model C order (02 §18.3): the buyer

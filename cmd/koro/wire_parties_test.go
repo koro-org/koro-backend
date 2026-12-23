@@ -22,7 +22,6 @@ import (
 	"koro/internal/platform/obs"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/privacy"
-	"koro/internal/platform/queue"
 )
 
 // useMemStore installs the in-memory parties store used by service, wiring
@@ -63,7 +62,7 @@ func TestWire_Parties(t *testing.T) {
 		t.Fatalf("individual payee party: %v, want parties.natural_person_payee (06 H-54)", err)
 	}
 	// BE-037: the payee contract for catalog, orders and ledger, the notice
-	// subscriptions of the three payee_bank_account topics and the revocation task.
+	// subscriptions of the four payee_bank_account topics.
 	if c.parties.payees == nil {
 		t.Fatal("parties.Payees not provided")
 	}
@@ -71,13 +70,14 @@ func TestWire_Parties(t *testing.T) {
 		domainevent.TopicPayeeBankAccountSubmitted: parties.NotifySubmittedTaskName,
 		domainevent.TopicPayeeBankAccountApproved:  parties.NotifyApprovedTaskName,
 		domainevent.TopicPayeeBankAccountRejected:  parties.NotifyRejectedTaskName,
+		domainevent.TopicPayeeBankAccountRevoked:   parties.NotifyRevokedTaskName,
 	} {
 		if !slices.ContainsFunc(c.infra.subs.For(topic), func(s outbox.Subscription) bool { return s.Name == name }) {
 			t.Errorf("%s has no %s subscription", topic, name)
 		}
 	}
-	if !slices.ContainsFunc(c.infra.jobs.Tasks(), func(task queue.Task) bool { return task.Name == parties.NotifyRevokedTaskName }) {
-		t.Error("the revocation notice task is not registered")
+	if c.parties.openDirectOrders == nil {
+		t.Error("the open direct orders of a payee are not bound (BE-323)")
 	}
 }
 

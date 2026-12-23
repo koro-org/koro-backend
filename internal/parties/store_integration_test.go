@@ -99,7 +99,7 @@ func TestService_Gorm_EndToEnd(t *testing.T) {
 	sealer, indexer := testKeys(t)
 	mod, err := parties.New(parties.Deps{
 		Store: store, Tx: d.Tx, Audit: au, Orgs: fakeOrgsFor(o, company), Files: fs, Clock: clk, Log: discard(),
-		Sealer: sealer, Indexer: indexer, AllowNaturalPersonPayees: true, Outbox: outbox.NewMem(clk), Queue: queue.NewMem(),
+		Sealer: sealer, Indexer: indexer, AllowNaturalPersonPayees: true, Outbox: outbox.NewMem(clk),
 		Idempotency: idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: discard()}),
 	})
 	if err != nil {
@@ -236,7 +236,7 @@ func TestBankAccount_Gorm_ApproveRollsBackTogether(t *testing.T) {
 		Clock: clk, Log: discard()})
 	build := func(au parties.AuditLogger) parties.Service {
 		mod, err := parties.New(parties.Deps{
-			Store: store, Tx: d.Tx, Audit: au, Orgs: o, Files: fs, Clock: clk, Log: discard(), Outbox: ob, Queue: queue.NewMem(),
+			Store: store, Tx: d.Tx, Audit: au, Orgs: o, Files: fs, Clock: clk, Log: discard(), Outbox: ob,
 			Reauth:      &fakeReauth{},
 			Idempotency: idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: discard()}),
 		})

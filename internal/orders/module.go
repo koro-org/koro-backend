@@ -103,6 +103,14 @@
 //     platform and finance admins download it through a 5-minute URL of a
 //     clean file (getOrderLineEvidence, audited); it is part of the line's
 //     financial record.
+//   - Direct transfers (model C, BE-066, BE-127, BE-323): the buyer's
+//     MFA-verified admins read each payee's current approved account, only
+//     in getOrderPaymentInstructions (audited), only while every payee of
+//     the order may be paid now; otherwise getOrder says unavailable and
+//     the instructions answer 409. When an account is revoked or a payee is
+//     suspended or closed, the admins of every buyer with an open direct
+//     order to it are told not to use the account they saw
+//     (payee_notice.go).
 //   - Personal data: placed_by_user_id and fulfillment_marked_by name
 //     users; orders are financial records (10 years): account erasure
 //     retains them (privacy.go).
@@ -335,6 +343,17 @@ func (m Module) BuyerHeld(ctx context.Context, offeringID, buyerOrgID uuid.UUID)
 // to deliver, refund or pay out (as the seller) cannot be closed.
 func (m Module) OpenCommerce(ctx context.Context, orgID uuid.UUID) (bool, error) {
 	return m.svc.d.Store.HasOpenCommerce(ctx, orgID)
+}
+
+// OpenDirectOrders returns the reference codes of the open orders whose
+// buyers pay the payee directly, oldest first (parties.Deps.OpenDirectOrders:
+// the finance admins' notice of a revoked account names them; BE-323).
+func (m Module) OpenDirectOrders(ctx context.Context, payeeID uuid.UUID) ([]string, error) {
+	os, err := m.svc.d.Store.OpenDirectOrders(ctx, payeeID)
+	if err != nil {
+		return nil, err
+	}
+	return orderNos(os), nil
 }
 
 // Jobs returns the scheduled jobs of orders (01 §7): orders.expire_unpaid

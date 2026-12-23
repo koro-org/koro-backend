@@ -85,8 +85,8 @@ func Register(api huma.API, svc Service) {
 		Description: "The buyer's members and platform staff get the whole order (view buyer: totals, payment, every " +
 			"line; never the commission, never a payee bank account: the direct transfers of an unpaid model C order " +
 			"are in getOrderPaymentInstructions). MFA-verified buyer administrators get direct_payments_status; when a " +
-			"payee has no approved bank account (unavailable) the order still reads in full and only the payment " +
-			"instructions answer 409. A seller's club admin or university representative gets only its " +
+			"payee is not active or has no approved bank account (unavailable) the order still reads in full and only " +
+			"the payment instructions answer 409. A seller's club admin or university representative gets only its " +
 			"own lines with its net share and the commission, the buyer's title, and status = seller_status: the " +
 			"status of its own lines only, never another seller's dispute or refund (view seller; Q-31). Anyone else: 404. " +
 			"A line with dropped_at left the unpaid order when its offering was cancelled: the order's amounts are the " +
@@ -100,7 +100,9 @@ func Register(api huma.API, svc Service) {
 			"amount still due, while the order awaits payment (409 orders.invalid_state otherwise). Without an active " +
 			"collection account while Koro is owed money: 409 payments.no_active_collection_account. Model C adds " +
 			"one separate direct transfer per payee, visible only to MFA-verified buyer administrators until direct " +
-			"confirmation; each account access is audited. After a line dropped out of the order (its offering was " +
+			"confirmation; each account access is audited. The direct transfers are all or nothing: 409 " +
+			"catalog.payee_not_active when a payee of the order is suspended or closed, 409 parties.no_approved_account " +
+			"when one has no approved bank account; the answer then carries no account at all. After a line dropped out of the order (its offering was " +
 			"cancelled before payment) the amounts and the direct transfers are those of the lines left; a transfer of " +
 			"the previous amount is applied up to what the order waits for and the rest is refunded as an overpayment.",
 	}, op.Meta{Action: string(authz.OrdersOrderPaymentInstructions), Surface: op.SurfaceResource}, h.instructions)
@@ -280,7 +282,7 @@ type OrderDTO struct {
 	CompletedAt         *time.Time        `json:"completed_at,omitempty"`
 	CancelledAt         *time.Time        `json:"cancelled_at,omitempty"`
 	BuyerSnapshot       *BuyerSnapshotDTO `json:"buyer_snapshot,omitempty"`
-	DirectStatus        string            `json:"direct_payments_status,omitempty" enum:"available,unavailable" doc:"Present only for a reader who may see the direct transfers: an MFA-verified buyer administrator reading an unpaid, unconfirmed model C order. The order never carries a payee bank account (BE-127): the transfers are in getOrderPaymentInstructions. available: the instructions list every payee transfer. unavailable: a payee has no approved bank account now (revoked or not yet approved; the instructions answer 409 parties.no_approved_account) or cannot be paid directly (409 orders.invalid_state); the rest of the order reads as usual"`
+	DirectStatus        string            `json:"direct_payments_status,omitempty" enum:"available,unavailable" doc:"Present only for a reader who may see the direct transfers: an MFA-verified buyer administrator reading an unpaid, unconfirmed model C order. The order never carries a payee bank account (BE-127): the transfers are in getOrderPaymentInstructions. available: the instructions list every payee transfer. unavailable: a payee is not active now (suspended or closed; the instructions answer 409 catalog.payee_not_active), has no approved bank account (revoked or not yet approved; 409 parties.no_approved_account) or cannot be paid directly (409 orders.invalid_state); the rest of the order reads as usual"`
 	KoroCollectAmount   *int64            `json:"koro_collect_amount,omitempty"`
 	DirectToPayeeAmount *int64            `json:"direct_to_payee_amount,omitempty"`
 	Lines               []OrderLineDTO    `json:"lines"`

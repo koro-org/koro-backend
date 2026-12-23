@@ -459,6 +459,26 @@ func (m *MemStore) OpenOrdersWithOffering(_ context.Context, offeringID uuid.UUI
 	return out, nil
 }
 
+// OpenDirectOrders implements Store.
+func (m *MemStore) OpenDirectOrders(_ context.Context, payeeID uuid.UUID) ([]Order, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Order
+	for _, o := range m.orders {
+		if !o.AwaitsDirectPayment() {
+			continue
+		}
+		for _, l := range m.lines {
+			if l.OrderID == o.ID && l.PayeeID != nil && *l.PayeeID == payeeID && !l.Dropped() {
+				out = append(out, o)
+				break
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Order) int { return newestFirst(b, a) })
+	return out, nil
+}
+
 // BuyerHeld implements Store.
 func (m *MemStore) BuyerHeld(_ context.Context, offeringID, buyerOrgID uuid.UUID) (int, error) {
 	m.mu.Lock()

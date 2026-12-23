@@ -189,7 +189,11 @@ func newPGEnv(t *testing.T, opts ...func(*orders.Deps)) *pgEnv {
 	party := buyerParty("company_a", parties.StatusVerified)
 	party.ID, party.OrgID = p.buyer.party, &p.buyer.org
 	fp.add(party)
-	payees := &fakePayees{m: map[uuid.UUID]parties.Payee{p.seller.payee: {ID: p.seller.payee, OrgID: p.seller.org, Status: parties.PayeeActive, IsDefault: true}}}
+	payees := &fakePayees{
+		m: map[uuid.UUID]parties.Payee{p.seller.payee: {ID: p.seller.payee, OrgID: p.seller.org, LegalPartyID: fp.add(payeeParty()),
+			Status: parties.PayeeActive, IsDefault: true}},
+		accounts: map[uuid.UUID]parties.BankAccount{p.seller.payee: approvedAccount(p.seller.payee, policyFrom)},
+	}
 	p.keeper = idempotency.New(idempotency.Deps{Tx: d.Tx, Store: idempotency.NewGormStore(d.ORM), Clock: clk, Log: discardLog()})
 	var mod orders.Module
 	cat, err := catalog.New(catalog.Deps{Store: p.cat, Tx: d.Tx, Audit: &audittest.Recorder{}, Idempotency: p.keeper, Orgs: fo, Outbox: p.outbox,

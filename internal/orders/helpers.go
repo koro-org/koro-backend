@@ -144,7 +144,7 @@ func lineLoc(i int) string { return fmt.Sprintf("body.lines[%d].offering_id", i)
 
 // atLine points the refusal of one line of a cart at that line (BE-131,
 // Q-25): sold out, not on sale, the per-buyer limit, no policy in effect,
-// an inactive payee, a commission larger than the seller's share. The
+// a payee that cannot be paid, a commission larger than the seller's share. The
 // status and the code stay the ones catalog or orders defines (06 H-52);
 // the problem's errors[] names body.lines[i].offering_id so a client of a
 // cart of many lines knows which one to change. A refusal that names its

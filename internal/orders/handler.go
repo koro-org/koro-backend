@@ -31,10 +31,13 @@ func Register(api huma.API, svc Service) {
 		Description: "A company admin buys offerings for the company, billed to a verified buyer party of the company " +
 			"(422 orders.buyer_party_required). The lines are the cart: 1-20 offerings of any sellers, one line each. " +
 			"Prices, VAT, withholding and commission are computed per line on the server from the offering and the " +
-			"commerce policy in effect (none: 409 catalog.no_commerce_policy); lines under different money models become " +
+			"commerce policy in effect (none: 409 catalog.no_commerce_policy). The seller's payee must be active (409 " +
+			"catalog.payee_not_active); under model C, where the buyer pays it directly, it must also have an approved " +
+			"bank account (409 parties.no_approved_account) and not be a natural person (409 orders.invalid_state). " +
+			"Lines under different money models become " +
 			"separate orders, each with its own reference code, while the lines of several sellers under one model share " +
 			"one order and one transfer. The stock of every line is reserved in the same transaction: when a line is " +
-			"refused (sold out, not on sale, the per-buyer limit, no policy, an inactive payee) nothing is placed and the " +
+			"refused (sold out, not on sale, the per-buyer limit, no policy, a payee that cannot be paid) nothing is placed and the " +
 			"problem names every refused line of the cart, one errors[] entry each (location body.lines[i].offering_id, " +
 			"message the refusal's title, code the refusal's own code from problems.json; BE-139, BE-140): first the lines that cannot be priced, in request order, then the " +
 			"stock refusals in offering ID order. status and code are the first refusal's, which is also errors[0] " +
@@ -55,7 +58,8 @@ func Register(api huma.API, svc Service) {
 			"direct_to_payee_amount) — and written nowhere: no stock is reserved, no order or reference code, and no " +
 			"Idempotency-Key (it writes nothing to replay). Each line carries what the cart shows of its offering " +
 			"(title, seller, deliverables, unit price excluding VAT, VAT rate), so the cart needs no getOffering per " +
-			"line. A refused cart is refused as createOrder refuses it: the same status and code, and the same errors[] " +
+			"line. A refused cart is refused as createOrder refuses it: the same status and code (409 parties.no_approved_account " +
+			"for a model C payee without an approved bank account, for example), and the same errors[] " +
 			"naming every refused line (body.lines[i].offering_id). The stock is only read: another buyer may still take the " +
 			"last units, or a policy change the prices, before createOrder, whose answer is final. The buyer never " +
 			"sees the commission. estimated_totals sums the buyer's payable amounts across orders by currency " +

@@ -26,15 +26,6 @@ const (
 func (e *env) directOrder(t *testing.T) (orders.Order, uuid.UUID) {
 	t.Helper()
 	b := e.payees.add("club_b", parties.PayeeActive)
-	e.payees.accounts = map[uuid.UUID]parties.BankAccount{}
-	for _, id := range []uuid.UUID{e.payeeA, b} {
-		py := e.payees.m[id]
-		py.LegalPartyID = e.parties.add(parties.LegalParty{Kind: parties.KindPayee, LegalType: parties.LegalFoundation,
-			Title: "Synthetic Foundation", Status: parties.StatusVerified})
-		e.payees.m[id] = py
-		e.payees.accounts[id] = parties.BankAccount{ID: uuid.NewV7(), PayeeID: id, IBAN: payeeIBAN1,
-			HolderName: "Synthetic Foundation", Status: parties.AccountApproved}
-	}
 	aOff := e.offering(t, nil)
 	bOff := e.offering(t, func(o *catalog.Offering) { o.OrgID = org("club_b"); o.DefaultPayeeID = &b })
 	for _, id := range []uuid.UUID{aOff, bOff} {
@@ -148,10 +139,7 @@ func TestGetOrder_ModelC_NaturalPersonPayeeUnavailable(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	o, b := e.directOrder(t)
-	py := e.payees.m[b]
-	py.LegalPartyID = e.parties.add(parties.LegalParty{Kind: parties.KindPayee, LegalType: parties.LegalIndividual,
-		Title: "Synthetic Person", Status: parties.StatusVerified})
-	e.payees.m[b] = py
+	e.naturalPerson(b)
 	buyer := actor(t, "company_admin")
 	v, err := e.svc.GetOrder(ctxOf(t, buyer), buyer, o.ID)
 	if err != nil || v.DirectStatus != orders.DirectUnavailable {

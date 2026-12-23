@@ -20,13 +20,6 @@ func TestModelC_DirectInstructionsMultiplePayees(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	b := e.payees.add("club_b", parties.PayeeActive)
-	e.payees.accounts = map[uuid.UUID]parties.BankAccount{}
-	for _, id := range []uuid.UUID{e.payeeA, b} {
-		py := e.payees.m[id]
-		py.LegalPartyID = e.parties.add(parties.LegalParty{Kind: parties.KindPayee, LegalType: parties.LegalFoundation, Title: "Synthetic Foundation", Status: parties.StatusVerified})
-		e.payees.m[id] = py
-		e.payees.accounts[id] = parties.BankAccount{ID: uuid.NewV7(), PayeeID: id, IBAN: "TR809999900000000000000001", HolderName: "Synthetic Foundation", Status: parties.AccountApproved}
-	}
 	aOff := e.offering(t, nil)
 	bOff := e.offering(t, func(o *catalog.Offering) { o.OrgID = org("club_b"); o.DefaultPayeeID = &b })
 	for _, id := range []uuid.UUID{aOff, bOff} {
@@ -92,10 +85,6 @@ func TestModelC_PlatformProductRejected(t *testing.T) {
 func TestModelC_ZeroFeeNeedsNoCollectionAccount(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	py := e.payees.m[e.payeeA]
-	py.LegalPartyID = e.parties.add(parties.LegalParty{Kind: parties.KindPayee, LegalType: parties.LegalFoundation, Title: "Synthetic Foundation", Status: parties.StatusVerified})
-	e.payees.m[e.payeeA] = py
-	e.payees.accounts = map[uuid.UUID]parties.BankAccount{e.payeeA: {ID: uuid.NewV7(), PayeeID: e.payeeA, IBAN: "TR809999900000000000000001", HolderName: "Synthetic Foundation", Status: parties.AccountApproved}}
 	offer := e.offering(t, nil)
 	e.addPolicy(t, catalog.ScopeOffering, &offer, func(p *catalog.CommercePolicy) {
 		modelCPolicy(p)

@@ -6,7 +6,8 @@ import "koro/internal/platform/problem"
 // and field errors never carry a value of the request. The catalog's
 // refusals of a checkout (catalog.not_on_sale, catalog.sold_out,
 // catalog.per_buyer_limit, catalog.no_commerce_policy,
-// catalog.payee_not_active) are returned as catalog defines them (06 H-52).
+// catalog.payee_not_active) and parties.no_approved_account are returned as
+// their module defines them (06 H-52).
 var (
 	// ErrBuyerPartyRequired: 03 k25 — the order needs a verified
 	// buyer_company legal party of the buying company (the billed party).

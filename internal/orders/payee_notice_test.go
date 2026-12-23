@@ -37,10 +37,15 @@ func payeeEvent(t *testing.T, p domainevent.Payload, aggregate string, id uuid.U
 	return env
 }
 
-func revokedEvent(t *testing.T, payee uuid.UUID) domainevent.Envelope {
+// revokeAccount revokes the approved account of the payee, now, and returns
+// the event.
+func (e *env) revokeAccount(t *testing.T, payee uuid.UUID) domainevent.Envelope {
 	t.Helper()
 	acct := uuid.NewV7()
-	return payeeEvent(t, domainevent.PayeeBankAccountRevoked{BankAccountID: acct, PayeeID: payee}, "payee_bank_account", acct)
+	e.payees.setAccount(payee, nil)
+	ev := payeeEvent(t, domainevent.PayeeBankAccountRevoked{BankAccountID: acct, PayeeID: payee}, "payee_bank_account", acct)
+	ev.OccurredAt = e.clk.Now()
+	return ev
 }
 
 func deactivatedEvent(t *testing.T, payee uuid.UUID) domainevent.Envelope {
@@ -52,9 +57,10 @@ func deactivatedEvent(t *testing.T, payee uuid.UUID) domainevent.Envelope {
 // the event of the approval.
 func (e *env) approveAccount(t *testing.T, payee uuid.UUID) domainevent.Envelope {
 	t.Helper()
-	acct, now := uuid.NewV7(), e.clk.Now()
-	e.payees.setAccount(payee, &parties.BankAccount{ID: acct, PayeeID: payee, IBAN: payeeIBAN1, Status: parties.AccountApproved, ApprovedAt: &now})
-	ev := payeeEvent(t, domainevent.PayeeBankAccountApproved{BankAccountID: acct, PayeeID: payee}, "payee_bank_account", acct)
+	now := e.clk.Now()
+	acct := approvedAccount(payee, now)
+	e.payees.setAccount(payee, &acct)
+	ev := payeeEvent(t, domainevent.PayeeBankAccountApproved{BankAccountID: acct.ID, PayeeID: payee}, "payee_bank_account", acct.ID)
 	ev.OccurredAt = now
 	return ev
 }
@@ -132,7 +138,7 @@ func TestPayeeAccountInvalid_WarnsBuyerAdmins(t *testing.T) {
 		name  string
 		event func(t *testing.T, e *env) domainevent.Envelope
 	}{
-		{"account revoked", func(t *testing.T, e *env) domainevent.Envelope { return revokedEvent(t, e.payeeA) }},
+		{"account revoked", func(t *testing.T, e *env) domainevent.Envelope { return e.revokeAccount(t, e.payeeA) }},
 		{"payee suspended", func(t *testing.T, e *env) domainevent.Envelope {
 			e.payees.set(e.payeeA, parties.PayeeSuspended)
 			return deactivatedEvent(t, e.payeeA)
@@ -193,7 +199,7 @@ func TestPayeeAccountInvalid_WarnsBuyerAdmins(t *testing.T) {
 				}
 			}
 			// A later event is a new warning.
-			if err := e.receive(t.Context(), t, revokedEvent(t, e.payeeA)); err != nil {
+			if err := e.receive(t.Context(), t, e.revokeAccount(t, e.payeeA)); err != nil {
 				t.Fatal(err)
 			}
 			if n := len(e.warnings(notify.ChannelEmail)[authztest.ID("company_admin")]); n != 2 {
@@ -234,7 +240,7 @@ func TestPayeeAccountInvalid_OneNoticePerPerson(t *testing.T) {
 	off := e.directOffering(t, "club_a", e.payeeA)
 	a := e.placeAs(t, "company_admin", "company_a", off)
 	b := e.placeAs(t, "other_company_member", "company_b", off)
-	if err := e.receive(t.Context(), t, revokedEvent(t, e.payeeA)); err != nil {
+	if err := e.receive(t.Context(), t, e.revokeAccount(t, e.payeeA)); err != nil {
 		t.Fatal(err)
 	}
 	mails := e.warnings(notify.ChannelEmail)
@@ -259,7 +265,7 @@ func TestPayeeAccountInvalid_NothingToWarn(t *testing.T) {
 		t.Fatal(err)
 	}
 	idle := e.payees.add("club_b", parties.PayeeSuspended)
-	for _, ev := range []domainevent.Envelope{revokedEvent(t, idle), deactivatedEvent(t, idle)} {
+	for _, ev := range []domainevent.Envelope{e.revokeAccount(t, idle), deactivatedEvent(t, idle)} {
 		if err := e.receive(t.Context(), t, ev); err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +301,7 @@ func TestPayeeAccountInvalid_RetryCompletes(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, func(d *orders.Deps) { d.Sender = &onceFailing{next: d.Sender, u: authztest.ID("company_admin")} })
 	e.placeAs(t, "company_admin", "company_a", e.directOffering(t, "club_a", e.payeeA))
-	ev := revokedEvent(t, e.payeeA)
+	ev := e.revokeAccount(t, e.payeeA)
 	if err := e.receive(t.Context(), t, ev); err == nil {
 		t.Fatal("a failed delivery is not retried")
 	}
@@ -374,7 +380,6 @@ func TestPayeeAccountReady_TellsBuyerAdmins(t *testing.T) {
 			e := newEnv(t)
 			payeeB := e.payees.add("club_b", parties.PayeeActive)
 			offA, offB := e.directOffering(t, "club_a", e.payeeA), e.directOffering(t, "club_b", payeeB)
-			e.approveAccount(t, e.payeeA)
 			first := e.placeAs(t, "company_admin", "company_a", offA)
 			second := e.placeAs(t, "company_owner_a", "company_a", offA)
 			e.placeAs(t, "other_company_member", "company_b", offB) // another payee
@@ -444,11 +449,18 @@ func TestPayeeAccountReady_NotPayable(t *testing.T) {
 			e.payees.set(e.payeeA, parties.PayeeSuspended)
 			return ev
 		}},
+		{"approved for a natural person", func(t *testing.T, e *env) domainevent.Envelope {
+			e.naturalPerson(e.payeeA)
+			return e.approveAccount(t, e.payeeA)
+		}},
+		{"active again, a natural person", func(t *testing.T, e *env) domainevent.Envelope {
+			e.naturalPerson(e.payeeA)
+			return e.reactivate(t, e.payeeA)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			e.approveAccount(t, e.payeeA)
 			e.placeAs(t, "company_admin", "company_a", e.directOffering(t, "club_a", e.payeeA))
 			e.clk.Advance(time.Hour)
 			if err := e.receive(t.Context(), t, tc.event(t, e)); err != nil {
@@ -467,11 +479,9 @@ func TestPayeeAccountReady_NotPayable(t *testing.T) {
 func TestPayeeAccountReady_StopThenReady(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.approveAccount(t, e.payeeA)
 	e.placeAs(t, "company_admin", "company_a", e.directOffering(t, "club_a", e.payeeA))
 	e.clk.Advance(time.Hour)
-	e.payees.setAccount(e.payeeA, nil)
-	stop := revokedEvent(t, e.payeeA)
+	stop := e.revokeAccount(t, e.payeeA)
 	if err := e.receive(t.Context(), t, stop); err != nil {
 		t.Fatal(err)
 	}
@@ -498,32 +508,31 @@ func TestPayeeAccountInvalid_LateRevocation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		then  func(t *testing.T, e *env) // after the revocation, before the later order
+		next  func(t *testing.T, e *env) // the account the later order is placed with
 		last  func(e *env)               // after the later order, before the task runs
 		later bool                       // the buyer of the later order is warned
 	}{
 		{"new account", func(t *testing.T, e *env) { e.approveAccount(t, e.payeeA) }, nil, false},
-		{"no new account", nil, nil, true},
+		{"new account, also revoked", func(t *testing.T, e *env) { e.approveAccount(t, e.payeeA) },
+			func(e *env) { e.payees.setAccount(e.payeeA, nil) }, true},
 		{"new account, then suspended", func(t *testing.T, e *env) { e.approveAccount(t, e.payeeA) },
 			func(e *env) { e.payees.set(e.payeeA, parties.PayeeSuspended) }, true},
 		{"new account of unknown approval time", func(_ *testing.T, e *env) {
-			e.payees.setAccount(e.payeeA, &parties.BankAccount{ID: uuid.NewV7(), PayeeID: e.payeeA, IBAN: payeeIBAN1, Status: parties.AccountApproved})
+			acct := approvedAccount(e.payeeA, t0)
+			acct.ApprovedAt = nil
+			e.payees.setAccount(e.payeeA, &acct)
 		}, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
 			off := e.directOffering(t, "club_a", e.payeeA)
-			e.approveAccount(t, e.payeeA)
 			old := e.placeAs(t, "company_admin", "company_a", off)
 			e.clk.Advance(time.Minute)
-			e.payees.setAccount(e.payeeA, nil)
-			ev := revokedEvent(t, e.payeeA)
-			ev.OccurredAt = e.clk.Now()
+			ev := e.revokeAccount(t, e.payeeA)
+			ev.OccurredAt = old.PlacedAt.Add(-time.Second) // a server clock behind: the bound is not the event's time
 			e.clk.Advance(time.Minute)
-			if tc.then != nil {
-				tc.then(t, e)
-			}
+			tc.next(t, e)
 			e.clk.Advance(time.Minute)
 			e.placeAs(t, "other_company_member", "company_b", off)
 			if tc.last != nil {

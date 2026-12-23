@@ -104,15 +104,11 @@ func (s *service) handlePayeeReactivated(ctx context.Context, e domainevent.Enve
 }
 
 // payableAccount returns the account the payee is paid to now; ok is false
-// while it may not be paid (not active, or no approved account).
+// while it cannot be paid directly (directPayee).
 func (s *service) payableAccount(ctx context.Context, payeeID uuid.UUID) (acct parties.BankAccount, ok bool, err error) {
-	active, err := s.d.Payees.IsActive(ctx, payeeID)
-	if err != nil || !active {
-		return parties.BankAccount{}, false, err
-	}
-	acct, err = s.d.Payees.ApprovedAccount(ctx, payeeID)
+	_, acct, err = s.directPayee(ctx, payeeID)
 	switch {
-	case errors.Is(err, parties.ErrNoApprovedAccount):
+	case notPayable(err):
 		return parties.BankAccount{}, false, nil
 	case err != nil:
 		return parties.BankAccount{}, false, err

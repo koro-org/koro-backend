@@ -139,11 +139,24 @@ func buyerParty(companyOrg string, st parties.Status) parties.LegalParty {
 		Address: parties.Address{Line1: "Atatürk Cad. 1", City: "İstanbul"}, Status: st}
 }
 
+// payeeParty is the legal party of a payee that may be paid directly.
+func payeeParty() parties.LegalParty {
+	return parties.LegalParty{Kind: parties.KindPayee, LegalType: parties.LegalFoundation, Title: "Synthetic Foundation", Status: parties.StatusVerified}
+}
+
+// approvedAccount is a (synthetic) bank account of the payee approved at at.
+func approvedAccount(payee uuid.UUID, at time.Time) parties.BankAccount {
+	return parties.BankAccount{ID: uuid.NewV7(), PayeeID: payee, IBAN: payeeIBAN1,
+		HolderName: "Synthetic Foundation", Status: parties.AccountApproved, ApprovedAt: &at}
+}
+
 // fakePayees holds payees.
 type fakePayees struct {
 	mu       sync.Mutex
 	m        map[uuid.UUID]parties.Payee
 	accounts map[uuid.UUID]parties.BankAccount
+	party    uuid.UUID  // the legal party of every added payee
+	reads    int        // the calls of ApprovedAccount
 	into     *uuid.UUID // the org whose account every payee is paid in (nil: none of another org; BE-256)
 }
 
@@ -161,11 +174,14 @@ func (f *fakePayees) StakeholderOrgs(ctx context.Context, id uuid.UUID) ([]uuid.
 	return []uuid.UUID{p.OrgID, *f.into}, nil
 }
 
+// add inserts a payee with an approved bank account: once active, it can be
+// paid directly (model C).
 func (f *fakePayees) add(orgName string, st parties.PayeeStatus) uuid.UUID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	id := uuid.NewV7()
-	f.m[id] = parties.Payee{ID: id, OrgID: org(orgName), Status: st, IsDefault: true, ValidFrom: t0.Add(-time.Hour)}
+	id, since := uuid.NewV7(), t0.Add(-time.Hour)
+	f.m[id] = parties.Payee{ID: id, OrgID: org(orgName), LegalPartyID: f.party, Status: st, IsDefault: true, ValidFrom: since}
+	f.accounts[id] = approvedAccount(id, since)
 	return id
 }
 
@@ -181,9 +197,6 @@ func (f *fakePayees) set(id uuid.UUID, st parties.PayeeStatus) {
 func (f *fakePayees) setAccount(id uuid.UUID, a *parties.BankAccount) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.accounts == nil {
-		f.accounts = map[uuid.UUID]parties.BankAccount{}
-	}
 	if a == nil {
 		delete(f.accounts, id)
 		return
@@ -225,6 +238,7 @@ func (f *fakePayees) Get(_ context.Context, id uuid.UUID) (parties.Payee, error)
 func (f *fakePayees) ApprovedAccount(_ context.Context, id uuid.UUID) (parties.BankAccount, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	a, ok := f.accounts[id]
 	if !ok {
 		return parties.BankAccount{}, parties.ErrNoApprovedAccount
@@ -317,7 +331,7 @@ func newEnv(t *testing.T, opts ...func(*orders.Deps)) *env {
 	clk := clock.NewFake(t0)
 	e := &env{clk: clk, store: orders.NewMemStore(clk.Now), cat: catalog.NewMemStore(clk.Now), audit: &audittest.Recorder{},
 		orgs: newFakeOrgs(), parties: &fakeParties{m: map[uuid.UUID]parties.LegalParty{}},
-		payees: &fakePayees{m: map[uuid.UUID]parties.Payee{}}, outbox: outbox.NewMem(clk), queue: queue.NewMem(), sender: &fakeSender{},
+		payees: &fakePayees{m: map[uuid.UUID]parties.Payee{}, accounts: map[uuid.UUID]parties.BankAccount{}}, outbox: outbox.NewMem(clk), queue: queue.NewMem(), sender: &fakeSender{},
 		fileStore: files.NewMemStore(clk.Now), objects: storage.NewMem(clk)}
 	tx := db.NopTx{}
 	keeper := idempotency.New(idempotency.Deps{Tx: tx, Store: idempotency.NewMemStore(), Clock: clk, Log: discardLog()})
@@ -366,10 +380,19 @@ func newEnv(t *testing.T, opts ...func(*orders.Deps)) *env {
 		s.Category = catalog.CategoryTargetedPostQuota
 		s.EntitlementTemplate = catalog.JSON(`{"feature":"targeted_post","kind":"quota","quantity_per_unit":5,"valid_days":90}`)
 	})
+	e.payees.party = e.parties.add(payeeParty())
 	e.payeeA = e.payees.add("club_a", parties.PayeeActive)
 	e.policy = e.addPolicy(t, catalog.ScopeDefault, nil, nil)
 	e.partyA = e.parties.add(buyerParty("company_a", parties.StatusVerified))
 	return e
+}
+
+// naturalPerson makes the payee's legal party a natural person (06 H-54).
+func (e *env) naturalPerson(payee uuid.UUID) {
+	py := e.payees.m[payee]
+	py.LegalPartyID = e.parties.add(parties.LegalParty{Kind: parties.KindPayee, LegalType: parties.LegalIndividual,
+		Title: "Synthetic Person", Status: parties.StatusVerified})
+	e.payees.m[payee] = py
 }
 
 // service inserts a reviewed, active service.

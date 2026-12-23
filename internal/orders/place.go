@@ -249,8 +249,9 @@ func (s *service) cart(ctx context.Context, in []LineInput, now time.Time, stock
 		refused = append(refused, pe)
 		return nil
 	}
+	direct := map[uuid.UUID]error{}
 	for i, li := range in {
-		p, err := s.priceRequestLine(ctx, i, li, now)
+		p, err := s.priceRequestLine(ctx, i, li, now, direct)
 		if err != nil {
 			if err := refuse(i, err); err != nil {
 				return nil, err
@@ -300,8 +301,9 @@ func (s *service) cart(ctx context.Context, in []LineInput, now time.Time, stock
 	return out, nil
 }
 
-// priceRequestLine checks out one offering and prices its line.
-func (s *service) priceRequestLine(ctx context.Context, i int, li LineInput, now time.Time) (pricedLine, error) {
+// priceRequestLine checks out one offering and prices its line. direct
+// holds the model C payees the cart has already checked (payeeFor).
+func (s *service) priceRequestLine(ctx context.Context, i int, li LineInput, now time.Time, direct map[uuid.UUID]error) (pricedLine, error) {
 	co, err := s.d.Offerings.ForCheckout(ctx, li.OfferingID)
 	switch {
 	case errors.Is(err, catalog.ErrNotFound):
@@ -315,7 +317,7 @@ func (s *service) priceRequestLine(ctx context.Context, i int, li LineInput, now
 	if err != nil {
 		return pricedLine{}, err // catalog.ErrNoPolicy: 409 catalog.no_commerce_policy (T-10)
 	}
-	payee, err := s.payeeFor(ctx, co)
+	payee, err := s.payeeFor(ctx, co, pol.ModelCode, direct)
 	if err != nil {
 		return pricedLine{}, err
 	}
@@ -340,9 +342,12 @@ func (s *service) priceRequestLine(ctx context.Context, i int, li LineInput, now
 
 // payeeFor is the payee frozen on a line (01 §6.3: Payees.DefaultFor /
 // IsActive): the offering's payee, or the seller's default one; it must
-// be active now (409 catalog.payee_not_active). A platform offering has
-// no payee.
-func (s *service) payeeFor(ctx context.Context, co catalog.CheckoutOffering) (*uuid.UUID, error) {
+// be active now (409 catalog.payee_not_active). A payee the buyer pays
+// directly (model C) must also be payable now, by the rule of the payment
+// instructions (directPayee; BE-328), read once per payee of the cart
+// (direct); when Koro collects, its account may be approved later. A
+// platform offering has no payee.
+func (s *service) payeeFor(ctx context.Context, co catalog.CheckoutOffering, model catalog.ModelCode, direct map[uuid.UUID]error) (*uuid.UUID, error) {
 	if co.SellerKind == catalog.SellerPlatform {
 		return nil, nil
 	}
@@ -358,6 +363,19 @@ func (s *service) payeeFor(ctx context.Context, co catalog.CheckoutOffering) (*u
 			return nil, catalog.ErrPayeeNotActive
 		}
 		id = p.ID
+	}
+	if model == catalog.ModelC {
+		err, checked := direct[id]
+		if !checked {
+			if _, _, err = s.directPayee(ctx, id); errors.Is(err, parties.ErrNotFound) {
+				err = catalog.ErrPayeeNotActive
+			}
+			direct[id] = err
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &id, nil
 	}
 	ok, err := s.d.Payees.IsActive(ctx, id)
 	switch {

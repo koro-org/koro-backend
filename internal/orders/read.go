@@ -153,7 +153,7 @@ func (s *service) orderDirect(ctx context.Context, a authz.Actor, o Order, lines
 	}
 	_, err := s.directPlan(ctx, o, lines)
 	switch {
-	case errors.Is(err, catalog.ErrPayeeNotActive), errors.Is(err, parties.ErrNoApprovedAccount), errors.Is(err, errNaturalPersonPayee):
+	case notPayable(err):
 		return DirectUnavailable, nil
 	case err != nil:
 		return "", err
@@ -186,12 +186,42 @@ func (s *service) directInstructions(ctx context.Context, a authz.Actor, o Order
 	return out, nil
 }
 
+// directPayee returns the legal party and the approved account a direct
+// transfer to the payee goes to now. It is the one rule of the payment
+// instructions (directPlan), of the placement (payeeFor; BE-328) and of the
+// buyers' notices (payableAccount): no natural person, active now (409 catalog.payee_not_active; the account of
+// a suspended or closed payee stays approved, BE-323), with an approved
+// account (409 parties.no_approved_account).
+func (s *service) directPayee(ctx context.Context, payeeID uuid.UUID) (parties.LegalParty, parties.BankAccount, error) {
+	py, err := s.d.Payees.Get(ctx, payeeID)
+	if err != nil {
+		return parties.LegalParty{}, parties.BankAccount{}, err
+	}
+	party, err := s.d.Parties.Get(ctx, py.LegalPartyID)
+	switch {
+	case err != nil:
+		return parties.LegalParty{}, parties.BankAccount{}, err
+	case party.LegalType.NaturalPerson():
+		return parties.LegalParty{}, parties.BankAccount{}, ErrInvalidState.Wrap(errNaturalPersonPayee)
+	case !py.ActiveAt(s.now()):
+		return parties.LegalParty{}, parties.BankAccount{}, catalog.ErrPayeeNotActive
+	}
+	acct, err := s.d.Payees.ApprovedAccount(ctx, payeeID)
+	if err != nil {
+		return parties.LegalParty{}, parties.BankAccount{}, err
+	}
+	return party, acct, nil
+}
+
+// notPayable reports whether err is directPayee's refusal of a payee that
+// cannot be paid now, not a failure.
+func notPayable(err error) bool {
+	return errors.Is(err, catalog.ErrPayeeNotActive) || errors.Is(err, parties.ErrNoApprovedAccount) || errors.Is(err, errNaturalPersonPayee)
+}
+
 // directPlan groups the frozen direct amount of o by payee with each
-// payee's current approved account (409 parties.no_approved_account
-// otherwise). Only a payee that may be paid now has one: the account of a
-// suspended or closed payee stays approved, so its status is checked first
-// (409 catalog.payee_not_active, as at the placement: 06 H-52; BE-323). The
-// transfers are all or nothing. The caller decides what is disclosed.
+// payee's current approved account (directPayee). The transfers are all or
+// nothing. The caller decides what is disclosed.
 func (s *service) directPlan(ctx context.Context, o Order, lines []Line) ([]DirectInstruction, error) {
 	amounts := make(map[uuid.UUID]int64)
 	var ids []uuid.UUID
@@ -211,21 +241,7 @@ func (s *service) directPlan(ctx context.Context, o Order, lines []Line) ([]Dire
 	out := make([]DirectInstruction, 0, len(ids))
 	var total int64
 	for _, id := range ids {
-		py, err := s.d.Payees.Get(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		party, err := s.d.Parties.Get(ctx, py.LegalPartyID)
-		if err != nil {
-			return nil, err
-		}
-		if party.LegalType.NaturalPerson() {
-			return nil, ErrInvalidState.Wrap(errNaturalPersonPayee)
-		}
-		if !py.ActiveAt(s.now()) {
-			return nil, catalog.ErrPayeeNotActive
-		}
-		acct, err := s.d.Payees.ApprovedAccount(ctx, id)
+		party, acct, err := s.directPayee(ctx, id)
 		if err != nil {
 			return nil, err
 		}

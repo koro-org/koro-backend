@@ -143,10 +143,11 @@ func TestWire_PartiesApprovalNoticeReachesFinanceAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 	subs := c.infra.subs.For(domainevent.TopicPayeeBankAccountApproved)
-	if len(subs) != 1 {
-		t.Fatalf("approved subscriptions = %d", len(subs))
+	i := slices.IndexFunc(subs, func(s outbox.Subscription) bool { return s.Name == parties.NotifyApprovedTaskName })
+	if i < 0 {
+		t.Fatalf("no %s among the %d approved subscriptions", parties.NotifyApprovedTaskName, len(subs))
 	}
-	if err := subs[0].Handle(workerContext(t), env); err != nil {
+	if err := subs[i].Handle(workerContext(t), env); err != nil {
 		t.Fatal(err)
 	}
 	var to []string

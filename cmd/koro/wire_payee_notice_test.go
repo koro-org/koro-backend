@@ -15,6 +15,9 @@ import (
 	"koro/internal/orders"
 	"koro/internal/orgs"
 	"koro/internal/parties"
+	"koro/internal/platform/clock"
+	"koro/internal/platform/db"
+	"koro/internal/platform/domainevent"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/queue"
@@ -24,6 +27,9 @@ import (
 // payeeNoticeIBAN is the approved account of the payee (a shared test
 // vector of platform/iban; never a real account).
 const payeeNoticeIBAN = "TR330006100519786457841326"
+
+// payeeNoticeReason is the reason of the revocation; no notice carries it.
+const payeeNoticeReason = "Vakıf hesabın kapandığını bildirdi"
 
 // payeeNoticeEnv is the wired application with a payee of club_a, its
 // approved bank account and the people the notices may reach.
@@ -83,8 +89,9 @@ func newPayeeNoticeEnv(t *testing.T) *payeeNoticeEnv {
 	e := &payeeNoticeEnv{c: c, payee: uuid.NewV7(), account: uuid.NewV7()}
 	store := c.parties.store.(*parties.MemStore)
 	if err := store.SeedAt(now, func() error {
+		by, taxNo := authztest.ID("platform_admin"), "1234567890"
 		party := parties.LegalParty{ID: uuid.NewV7(), Kind: parties.KindPayee, LegalType: parties.LegalFoundation, Title: "Bildirim Vakfı",
-			VATStatus: parties.VATUnknown, Status: parties.StatusPendingVerification}
+			TaxNo: &taxNo, VATStatus: parties.VATUnknown, Status: parties.StatusVerified, VerifiedAt: &now, VerifiedBy: &by}
 		if _, err := store.InsertParty(ctx, party); err != nil {
 			return err
 		}
@@ -95,7 +102,6 @@ func newPayeeNoticeEnv(t *testing.T) *payeeNoticeEnv {
 		if err != nil {
 			return err
 		}
-		by := authztest.ID("platform_admin")
 		b.Status, b.ApprovedBy, b.ApprovedAt = parties.AccountApproved, &by, &now
 		_, err = store.TransitionBankAccount(ctx, b, parties.AccountPendingApproval)
 		return err
@@ -184,6 +190,139 @@ func payeeNoticeStaff(t *testing.T) (context.Context, authz.Actor) {
 	return authz.WithActor(t.Context(), p.Actor), p.Actor
 }
 
+// revoke revokes the approved account of the payee.
+func (e *payeeNoticeEnv) revoke(t *testing.T) {
+	t.Helper()
+	ctx, a := payeeNoticeStaff(t)
+	if _, err := e.c.parties.svc.AdminRevokeBankAccount(ctx, a, e.account, payeeNoticeReason,
+		identity.ReauthProof{Password: matrixReauthPassword}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// etag is the current version of the payee.
+func (e *payeeNoticeEnv) etag(t *testing.T) string {
+	t.Helper()
+	py, err := e.c.parties.payees.Get(t.Context(), e.payee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return httpx.ETag(py.UpdatedAt)
+}
+
+// suspend suspends the payee.
+func (e *payeeNoticeEnv) suspend(t *testing.T) {
+	t.Helper()
+	ctx, a := payeeNoticeStaff(t)
+	st := parties.PayeeSuspended
+	if _, err := e.c.parties.svc.AdminUpdatePayee(ctx, a, e.payee, e.etag(t), parties.PayeePatch{Status: &st}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reactivate activates the suspended payee.
+func (e *payeeNoticeEnv) reactivate(t *testing.T) {
+	t.Helper()
+	ctx, a := payeeNoticeStaff(t)
+	if _, err := e.c.parties.svc.AdminVerifyPayee(ctx, a, e.payee, e.etag(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// replace approves another account of the payee, as adminApproveBankAccount
+// writes it (the approval itself: parties' own tests): the approved one, if
+// any, is superseded, and the event goes to the outbox, in one transaction.
+func (e *payeeNoticeEnv) replace(t *testing.T) {
+	t.Helper()
+	ctx, now := t.Context(), e.c.infra.clock.Now().UTC().Truncate(time.Microsecond)
+	store := e.c.parties.store.(*parties.MemStore)
+	id, by := uuid.NewV7(), authztest.ID("platform_admin")
+	if err := (db.NopTx{}).WithTx(ctx, func(ctx context.Context) error {
+		cur, err := store.GetBankAccount(ctx, e.account, false)
+		if err != nil {
+			return err
+		}
+		b, err := store.InsertBankAccount(ctx, parties.BankAccount{ID: id, PayeeID: e.payee, OrgID: authztest.ID("club_a"),
+			IBAN: payeeNoticeIBAN, HolderName: "Bildirim Vakfı", EvidenceFileID: uuid.NewV7(), Status: parties.AccountPendingApproval,
+			SubmittedBy: authztest.ID("finance_admin_2"), SubmittedByAdmin: true})
+		if err != nil {
+			return err
+		}
+		if cur.Status == parties.AccountApproved {
+			cur.Status, cur.SupersededAt, cur.SupersededByID = parties.AccountSuperseded, &now, &id
+			if _, err := store.TransitionBankAccount(ctx, cur, parties.AccountApproved); err != nil {
+				return err
+			}
+		}
+		b.Status, b.ApprovedBy, b.ApprovedAt = parties.AccountApproved, &by, &now
+		if _, err := store.TransitionBankAccount(ctx, b, parties.AccountPendingApproval); err != nil {
+			return err
+		}
+		return outbox.Emit(ctx, e.c.infra.outbox, domainevent.PayeeBankAccountApproved{BankAccountID: id, PayeeID: e.payee},
+			"payee_bank_account", id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.account = id
+}
+
+// TestWire_ReadyPayeeAccountReachesBuyers (BE-327) runs the other half
+// through the wired services: the buyer's administrators are told once that
+// the current account is ready, after at most one warning.
+func TestWire_ReadyPayeeAccountReachesBuyers(t *testing.T) {
+	t.Parallel()
+	const stop, ready = "orders.payee_account_invalid", "orders.payee_account_ready"
+	for _, tc := range []struct {
+		name string
+		acts []func(*payeeNoticeEnv, *testing.T)
+		want []string // the notices of a buyer's administrator, sorted
+	}{
+		{"account replaced", []func(*payeeNoticeEnv, *testing.T){(*payeeNoticeEnv).replace}, []string{ready}},
+		{"account revoked, then a new one", []func(*payeeNoticeEnv, *testing.T){(*payeeNoticeEnv).revoke, (*payeeNoticeEnv).replace},
+			[]string{stop, ready}},
+		{"payee suspended, then active", []func(*payeeNoticeEnv, *testing.T){(*payeeNoticeEnv).suspend, (*payeeNoticeEnv).reactivate},
+			[]string{stop, ready}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newPayeeNoticeEnv(t)
+			o := e.order(t, "company_a", "company_admin", e.payee, "KR0000000A", nil)
+			for _, act := range tc.acts {
+				e.c.infra.clock.(*clock.Fake).Advance(time.Minute)
+				act(e, t)
+				e.work(t)
+			}
+			later := e.order(t, "company_b", "other_company_member", e.payee, "KR0000000B", nil)
+			e.work(t) // the same tasks again: no second notice
+
+			mails := e.mails()
+			for _, name := range []string{"company_admin", "company_owner_a"} {
+				kinds := e.inApp(t, name)
+				slices.Sort(kinds)
+				if !slices.Equal(kinds, tc.want) || len(mails[name]) != len(tc.want) {
+					t.Errorf("%s: in-app %v, %d e-mails, want %v on both", name, kinds, len(mails[name]), tc.want)
+					continue
+				}
+				last := mails[name][len(mails[name])-1]
+				if body := last.Subject + last.Text + last.HTML; !strings.Contains(last.Text, o.OrderNo) || strings.Contains(body, later.OrderNo) ||
+					strings.Contains(body, "TR33") {
+					t.Errorf("%s: the e-mail is wrong:\n%s", name, last.Text)
+				}
+			}
+			for _, name := range []string{"company_member", "other_company_member"} {
+				if len(mails[name]) != 0 || len(e.inApp(t, name)) != 0 {
+					t.Errorf("%s got a notice: %d e-mails, in-app %v", name, len(mails[name]), e.inApp(t, name))
+				}
+			}
+			for _, name := range []string{"club_admin", "finance_admin"} {
+				if kinds := e.inApp(t, name); slices.Contains(kinds, ready) || slices.Contains(kinds, stop) {
+					t.Errorf("%s got the buyers' notice: %v", name, kinds)
+				}
+			}
+		})
+	}
+}
+
 // TestWire_InvalidPayeeAccountReachesBuyers (BE-323) runs the whole path
 // through the wired services and the worker's handlers: the account of a
 // payee is revoked, or the payee suspended, and the administrators of the
@@ -191,31 +330,14 @@ func payeeNoticeStaff(t *testing.T) (context.Context, authz.Actor) {
 // their orders; the finance admins' revocation notice names them too.
 func TestWire_InvalidPayeeAccountReachesBuyers(t *testing.T) {
 	t.Parallel()
-	const reason = "Vakıf hesabın kapandığını bildirdi"
 	for _, tc := range []struct {
 		name string
-		act  func(t *testing.T, e *payeeNoticeEnv)
+		act  func(e *payeeNoticeEnv, t *testing.T)
 		// finance: the finance admins' and the club's own notice of the act ("" none).
 		finance string
 	}{
-		{"account revoked", func(t *testing.T, e *payeeNoticeEnv) {
-			ctx, a := payeeNoticeStaff(t)
-			if _, err := e.c.parties.svc.AdminRevokeBankAccount(ctx, a, e.account, reason,
-				identity.ReauthProof{Password: matrixReauthPassword}); err != nil {
-				t.Fatal(err)
-			}
-		}, "parties.bank_account_revoked"},
-		{"payee suspended", func(t *testing.T, e *payeeNoticeEnv) {
-			ctx, a := payeeNoticeStaff(t)
-			py, err := e.c.parties.payees.Get(ctx, e.payee)
-			if err != nil {
-				t.Fatal(err)
-			}
-			st := parties.PayeeSuspended
-			if _, err := e.c.parties.svc.AdminUpdatePayee(ctx, a, e.payee, httpx.ETag(py.UpdatedAt), parties.PayeePatch{Status: &st}); err != nil {
-				t.Fatal(err)
-			}
-		}, ""},
+		{"account revoked", (*payeeNoticeEnv).revoke, "parties.bank_account_revoked"},
+		{"payee suspended", (*payeeNoticeEnv).suspend, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -224,7 +346,7 @@ func TestWire_InvalidPayeeAccountReachesBuyers(t *testing.T) {
 			o2 := e.order(t, "company_a", "company_member", e.payee, "KR0000000B", nil)
 			other := e.order(t, "company_a", "company_admin", uuid.NewV7(), "KR0000000C", nil)
 			closed := e.order(t, "company_b", "other_company_member", e.payee, "KR0000000D", func(o *orders.Order) { o.Status = orders.StatusExpired })
-			tc.act(t, e)
+			tc.act(e, t)
 			e.work(t)
 			e.work(t) // the same tasks again: no second notice
 
@@ -239,7 +361,7 @@ func TestWire_InvalidPayeeAccountReachesBuyers(t *testing.T) {
 				if !strings.Contains(got[0].Text, o1.OrderNo) || !strings.Contains(got[0].Text, o2.OrderNo) {
 					t.Errorf("%s: the e-mail misses an order:\n%s", name, got[0].Text)
 				}
-				for _, s := range []string{other.OrderNo, closed.OrderNo, payeeNoticeIBAN, "TR33", reason} {
+				for _, s := range []string{other.OrderNo, closed.OrderNo, payeeNoticeIBAN, "TR33", payeeNoticeReason} {
 					if strings.Contains(body, s) {
 						t.Errorf("%s: the e-mail carries %q:\n%s", name, s, got[0].Text)
 					}

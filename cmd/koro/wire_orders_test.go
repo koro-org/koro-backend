@@ -53,6 +53,8 @@ func TestWire_Orders(t *testing.T) {
 		domainevent.TopicOrderLineFulfilled:         orders.NotifyLineFulfilledTaskName,
 		domainevent.TopicPayeeBankAccountRevoked:    orders.NotifyPayeeAccountRevokedTaskName,
 		domainevent.TopicPayeeDeactivated:           orders.NotifyPayeeDeactivatedTaskName,
+		domainevent.TopicPayeeBankAccountApproved:   orders.NotifyPayeeAccountApprovedTaskName,
+		domainevent.TopicPayeeReactivated:           orders.NotifyPayeeReactivatedTaskName,
 	} {
 		if !slices.ContainsFunc(c.infra.subs.For(topic), func(s outbox.Subscription) bool { return s.Name == name }) {
 			t.Errorf("%s has no %s subscription", topic, name)

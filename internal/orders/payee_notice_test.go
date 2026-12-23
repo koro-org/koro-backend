@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"koro/internal/authz"
@@ -20,7 +21,10 @@ import (
 	"koro/internal/platform/outbox"
 )
 
-const tmplInvalidAccount = "orders.payee_account_invalid"
+const (
+	tmplInvalidAccount = "orders.payee_account_invalid"
+	tmplReadyAccount   = "orders.payee_account_ready"
+)
 
 // payeeEvent is an event of the parties module about a payee.
 func payeeEvent(t *testing.T, p domainevent.Payload, aggregate string, id uuid.UUID) domainevent.Envelope {
@@ -44,6 +48,26 @@ func deactivatedEvent(t *testing.T, payee uuid.UUID) domainevent.Envelope {
 	return payeeEvent(t, domainevent.PayeeDeactivated{PayeeID: payee}, "payee", payee)
 }
 
+// approveAccount gives the payee a new approved account, now, and returns
+// the event of the approval.
+func (e *env) approveAccount(t *testing.T, payee uuid.UUID) domainevent.Envelope {
+	t.Helper()
+	acct, now := uuid.NewV7(), e.clk.Now()
+	e.payees.setAccount(payee, &parties.BankAccount{ID: acct, PayeeID: payee, IBAN: payeeIBAN1, Status: parties.AccountApproved, ApprovedAt: &now})
+	ev := payeeEvent(t, domainevent.PayeeBankAccountApproved{BankAccountID: acct, PayeeID: payee}, "payee_bank_account", acct)
+	ev.OccurredAt = now
+	return ev
+}
+
+// reactivate activates a suspended payee, now, and returns the event.
+func (e *env) reactivate(t *testing.T, payee uuid.UUID) domainevent.Envelope {
+	t.Helper()
+	e.payees.set(payee, parties.PayeeActive)
+	ev := payeeEvent(t, domainevent.PayeeReactivated{PayeeID: payee}, "payee", payee)
+	ev.OccurredAt = e.clk.Now()
+	return ev
+}
+
 // receive hands an event to the orders subscriptions of its topic (the
 // worker); at least one must exist.
 func (e *env) receive(ctx context.Context, t *testing.T, ev domainevent.Envelope) error {
@@ -63,9 +87,14 @@ func (e *env) receive(ctx context.Context, t *testing.T, ev domainevent.Envelope
 
 // warnings returns the warnings sent on a channel by user.
 func (e *env) warnings(ch notify.Channel) map[uuid.UUID][]notify.Message {
+	return e.notices(tmplInvalidAccount, ch)
+}
+
+// notices returns the messages of a template sent on a channel by user.
+func (e *env) notices(tmpl string, ch notify.Channel) map[uuid.UUID][]notify.Message {
 	out := map[uuid.UUID][]notify.Message{}
 	for _, m := range e.sender.all() {
-		if m.Template == tmplInvalidAccount && m.Channel == ch {
+		if m.Template == tmpl && m.Channel == ch {
 			out[*m.UserID] = append(out[*m.UserID], m)
 		}
 	}
@@ -285,41 +314,233 @@ func TestPayeeAccountInvalid_RetryCompletes(t *testing.T) {
 	}
 }
 
-// TestPayeeAccountInvalid_Templates (BE-323): the notice cannot be switched
-// off, warns in both languages, names the orders and the seller, and holds
-// no account number.
-func TestPayeeAccountInvalid_Templates(t *testing.T) {
+// TestPayeeAccount_Templates (BE-323, BE-327): the two notices cannot be
+// switched off, say what to do in both languages, name the orders and the
+// seller, and hold no account number.
+func TestPayeeAccount_Templates(t *testing.T) {
 	t.Parallel()
 	tpl, err := notify.EmbeddedTemplates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta, ok := tpl.Meta(tmplInvalidAccount)
-	if !ok || meta.Category != notify.CategoryTransactional || meta.Preference != notify.PrefSecurity ||
-		!meta.Supports(notify.ChannelEmail) || !meta.Supports(notify.ChannelInApp) {
-		t.Fatalf("meta = %+v, %v", meta, ok)
-	}
 	iban := regexp.MustCompile(`TR\d{2}`)
 	data := map[string]any{"name": "Ada", "seller_name": "Örnek Kulüp", "reference_codes": "KR0000000A, KR0000000B"}
-	for loc, warn := range map[string][2]string{
-		"tr": {"o hesaba havale yapma", "Bu hesaba havale yapma"},
-		"en": {"do not transfer to that account", "Do not transfer to it"},
+	for _, tc := range []struct{ tmpl, loc, mail, notice string }{
+		{tmplInvalidAccount, "tr", "o hesaba havale yapma", "Bu hesaba havale yapma"},
+		{tmplInvalidAccount, "en", "do not transfer to that account", "Do not transfer to it"},
+		{tmplReadyAccount, "tr", "Daha önce aldığın hesap bilgisini kullanma", "daha önce aldığın hesap bilgisini kullanma"},
+		{tmplReadyAccount, "en", "Do not use account details you received before", "do not use account details you received before"},
 	} {
-		r, err := tpl.Render(tmplInvalidAccount, loc, notify.RenderInput{Data: data})
+		meta, ok := tpl.Meta(tc.tmpl)
+		if !ok || meta.Category != notify.CategoryTransactional || meta.Preference != notify.PrefSecurity ||
+			!meta.Supports(notify.ChannelEmail) || !meta.Supports(notify.ChannelInApp) {
+			t.Fatalf("%s meta = %+v, %v", tc.tmpl, meta, ok)
+		}
+		r, err := tpl.Render(tc.tmpl, tc.loc, notify.RenderInput{Data: data})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range []string{warn[0], "KR0000000A, KR0000000B", "Örnek Kulüp"} {
+		for _, s := range []string{tc.mail, "KR0000000A, KR0000000B", "Örnek Kulüp"} {
 			if !strings.Contains(r.Text, s) || !strings.Contains(r.HTML, s) {
-				t.Errorf("%s e-mail misses %q:\n%s", loc, s, r.Text)
+				t.Errorf("%s %s e-mail misses %q:\n%s", tc.tmpl, tc.loc, s, r.Text)
 			}
 		}
-		n, ok := tpl.Notice(tmplInvalidAccount, loc)
-		if !ok || !strings.Contains(n.Body, warn[1]) {
-			t.Errorf("%s notice = %+v", loc, n)
+		n, ok := tpl.Notice(tc.tmpl, tc.loc)
+		if !ok || !strings.Contains(n.Body, tc.notice) {
+			t.Errorf("%s %s notice = %+v", tc.tmpl, tc.loc, n)
 		}
 		if iban.MatchString(r.Subject + r.Text + r.HTML + n.Title + n.Body) {
-			t.Errorf("%s texts carry an account number", loc)
+			t.Errorf("%s %s texts carry an account number", tc.tmpl, tc.loc)
 		}
+	}
+}
+
+// TestPayeeAccountReady_TellsBuyerAdmins (BE-327): a newly approved account
+// and the end of a suspension tell every administrator of a company with an
+// open direct order to the payee, once per event, naming the orders placed
+// before it. An order placed afterwards shows the current account from the
+// start and is left out.
+func TestPayeeAccountReady_TellsBuyerAdmins(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event func(t *testing.T, e *env) domainevent.Envelope
+	}{
+		{"account replaced", func(t *testing.T, e *env) domainevent.Envelope { return e.approveAccount(t, e.payeeA) }},
+		{"payee active again", func(t *testing.T, e *env) domainevent.Envelope { return e.reactivate(t, e.payeeA) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			payeeB := e.payees.add("club_b", parties.PayeeActive)
+			offA, offB := e.directOffering(t, "club_a", e.payeeA), e.directOffering(t, "club_b", payeeB)
+			e.approveAccount(t, e.payeeA)
+			first := e.placeAs(t, "company_admin", "company_a", offA)
+			second := e.placeAs(t, "company_owner_a", "company_a", offA)
+			e.placeAs(t, "other_company_member", "company_b", offB) // another payee
+			e.clk.Advance(time.Hour)
+			ev := tc.event(t, e)
+			e.placeAs(t, "company_admin", "company_a", offA)        // at the instant of the event: the current account
+			e.placeAs(t, "other_company_member", "company_b", offA) // the only order of company_b to the payee
+			for range 2 {                                           // the outbox delivers at least once
+				if err := e.receive(t.Context(), t, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mails, inApp := e.notices(tmplReadyAccount, notify.ChannelEmail), e.notices(tmplReadyAccount, notify.ChannelInApp)
+			if len(mails) != 2 || len(inApp) != 2 {
+				t.Fatalf("told %d people by e-mail and %d in-app, want the two administrators of the company", len(mails), len(inApp))
+			}
+			for _, name := range []string{"company_admin", "company_owner_a"} {
+				u := authztest.ID(name)
+				if len(mails[u]) != 1 || len(inApp[u]) != 1 {
+					t.Fatalf("%s: %d e-mails, %d in-app, want one each", name, len(mails[u]), len(inApp[u]))
+				}
+				m, n := mails[u][0], inApp[u][0]
+				if m.Data["reference_codes"] != first.OrderNo+", "+second.OrderNo || m.Data["seller_name"] != "Org club_a" ||
+					m.Data["name"] != name || len(m.Data) != 3 {
+					t.Errorf("%s e-mail = %+v", name, m)
+				}
+				if n.LinkPath != notify.OrgOrderLink(first.OrgID, first.ID) || len(n.Data) != 1 {
+					t.Errorf("%s in-app = %+v", name, n)
+				}
+			}
+			if n := len(e.warnings(notify.ChannelEmail)); n != 0 {
+				t.Errorf("%d people told not to pay", n)
+			}
+		})
+	}
+}
+
+// TestPayeeAccountReady_NotPayable (BE-327): nobody is told to pay a payee
+// that cannot be paid when the task runs, and an approval that a later one
+// replaced leaves the notice to the later one.
+func TestPayeeAccountReady_NotPayable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event func(t *testing.T, e *env) domainevent.Envelope
+	}{
+		{"approved while suspended", func(t *testing.T, e *env) domainevent.Envelope {
+			e.payees.set(e.payeeA, parties.PayeeSuspended)
+			return e.approveAccount(t, e.payeeA)
+		}},
+		{"approved, then revoked", func(t *testing.T, e *env) domainevent.Envelope {
+			ev := e.approveAccount(t, e.payeeA)
+			e.payees.setAccount(e.payeeA, nil)
+			return ev
+		}},
+		{"approved, then replaced", func(t *testing.T, e *env) domainevent.Envelope {
+			ev := e.approveAccount(t, e.payeeA)
+			e.approveAccount(t, e.payeeA)
+			return ev
+		}},
+		{"active again without an account", func(t *testing.T, e *env) domainevent.Envelope {
+			e.payees.setAccount(e.payeeA, nil)
+			return e.reactivate(t, e.payeeA)
+		}},
+		{"active, then suspended again", func(t *testing.T, e *env) domainevent.Envelope {
+			ev := e.reactivate(t, e.payeeA)
+			e.payees.set(e.payeeA, parties.PayeeSuspended)
+			return ev
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.approveAccount(t, e.payeeA)
+			e.placeAs(t, "company_admin", "company_a", e.directOffering(t, "club_a", e.payeeA))
+			e.clk.Advance(time.Hour)
+			if err := e.receive(t.Context(), t, tc.event(t, e)); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(e.sender.all()); n != 0 {
+				t.Fatalf("%d messages sent, want none", n)
+			}
+		})
+	}
+}
+
+// TestPayeeAccountReady_StopThenReady (BE-327): a revocation and the approval
+// of the next account are two notices to the buyer, however often the events
+// are delivered.
+func TestPayeeAccountReady_StopThenReady(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.approveAccount(t, e.payeeA)
+	e.placeAs(t, "company_admin", "company_a", e.directOffering(t, "club_a", e.payeeA))
+	e.clk.Advance(time.Hour)
+	e.payees.setAccount(e.payeeA, nil)
+	stop := revokedEvent(t, e.payeeA)
+	if err := e.receive(t.Context(), t, stop); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(time.Hour)
+	ready := e.approveAccount(t, e.payeeA)
+	for _, ev := range []domainevent.Envelope{ready, stop, ready} {
+		if err := e.receive(t.Context(), t, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := authztest.ID("company_admin")
+	for _, ch := range []notify.Channel{notify.ChannelEmail, notify.ChannelInApp} {
+		if s, r := len(e.warnings(ch)[u]), len(e.notices(tmplReadyAccount, ch)[u]); s != 1 || r != 1 {
+			t.Errorf("%s: %d warnings and %d ready notices, want one each", ch, s, r)
+		}
+	}
+}
+
+// TestPayeeAccountInvalid_LateRevocation (BE-327): a revocation handled after
+// the next account was approved still warns the buyer who may hold the old
+// account, but not the one who ordered since and saw only the new one. While
+// the payee cannot be paid, everybody is warned.
+func TestPayeeAccountInvalid_LateRevocation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		then  func(t *testing.T, e *env) // after the revocation, before the later order
+		last  func(e *env)               // after the later order, before the task runs
+		later bool                       // the buyer of the later order is warned
+	}{
+		{"new account", func(t *testing.T, e *env) { e.approveAccount(t, e.payeeA) }, nil, false},
+		{"no new account", nil, nil, true},
+		{"new account, then suspended", func(t *testing.T, e *env) { e.approveAccount(t, e.payeeA) },
+			func(e *env) { e.payees.set(e.payeeA, parties.PayeeSuspended) }, true},
+		{"new account of unknown approval time", func(_ *testing.T, e *env) {
+			e.payees.setAccount(e.payeeA, &parties.BankAccount{ID: uuid.NewV7(), PayeeID: e.payeeA, IBAN: payeeIBAN1, Status: parties.AccountApproved})
+		}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			off := e.directOffering(t, "club_a", e.payeeA)
+			e.approveAccount(t, e.payeeA)
+			old := e.placeAs(t, "company_admin", "company_a", off)
+			e.clk.Advance(time.Minute)
+			e.payees.setAccount(e.payeeA, nil)
+			ev := revokedEvent(t, e.payeeA)
+			ev.OccurredAt = e.clk.Now()
+			e.clk.Advance(time.Minute)
+			if tc.then != nil {
+				tc.then(t, e)
+			}
+			e.clk.Advance(time.Minute)
+			e.placeAs(t, "other_company_member", "company_b", off)
+			if tc.last != nil {
+				tc.last(e)
+			}
+			if err := e.receive(t.Context(), t, ev); err != nil {
+				t.Fatal(err)
+			}
+			for _, ch := range []notify.Channel{notify.ChannelEmail, notify.ChannelInApp} {
+				got := e.warnings(ch)
+				if n := len(got[authztest.ID("company_admin")]); n != 1 {
+					t.Errorf("%s: the buyer of order %s got %d warnings, want 1", ch, old.OrderNo, n)
+				}
+				if warned := len(got[authztest.ID("other_company_member")]) == 1; warned != tc.later {
+					t.Errorf("%s: the later buyer warned = %v, want %v", ch, warned, tc.later)
+				}
+			}
+		})
 	}
 }

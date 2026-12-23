@@ -29,10 +29,12 @@ const (
 	// NotifyRejectedEvidenceTaskName is the file.rejected subscription of
 	// the delivery evidence (BE-154, T-393).
 	NotifyRejectedEvidenceTaskName = "orders.notify_rejected_evidence"
-	// The warnings to the buyers who pay a payee directly (BE-323,
+	// The notices to the buyers who pay a payee directly (BE-323, BE-327;
 	// payee_notice.go).
-	NotifyPayeeAccountRevokedTaskName = "orders.notify_payee_account_revoked"
-	NotifyPayeeDeactivatedTaskName    = "orders.notify_payee_deactivated"
+	NotifyPayeeAccountRevokedTaskName  = "orders.notify_payee_account_revoked"
+	NotifyPayeeDeactivatedTaskName     = "orders.notify_payee_deactivated"
+	NotifyPayeeAccountApprovedTaskName = "orders.notify_payee_account_approved"
+	NotifyPayeeReactivatedTaskName     = "orders.notify_payee_reactivated"
 )
 
 // Notice templates (internal/notify/templates/orders). In-app texts are
@@ -50,6 +52,9 @@ const (
 	// tmplPayeeAccountInvalid: the buyer's admins (e-mail + in-app): do not
 	// transfer to the account of the seller shown before (BE-323).
 	tmplPayeeAccountInvalid = "orders.payee_account_invalid"
+	// tmplPayeeAccountReady: the same people (e-mail + in-app): transfer to
+	// the seller's current account, not to one received before (BE-327).
+	tmplPayeeAccountReady = "orders.payee_account_ready"
 )
 
 // Subscribe registers the outbox subscriptions of orders (01 §6.2):
@@ -58,8 +63,9 @@ const (
 // .fulfilled → the notices; file.rejected of a delivery evidence → the
 // seller's markers (and finance while the line is disputed; BE-154, T-393:
 // the line keeps the reference, the seller uploads it again);
-// payee_bank_account.revoked and payee.deactivated → the buyers who pay the
-// payee directly (critical: a transfer may be on its way; BE-323).
+// payee_bank_account.revoked and .approved, payee.deactivated and
+// .reactivated → the buyers who pay the payee directly (critical: a transfer
+// may be on its way; BE-323, BE-327).
 func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(domainevent.TopicOfferingCancelled, CancelOfferingOrdersTaskName, m.svc.handleOfferingCancelled,
 		outbox.Queue(queue.Critical), outbox.MaxRetry(queue.MoneyMaxRetry))
@@ -73,6 +79,10 @@ func (m Module) Subscribe(r *outbox.Registry) {
 	r.Subscribe(domainevent.TopicPayeeBankAccountRevoked, NotifyPayeeAccountRevokedTaskName, m.svc.handlePayeeAccountRevoked,
 		outbox.Queue(queue.Critical))
 	r.Subscribe(domainevent.TopicPayeeDeactivated, NotifyPayeeDeactivatedTaskName, m.svc.handlePayeeDeactivated,
+		outbox.Queue(queue.Critical))
+	r.Subscribe(domainevent.TopicPayeeBankAccountApproved, NotifyPayeeAccountApprovedTaskName, m.svc.handlePayeeAccountApproved,
+		outbox.Queue(queue.Critical))
+	r.Subscribe(domainevent.TopicPayeeReactivated, NotifyPayeeReactivatedTaskName, m.svc.handlePayeeReactivated,
 		outbox.Queue(queue.Critical))
 }
 

@@ -9,6 +9,7 @@ const (
 	TopicPayeeBankAccountRejected  = "payee_bank_account.rejected"
 	TopicPayeeBankAccountRevoked   = "payee_bank_account.revoked"
 	TopicPayeeDeactivated          = "payee.deactivated"
+	TopicPayeeReactivated          = "payee.reactivated"
 )
 
 var _ = register(
@@ -17,6 +18,7 @@ var _ = register(
 	spec("parties", AfterCommit, PayeeBankAccountRejected{}),
 	spec("parties", Outbox, PayeeBankAccountRevoked{}),
 	spec("parties", Outbox, PayeeDeactivated{}),
+	spec("parties", Outbox, PayeeReactivated{}),
 )
 
 // PayeeBankAccountSubmitted: finance admins see "awaiting approval". The
@@ -31,7 +33,8 @@ type PayeeBankAccountSubmitted struct {
 func (PayeeBankAccountSubmitted) Topic() string { return TopicPayeeBankAccountSubmitted }
 
 // PayeeBankAccountApproved: security notification to the payee org admins
-// and every finance admin.
+// and every finance admin (parties); the buyers whose open orders are paid
+// directly to the payee are told to use the current account (orders).
 type PayeeBankAccountApproved struct {
 	BankAccountID uuid.UUID `json:"bank_account_id"`
 	PayeeID       uuid.UUID `json:"payee_id"`
@@ -71,3 +74,12 @@ type PayeeDeactivated struct {
 
 // Topic implements Payload.
 func (PayeeDeactivated) Topic() string { return TopicPayeeDeactivated }
+
+// PayeeReactivated: a suspended payee is active again; the buyers whose open
+// orders are paid directly to it are told that they can pay (orders).
+type PayeeReactivated struct {
+	PayeeID uuid.UUID `json:"payee_id"`
+}
+
+// Topic implements Payload.
+func (PayeeReactivated) Topic() string { return TopicPayeeReactivated }

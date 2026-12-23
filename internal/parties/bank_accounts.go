@@ -489,7 +489,8 @@ func (s *service) AdminVerifyBankAccount(ctx context.Context, a authz.Actor, id 
 // payee's approved account, if any, becomes superseded by this one, then this
 // one approved (one approved account per payee at any time) → audit →
 // payee_bank_account.approved (O: the security notice to the payee org's
-// admins and every finance admin).
+// admins and every finance admin; orders tells the buyers who pay the payee
+// directly to use this account, BE-327).
 func (s *service) AdminApproveBankAccount(ctx context.Context, a authz.Actor, id uuid.UUID, proof identity.ReauthProof) (BankAccountView, error) {
 	b, err := s.adminAccount(ctx, a, authz.PartiesBankAccountApprove, id)
 	if err != nil {

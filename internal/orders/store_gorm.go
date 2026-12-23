@@ -405,7 +405,8 @@ func (s gormStore) OpenOrdersWithOffering(ctx context.Context, offeringID uuid.U
 // payment, a payment window's worth).
 //
 // cross-org: every buyer who pays the payee directly is told that its
-// account is no longer valid (BE-323).
+// account is no longer valid (BE-323) or that the current one is ready
+// (BE-327).
 func (s gormStore) OpenDirectOrders(ctx context.Context, payeeID uuid.UUID) ([]Order, error) {
 	var rows []Order
 	err := db.Conn(ctx, s.orm).

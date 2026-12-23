@@ -110,6 +110,43 @@ func TestPayeeDeactivated_Event(t *testing.T) {
 	want("active, then closed", 3)
 }
 
+// TestPayeeReactivated_Event (BE-327): only the end of a suspension writes
+// payee.reactivated, once per change; the first activation and a refused one
+// write nothing.
+func TestPayeeReactivated_Event(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	pad := actor(t, "platform_admin")
+	ctx := ctxOf(t, pad)
+	cur := e.payee(t, vknC)
+	if n := len(e.eventsOf(domainevent.TopicPayeeReactivated)); n != 0 {
+		t.Fatalf("the first activation wrote %d events", n)
+	}
+	for want := 1; want <= 2; want++ {
+		v, err := e.svc.AdminUpdatePayee(ctx, pad, cur.Payee.ID, cur.ETag, parties.PayeePatch{Status: ptr(parties.PayeeSuspended)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(e.eventsOf(domainevent.TopicPayeeReactivated)); n != want-1 {
+			t.Fatalf("a suspension wrote payee.reactivated: %d events, want %d", n, want-1)
+		}
+		if cur, err = e.svc.AdminVerifyPayee(ctx, pad, v.Payee.ID, v.ETag); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.AdminVerifyPayee(ctx, pad, cur.Payee.ID, cur.ETag); !errors.Is(err, parties.ErrInvalidState) {
+			t.Fatalf("verifying an active payee: %v", err)
+		}
+		evs := e.eventsOf(domainevent.TopicPayeeReactivated)
+		if len(evs) != want {
+			t.Fatalf("payee.reactivated events = %d, want %d", len(evs), want)
+		}
+		p, err := domainevent.Decode[domainevent.PayeeReactivated](evs[want-1])
+		if err != nil || p.PayeeID != cur.Payee.ID || evs[want-1].AggregateID != cur.Payee.ID {
+			t.Fatalf("event = %+v (%+v), %v", evs[want-1], p, err)
+		}
+	}
+}
+
 // TestRevokedNotice_NamesOpenDirectOrders (BE-323): the finance admins'
 // e-mail about a revoked account names the open orders whose buyers pay the
 // payee directly; the payee org's admins and the in-app notices do not.

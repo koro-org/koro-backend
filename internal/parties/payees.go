@@ -462,7 +462,8 @@ func (s *service) applyPayeePatch(cur Payee, pt PayeePatch) (Payee, []string, er
 // H-54); a default payee takes the default over in the same transaction.
 // Anything else is 409 parties.invalid_state. If-Match is required like
 // adminUpdatePayee's (428/412, after the state check; BE-129): the admin
-// activates the payee they looked at.
+// activates the payee they looked at. The end of a suspension writes
+// payee.reactivated (O; BE-327).
 func (s *service) AdminVerifyPayee(ctx context.Context, a authz.Actor, payeeID uuid.UUID, ifMatch string) (PayeeView, error) {
 	if err := authz.Can(ctx, a, authz.PartiesPayeeVerify, adminSurface); err != nil {
 		return PayeeView{}, err
@@ -515,7 +516,13 @@ func (s *service) AdminVerifyPayee(ctx context.Context, a authz.Actor, payeeID u
 		if err != nil {
 			return uuid.Nil(), err
 		}
-		return stored.ID, s.d.Audit.Log(ctx, payeeEvent(a, authz.PartiesPayeeVerify, stored, meta))
+		if err := s.d.Audit.Log(ctx, payeeEvent(a, authz.PartiesPayeeVerify, stored, meta)); err != nil {
+			return uuid.Nil(), err
+		}
+		if cur.Status != PayeeSuspended { // a payee that was never active has no buyers to tell
+			return stored.ID, nil
+		}
+		return stored.ID, outbox.Emit(ctx, s.d.Outbox, domainevent.PayeeReactivated{PayeeID: stored.ID}, payeeAggregate, stored.ID)
 	})
 	if err != nil {
 		return PayeeView{}, err

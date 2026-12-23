@@ -257,8 +257,8 @@ type Deps struct {
 	// encryption.
 	AllowNaturalPersonPayees bool
 
-	// Outbox writes payee_bank_account.submitted, .approved and .revoked and
-	// payee.deactivated (O) in the business transaction and
+	// Outbox writes payee_bank_account.submitted, .approved and .revoked,
+	// payee.deactivated and .reactivated (O) in the business transaction and
 	// payee_bank_account.rejected (A) after it (01 §6.2).
 	Outbox outbox.Writer
 	// Reauth verifies the proof of the R operations (submit, approve,

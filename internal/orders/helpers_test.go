@@ -177,6 +177,20 @@ func (f *fakePayees) set(id uuid.UUID, st parties.PayeeStatus) {
 	f.m[id] = p
 }
 
+// setAccount replaces the approved account of a payee (nil: none).
+func (f *fakePayees) setAccount(id uuid.UUID, a *parties.BankAccount) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.accounts == nil {
+		f.accounts = map[uuid.UUID]parties.BankAccount{}
+	}
+	if a == nil {
+		delete(f.accounts, id)
+		return
+	}
+	f.accounts[id] = *a
+}
+
 func (f *fakePayees) DefaultFor(_ context.Context, orgID uuid.UUID) (parties.Payee, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

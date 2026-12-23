@@ -3,17 +3,20 @@ package orders
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"time"
 	"uuid"
 
 	"koro/internal/authz"
 	"koro/internal/notify"
+	"koro/internal/parties"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/queue"
 )
 
-// The warning to the buyers who pay a payee directly (model C) once its
-// bank account is no longer valid (BE-323).
+// The notices to the buyers who pay a payee directly (model C): its bank
+// account is no longer valid (BE-323), its current account is ready (BE-327).
 //
 // The buyer transfers the money outside Koro, to the account the payment
 // instructions showed. The instructions stop showing it at once, but the
@@ -23,20 +26,36 @@ import (
 // that still has to pay the payee is told not to transfer to it. These are
 // the people who could read the account (directVisible).
 //
-// The notice names the orders and the seller, never the account, a person
+// They are told again when the payee can be paid: finance approved a new
+// account (payee_bank_account.approved), whether the previous one was
+// revoked or simply replaced, or ended a suspension (payee.reactivated).
+//
+// A notice names the orders and the seller, never the account, a person
 // or the reason. An order that is paid, closed or directly confirmed, or
 // whose line of the payee dropped out, has nothing left to transfer and is
 // left out.
 
 // handlePayeeAccountRevoked warns the buyers of a payee whose approved bank
-// account was revoked. A revocation is final: the warning holds even when
-// another account was approved since.
+// account was revoked. A revocation is final, so whoever may hold the revoked
+// account is warned even when another one was approved since. An order placed
+// after that approval showed only the new account and is left out. The bound
+// is the approval, not the revocation: a clock difference between servers or
+// an open transaction around the revocation must not drop a buyer who saw the
+// old account. While the payee cannot be paid there is no bound.
 func (s *service) handlePayeeAccountRevoked(ctx context.Context, e domainevent.Envelope) error {
 	p, err := domainevent.Decode[domainevent.PayeeBankAccountRevoked](e)
 	if err != nil {
 		return queue.Permanent(err)
 	}
-	return s.warnDirectBuyers(ctx, p.PayeeID, e.ID)
+	acct, ok, err := s.payableAccount(ctx, p.PayeeID)
+	if err != nil {
+		return err
+	}
+	var placedBefore time.Time
+	if ok && acct.ApprovedAt != nil {
+		placedBefore = *acct.ApprovedAt
+	}
+	return s.notifyDirectBuyers(ctx, tmplPayeeAccountInvalid, p.PayeeID, e.ID, placedBefore)
 }
 
 // handlePayeeDeactivated warns the buyers of a payee that was suspended or
@@ -51,17 +70,71 @@ func (s *service) handlePayeeDeactivated(ctx context.Context, e domainevent.Enve
 	if err != nil || active {
 		return err
 	}
-	return s.warnDirectBuyers(ctx, p.PayeeID, e.ID)
+	return s.notifyDirectBuyers(ctx, tmplPayeeAccountInvalid, p.PayeeID, e.ID, time.Time{})
 }
 
-// warnDirectBuyers sends one notice (in-app and e-mail) to every
-// administrator of the companies with an open direct order to the payee,
-// naming all of those orders the person administers. The dedupe keys carry
-// the event, so a repeated event sends nothing again.
-func (s *service) warnDirectBuyers(ctx context.Context, payeeID, eventID uuid.UUID) error {
-	open, err := s.d.Store.OpenDirectOrders(ctx, payeeID)
-	if err != nil || len(open) == 0 {
+// handlePayeeAccountApproved tells the buyers of a payee to use its newly
+// approved account. An approval that no longer decides where the money goes
+// is skipped: the account was revoked since, or replaced by a later approval
+// (which has its own event).
+func (s *service) handlePayeeAccountApproved(ctx context.Context, e domainevent.Envelope) error {
+	p, err := domainevent.Decode[domainevent.PayeeBankAccountApproved](e)
+	if err != nil {
+		return queue.Permanent(err)
+	}
+	acct, ok, err := s.payableAccount(ctx, p.PayeeID)
+	if err != nil || !ok || acct.ID != p.BankAccountID {
 		return err
+	}
+	return s.notifyDirectBuyers(ctx, tmplPayeeAccountReady, p.PayeeID, e.ID, e.OccurredAt)
+}
+
+// handlePayeeReactivated tells the buyers of a payee whose suspension ended
+// that they can pay it, unless it has no approved account (its approval
+// tells them then).
+func (s *service) handlePayeeReactivated(ctx context.Context, e domainevent.Envelope) error {
+	p, err := domainevent.Decode[domainevent.PayeeReactivated](e)
+	if err != nil {
+		return queue.Permanent(err)
+	}
+	if _, ok, err := s.payableAccount(ctx, p.PayeeID); err != nil || !ok {
+		return err
+	}
+	return s.notifyDirectBuyers(ctx, tmplPayeeAccountReady, p.PayeeID, e.ID, e.OccurredAt)
+}
+
+// payableAccount returns the account the payee is paid to now; ok is false
+// while it may not be paid (not active, or no approved account).
+func (s *service) payableAccount(ctx context.Context, payeeID uuid.UUID) (acct parties.BankAccount, ok bool, err error) {
+	active, err := s.d.Payees.IsActive(ctx, payeeID)
+	if err != nil || !active {
+		return parties.BankAccount{}, false, err
+	}
+	acct, err = s.d.Payees.ApprovedAccount(ctx, payeeID)
+	switch {
+	case errors.Is(err, parties.ErrNoApprovedAccount):
+		return parties.BankAccount{}, false, nil
+	case err != nil:
+		return parties.BankAccount{}, false, err
+	}
+	return acct, true, nil
+}
+
+// notifyDirectBuyers sends the notice tmpl (in-app and e-mail) to every
+// administrator of the companies with an open direct order to the payee,
+// naming all of those orders the person administers. placedBefore, unless
+// zero, leaves out the orders placed at or after it. The dedupe keys carry
+// the event, so a repeated event sends nothing again.
+func (s *service) notifyDirectBuyers(ctx context.Context, tmpl string, payeeID, eventID uuid.UUID, placedBefore time.Time) error {
+	open, err := s.d.Store.OpenDirectOrders(ctx, payeeID)
+	if err != nil {
+		return err
+	}
+	if !placedBefore.IsZero() {
+		open = slices.DeleteFunc(open, func(o Order) bool { return !o.PlacedAt.Before(placedBefore) })
+	}
+	if len(open) == 0 {
+		return nil
 	}
 	py, err := s.d.Payees.Get(ctx, payeeID)
 	if err != nil {
@@ -91,17 +164,17 @@ func (s *service) warnDirectBuyers(ctx context.Context, payeeID, eventID uuid.UU
 	}
 	var errs []error
 	for _, u := range people {
-		errs = append(errs, s.warnDirectBuyer(ctx, u, mine[u], seller, eventID.String()))
+		errs = append(errs, s.notifyDirectBuyer(ctx, tmpl, u, mine[u], seller, eventID.String()))
 	}
 	return errors.Join(errs...)
 }
 
-// warnDirectBuyer sends user u the warning about their orders os (at least
-// one). The in-app notice is fixed text and opens the oldest order; the
+// notifyDirectBuyer sends user u the notice tmpl about their orders os (at
+// least one). The in-app notice is fixed text and opens the oldest order; the
 // e-mail names every order.
-func (s *service) warnDirectBuyer(ctx context.Context, u uuid.UUID, os []Order, seller, key string) error {
+func (s *service) notifyDirectBuyer(ctx context.Context, tmpl string, u uuid.UUID, os []Order, seller, key string) error {
 	first := os[0]
-	sent := s.notifyInApp(ctx, first, first.OrgID, tmplPayeeAccountInvalid, key, []uuid.UUID{u}, notify.OrgOrderLink(first.OrgID, first.ID))
+	sent := s.notifyInApp(ctx, first, first.OrgID, tmpl, key, []uuid.UUID{u}, notify.OrgOrderLink(first.OrgID, first.ID))
 	c, ok, err := s.contact(ctx, u)
 	if err != nil || !ok {
 		return errors.Join(sent, err)
@@ -109,11 +182,11 @@ func (s *service) warnDirectBuyer(ctx context.Context, u uuid.UUID, os []Order, 
 	org := first.OrgID
 	_, err = s.d.Sender.Send(ctx, notify.Message{
 		UserID: &u, ToEmail: c.Email, Channel: notify.ChannelEmail, Category: notify.CategoryTransactional,
-		Template: tmplPayeeAccountInvalid, Locale: c.Locale, SourceOrgID: &org,
-		DedupeKey: tmplPayeeAccountInvalid + ":" + key + ":email:" + u.String(),
+		Template: tmpl, Locale: c.Locale, SourceOrgID: &org,
+		DedupeKey: tmpl + ":" + key + ":email:" + u.String(),
 		Data:      map[string]any{"name": c.FirstName, "seller_name": seller, "reference_codes": strings.Join(orderNos(os), ", ")},
 	})
-	return errors.Join(sent, s.sendErr(ctx, tmplPayeeAccountInvalid, first.ID, u, err))
+	return errors.Join(sent, s.sendErr(ctx, tmpl, first.ID, u, err))
 }
 
 // orderNos are the reference codes of os, in their order.

@@ -364,6 +364,87 @@ func TestWire_StudentsExpiryJobUsesConfiguredWindow(t *testing.T) {
 	}
 }
 
+// contactShareWorld is a student of a built container (an active adult
+// account, verified, with a profile) whose level 3 grant company holds, and
+// the current contact_info_share text (BE-104, BE-324).
+type contactShareWorld struct {
+	c       *container
+	me      authz.Actor
+	company uuid.UUID
+	text    consent.Notice
+}
+
+func newContactShareWorld(t *testing.T, c *container) contactShareWorld {
+	t.Helper()
+	ctx := t.Context()
+	now := c.infra.clock.Now().UTC().Truncate(time.Microsecond)
+	student, company, uni := uuid.NewV7(), uuid.NewV7(), authztest.UniversityID("uni_a")
+	adult, _ := civil.New(2001, time.May, 9)
+	email := "share-" + student.String()[:8] + "@example.test"
+	if err := c.identity.store.InsertUser(ctx, identity.User{ID: student, Status: identity.StatusActive, Email: email,
+		EmailNormalized: email, EmailVerifiedAt: &now, FirstName: "Deniz", LastName: "Paylaşım", Persona: identity.PersonaStudent,
+		Locale: identity.LocaleTR, BirthDate: &adult}); err != nil {
+		t.Fatal(err)
+	}
+	exp, addr := now.AddDate(1, 0, 0), "share-"+student.String()[:8]+"@matrix.edu.tr"
+	if err := c.identity.store.InsertEduVerification(ctx, identity.EduRecord{ID: uuid.NewV7(), UserID: student,
+		Method: identity.EduMethodEmail, EduEmail: addr, EduEmailNormalized: addr, EmailDomain: "matrix.edu.tr", UniversityID: &uni,
+		Status: identity.EduVerified, VerifiedAt: &now, ExpiresAt: &exp}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := c.students.store.InsertProfile(ctx, students.Profile{UserID: student, UniversityID: uni,
+		DegreeLevel: students.DegreeBachelor, Status: students.ProfileActive}); err != nil || !ok {
+		t.Fatalf("InsertProfile: ok=%v err=%v", ok, err)
+	}
+	storeCompany(t, c, company)
+	if err := c.students.svc.Grant(ctx, student, company, students.SourceContactRequest, uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	return contactShareWorld{c: c, company: company,
+		me: authz.Actor{Kind: authz.KindUser, UserID: student, StudentStatus: authz.StudentVerified},
+		text: publishConsentText(t, c, consent.PurposeContactInfoShare, "İletişim paylaşımı",
+			"İletişim bilgimin paylaşılmasına açık rıza veriyorum.\n")}
+}
+
+// publishConsentText publishes the current student text of purpose.
+func publishConsentText(t *testing.T, c *container, purpose consent.Purpose, title, body string) consent.Notice {
+	t.Helper()
+	now := c.infra.clock.Now().UTC().Truncate(time.Microsecond)
+	n := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindConsentText, PurposeCode: &purpose, Audience: consent.Audience("student"),
+		Locale: consent.LocaleTR, Version: "2026.10.25", Title: title, BodyMD: body,
+		BodySHA256: consent.BodyDigest(body), CreatedAt: now.Add(-2 * time.Hour)}
+	if err := c.consent.store.InsertNotice(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.consent.store.Publish(t.Context(), n.ID, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// record is recordMyConsent of contact_info_share.
+func (w contactShareWorld) record(t *testing.T, action consent.Action) consent.Consent {
+	t.Helper()
+	in := consent.MyConsent{Purpose: consent.PurposeContactInfoShare, Action: action, Channel: consent.ChannelWeb}
+	if action == consent.Granted {
+		in.NoticeVersionID, in.TextSHA256 = &w.text.ID, w.text.BodySHA256
+	}
+	rec, err := w.c.consent.svc.RecordMine(t.Context(), w.me, in)
+	if err != nil {
+		t.Fatalf("recordMyConsent %s: %v", action, err)
+	}
+	return rec
+}
+
+// share is an acceptance with share_contact.
+func (w contactShareWorld) share(t *testing.T) {
+	t.Helper()
+	pr := students.ConsentProof{NoticeVersionID: w.text.ID, TextSHA256: w.text.BodySHA256}
+	if err := w.c.students.svc.ShareContactWithCompany(t.Context(), w.me, w.company, pr, consent.ChannelWeb, uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestWire_ConsentWithdrawalClearsContactShares (BE-104, T-355) through the
 // built container: the real consent module writes consent.recorded for
 // every purpose, so a contact_info_share withdrawal recorded through
@@ -393,45 +474,10 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 		t.Fatalf("consent.recorded consumers %q, want %q", names, want)
 	}
 	ctx := t.Context()
-	now := c.infra.clock.Now().UTC().Truncate(time.Microsecond)
-	student, company, uni := uuid.NewV7(), uuid.NewV7(), authztest.UniversityID("uni_a")
-	adult, _ := civil.New(2001, time.May, 9)
-	email := "share-" + student.String()[:8] + "@example.test"
-	if err := c.identity.store.InsertUser(ctx, identity.User{ID: student, Status: identity.StatusActive, Email: email,
-		EmailNormalized: email, EmailVerifiedAt: &now, FirstName: "Deniz", LastName: "Paylaşım", Persona: identity.PersonaStudent,
-		Locale: identity.LocaleTR, BirthDate: &adult}); err != nil {
-		t.Fatal(err)
-	}
-	exp, addr := now.AddDate(1, 0, 0), "share-"+student.String()[:8]+"@matrix.edu.tr"
-	if err := c.identity.store.InsertEduVerification(ctx, identity.EduRecord{ID: uuid.NewV7(), UserID: student,
-		Method: identity.EduMethodEmail, EduEmail: addr, EduEmailNormalized: addr, EmailDomain: "matrix.edu.tr", UniversityID: &uni,
-		Status: identity.EduVerified, VerifiedAt: &now, ExpiresAt: &exp}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := c.students.store.InsertProfile(ctx, students.Profile{UserID: student, UniversityID: uni,
-		DegreeLevel: students.DegreeBachelor, Status: students.ProfileActive}); err != nil || !ok {
-		t.Fatalf("InsertProfile: ok=%v err=%v", ok, err)
-	}
-	if err := c.students.svc.Grant(ctx, student, company, students.SourceContactRequest, uuid.NewV7()); err != nil {
-		t.Fatal(err)
-	}
-	publish := func(purpose consent.Purpose, title, body string) consent.Notice {
-		t.Helper()
-		n := consent.Notice{ID: uuid.NewV7(), Kind: consent.KindConsentText, PurposeCode: &purpose, Audience: consent.Audience("student"),
-			Locale: consent.LocaleTR, Version: "2026.10.25", Title: title, BodyMD: body,
-			BodySHA256: consent.BodyDigest(body), CreatedAt: now.Add(-2 * time.Hour)}
-		if err := c.consent.store.InsertNotice(ctx, n); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.consent.store.Publish(ctx, n.ID, now.Add(-time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	purpose := consent.PurposeContactInfoShare
-	text := publish(purpose, "İletişim paylaşımı", "İletişim bilgimin paylaşılmasına açık rıza veriyorum.\n")
-	discovery := publish(consent.PurposeDiscoveryProfile, "Keşif", "Profilimin takma adla keşifte görünmesine izin veriyorum.\n")
-	me := authz.Actor{Kind: authz.KindUser, UserID: student, StudentStatus: authz.StudentVerified}
+	w := newContactShareWorld(t, c)
+	me, student := w.me, w.me.UserID
+	discovery := publishConsentText(t, c, consent.PurposeDiscoveryProfile, "Keşif",
+		"Profilimin takma adla keşifte görünmesine izin veriyorum.\n")
 	shared := func() bool {
 		t.Helper()
 		gs, err := c.students.store.StudentGrants(ctx, student, nil, 10)
@@ -448,28 +494,9 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 		}
 		return p
 	}
-	mine := func(action consent.Action) consent.Consent {
-		t.Helper()
-		in := consent.MyConsent{Purpose: purpose, Action: action, Channel: consent.ChannelWeb}
-		if action == consent.Granted {
-			in.NoticeVersionID, in.TextSHA256 = &text.ID, text.BodySHA256
-		}
-		rec, err := c.consent.svc.RecordMine(ctx, me, in)
-		if err != nil {
-			t.Fatalf("recordMyConsent %s: %v", action, err)
-		}
-		return rec
-	}
-	share := func() {
-		t.Helper()
-		pr := students.ConsentProof{NoticeVersionID: text.ID, TextSHA256: text.BodySHA256}
-		if err := c.students.svc.ShareContactWithCompany(ctx, me, company, pr, consent.ChannelWeb, uuid.NewV7()); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	clk := c.infra.clock.(*clock.Fake)
-	share() // the acceptance records the consent and shares
+	w.share(t) // the acceptance records the consent and shares
 	yes := true
 	if _, err := c.students.svc.UpdateMyPrivacy(ctx, me, students.PrivacyPatch{Discoverable: &yes, Channel: consent.ChannelWeb,
 		DiscoveryConsent: &students.ConsentProof{NoticeVersionID: discovery.ID, TextSHA256: discovery.BodySHA256}}); err != nil {
@@ -480,7 +507,7 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 		t.Fatalf("the acceptance: shared %v, settings %+v", shared(), p)
 	}
 	clk.Advance(time.Second)
-	w := mine(consent.Withdrawn)
+	gone := w.record(t, consent.Withdrawn)
 	drain(t, c)
 	if shared() {
 		t.Fatal("the withdrawal through the consent module left the share")
@@ -488,17 +515,17 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 	if p := settings(); p.ShowContactOnGrant || !p.Discoverable {
 		t.Fatalf("settings after the contact_info_share withdrawal = %+v, want contact off alone", p)
 	}
-	if _, err := c.consent.store.SubmissionOf(ctx, w.ID); !errors.Is(err, consent.ErrNotFound) {
+	if _, err := c.consent.store.SubmissionOf(ctx, gone.ID); !errors.Is(err, consent.ErrNotFound) {
 		t.Fatalf("İYS submission of a contact_info_share withdrawal: %v", err)
 	}
 	clk.Advance(time.Second)
-	mine(consent.Granted)
+	w.record(t, consent.Granted)
 	drain(t, c)
-	if on, err := c.consent.svc.HasActive(ctx, student, purpose, nil); err != nil || !on || shared() {
+	if on, err := c.consent.svc.HasActive(ctx, student, consent.PurposeContactInfoShare, nil); err != nil || !on || shared() {
 		t.Fatalf("consent again: in force %v (%v), shared %v (must not revive)", on, err, shared())
 	}
 	clk.Advance(time.Second)
-	share()
+	w.share(t)
 	drain(t, c) // drain runs every queued task again: the old withdrawal is redelivered
 	if !shared() || !settings().ShowContactOnGrant {
 		t.Fatal("a new acceptance under the new consent did not share (or a redelivered withdrawal cleared it)")
@@ -513,4 +540,52 @@ func TestWire_ConsentWithdrawalClearsContactShares(t *testing.T) {
 	if p := settings(); p.Discoverable || !p.ShowContactOnGrant || !shared() {
 		t.Fatalf("after the discovery_profile withdrawal: settings %+v, shared %v; want discoverable off alone", p, shared())
 	}
+}
+
+// TestWire_ContactShareNeedsItsOwnConsent (BE-324) through the built
+// container, with no task run at all: the real consent module's withdrawal
+// and new grant close the earlier share at once, the company's level 3 view
+// and the student's conversation line alike; a repeated grant does not, and
+// a new acceptance shares again.
+func TestWire_ContactShareNeedsItsOwnConsent(t *testing.T) {
+	t.Parallel()
+	c := newTestContainer(t)
+	if err := c.build(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	w := newContactShareWorld(t, c)
+	rec := authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7(), StudentStatus: authz.StudentNone,
+		Memberships: []authz.Membership{{OrgID: w.company, OrgKind: authz.OrgCompany, Role: authz.MemberRecruiter}}}
+	want := func(step string, seen bool) {
+		t.Helper()
+		l3, err := c.students.svc.GetCompanyStudentProfile(ctx, rec, w.company, w.me.UserID)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		since, err := c.students.svc.ContactSharedSince(ctx, w.me.UserID, []uuid.UUID{w.company})
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if (l3.Contact != nil) != seen || (len(since) == 1) != seen {
+			t.Fatalf("%s: level 3 contact %v, shared since %v; want seen = %v", step, l3.Contact, since, seen)
+		}
+	}
+	clk := c.infra.clock.(*clock.Fake)
+	w.share(t)
+	want("accepted", true)
+	clk.Advance(time.Second)
+	w.record(t, consent.Granted)
+	want("consent repeated", true)
+	clk.Advance(time.Second)
+	w.record(t, consent.Withdrawn)
+	want("withdrawn", false)
+	clk.Advance(time.Second)
+	w.record(t, consent.Granted)
+	want("given again", false)
+	clk.Advance(time.Second)
+	w.share(t)
+	want("accepted again", true)
+	drain(t, c) // the withdrawal's task, late
+	want("after the task", true)
 }

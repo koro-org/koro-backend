@@ -60,7 +60,7 @@ func (s gormStore) ClearGrantContacts(ctx context.Context, studentID uuid.UUID, 
 	args := map[string]any{"student": studentID}
 	cond := ""
 	if sharedBefore != nil {
-		args["before"], cond = *sharedBefore, " AND g.contact_shared_at <= @before"
+		args["before"], cond = *sharedBefore, " AND g.contact_shared_at < @before"
 	}
 	var rows []AccessGrant
 	err := db.Conn(ctx, s.orm).Raw(`UPDATE profile_access_grants AS g SET contact_shared_at = NULL

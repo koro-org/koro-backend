@@ -171,6 +171,49 @@ func TestFilterActive_Batch(t *testing.T) {
 	}
 }
 
+// TestActiveSince (BE-324): since when each consent in force has been given
+// without a break. It answers for exactly the users of FilterActive: nobody
+// for a withdrawn consent, an inactive purpose or a commercial grant that no
+// longer counts, an error for a per-registration purpose.
+func TestActiveSince(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	contact := consent.PurposeContactInfoShare
+	text := e.consentText(t, contact, "2026.10.01")
+	steady, back, gone := actor(t, "student").UserID, uuid.NewV7(), uuid.NewV7()
+	start := e.clk.Now()
+	for _, u := range []uuid.UUID{steady, back, gone} {
+		e.record(t, grant(u, text, consent.ChannelWeb))
+	}
+	e.clk.Advance(time.Hour)
+	e.record(t, grant(steady, text, consent.ChannelMobile)) // repeated: the same consent
+	e.record(t, withdraw(back, contact))
+	e.record(t, withdraw(gone, contact))
+	e.clk.Advance(time.Hour)
+	again := e.clk.Now()
+	e.record(t, grant(back, text, consent.ChannelWeb))
+
+	everyone := []uuid.UUID{gone, steady, back, steady, uuid.NewV7()}
+	got, err := e.svc.ActiveSince(ctx, everyone, contact)
+	if err != nil || len(got) != 2 || !got[steady].Equal(start) || !got[back].Equal(again) {
+		t.Fatalf("ActiveSince = %v, %v", got, err)
+	}
+	if got, err := e.svc.ActiveSince(ctx, nil, contact); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("ActiveSince(nobody) = %v, %v", got, err)
+	}
+	if _, err := e.svc.ActiveSince(ctx, everyone, consent.PurposeEventSponsor); err == nil {
+		t.Fatal("ActiveSince of a per-registration purpose must fail")
+	}
+	off := false
+	if _, err := e.svc.UpdatePurpose(ctx, actor(t, "dpo"), contact, consent.PurposePatch{Active: &off}, proof); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.ActiveSince(ctx, everyone, contact); err != nil || len(got) != 0 {
+		t.Fatalf("ActiveSince of an inactive purpose = %v, %v", got, err)
+	}
+}
+
 // TestRecord_IYSPurpose_EmitsOutboxEvent (ADR-0009): a commercial e-mail
 // consent writes a pending İYS submission and consent.recorded in the same
 // transaction; the subscription delivers it.

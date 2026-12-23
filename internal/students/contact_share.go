@@ -17,10 +17,11 @@ import (
 // company of the contact request being accepted (respondMyContactRequest
 // share_contact), recorded on that company's level 3 grant
 // (profile_access_grants.contact_shared_at). A company sees the e-mail only
-// while its grant is active and shares it and the student's
-// contact_info_share consent is in force (read at every view, T-237). The
-// student stops it for one company (unshareMyAccessGrantContact) or ends
-// the company's access (revokeMyAccessGrant).
+// while its grant is active and shares it, the student's contact_info_share
+// consent is in force (read at every view, T-237) and the share was given
+// under that consent (sharesInForce, the one rule of every view; BE-324).
+// The student stops it for one company (unshareMyAccessGrantContact) or
+// ends the company's access (revokeMyAccessGrant).
 //
 // The privacy setting show_contact_on_grant no longer opens the e-mail to
 // anyone: it mirrors the contact_info_share consent and is the default of
@@ -30,9 +31,9 @@ import (
 // with every company in the same transaction; a withdrawal recorded
 // elsewhere (the consent module) does both through consent.recorded
 // (BE-246), with the nightly privacy reconciliation as the backstop
-// (BE-104). A share never outlives the consent it was given under: shares
-// older than a withdrawal are cleared, so a later consent revives none of
-// them.
+// (BE-104). A share never outlives the consent it was given under: one
+// older than the consent in force is seen nowhere, whether or not a task
+// has cleared it yet, so a later consent revives none of them.
 const (
 	// ClearContactSharesTaskName consumes consent.recorded: a
 	// contact_info_share withdrawal clears the shares given before it, and
@@ -72,7 +73,7 @@ type ContactSharing interface {
 		channel consent.Channel, requestID uuid.UUID) error
 	// ContactSharedSince returns since when each company among
 	// companyOrgIDs sees studentID's e-mail: the student's active grants
-	// that share it, while the contact_info_share consent is in force. The
+	// that share it under the contact_info_share consent in force. The
 	// others are absent. For the student's own views (the conversation's
 	// "you shared your e-mail" line, BE-242); it does not authorise.
 	ContactSharedSince(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) (map[uuid.UUID]time.Time, error)
@@ -92,14 +93,76 @@ type contactShareService interface {
 
 var _ contactShareService = (*service)(nil)
 
+// sharesInForce returns, by grant ID, since when each grant of gs shares the
+// e-mail with its company now: the one rule behind every view of the
+// sharing (sharedEmails, ContactSharedSince, grantViews). The student shared
+// it with that company (contact_shared_at) under the contact_info_share
+// consent in force: not before that consent began. A share older than a
+// withdrawal is therefore closed by the withdrawal itself, not by the task
+// that clears it later. A share given at the very moment the consent began
+// (both written by one acceptance) counts. Fail closed without the checker.
+// One read of the consents for all of gs, none when nothing is shared.
+// Whether the grant itself is active is the caller's to know.
+func (s *service) sharesInForce(ctx context.Context, gs []AccessGrant) (map[uuid.UUID]time.Time, error) {
+	out := map[uuid.UUID]time.Time{}
+	var ids []uuid.UUID
+	for _, g := range gs {
+		if g.ContactSharedAt != nil {
+			ids = append(ids, g.StudentUserID)
+		}
+	}
+	since, err := s.consentsSince(ctx, ids, consent.PurposeContactInfoShare)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range gs {
+		if began, on := since[g.StudentUserID]; on && g.ContactSharedAt != nil && !g.ContactSharedAt.Before(began) {
+			out[g.ID] = g.ContactSharedAt.UTC()
+		}
+	}
+	return out, nil
+}
+
+// consentsSince returns the users among ids whose consent for purpose is in
+// force and since when (nobody without the checker: fail closed).
+func (s *service) consentsSince(ctx context.Context, ids []uuid.UUID, purpose consent.Purpose) (map[uuid.UUID]time.Time, error) {
+	if len(ids) == 0 || s.d.Consents == nil {
+		return map[uuid.UUID]time.Time{}, nil
+	}
+	return s.d.Consents.ActiveSince(ctx, ids, purpose)
+}
+
+// consentSince is consentsSince of one user: when the consent in force
+// began, or on false when none is.
+func (s *service) consentSince(ctx context.Context, userID uuid.UUID, purpose consent.Purpose) (began time.Time, on bool, err error) {
+	since, err := s.consentsSince(ctx, []uuid.UUID{userID}, purpose)
+	began, on = since[userID]
+	return began, on, err
+}
+
+// clearStaleShares clears, in the caller's transaction and under the
+// student's grant lock, the shares of userID that were not given under the
+// contact_info_share consent in force: those older than it (sharesInForce's
+// rule), or every one when none is in force (on false). It returns them as
+// they were.
+func (s *service) clearStaleShares(ctx context.Context, userID uuid.UUID, began time.Time, on bool) ([]AccessGrant, error) {
+	if !on {
+		return s.grants().ClearGrantContacts(ctx, userID, nil)
+	}
+	return s.grants().ClearGrantContacts(ctx, userID, &began)
+}
+
 // ShareContactWithCompany implements ContactSharing. In the caller's
 // transaction: the student's grant lock, the company's active grant (none:
-// not found), the settings row; when the contact_info_share consent is not
-// in force the shares given under an earlier consent are cleared and the
-// shown text is recorded; show_contact_on_grant (the consent mirror and
+// not found), the settings row; the shares given under an earlier consent
+// are cleared (this company's too, or the new share would find the old one
+// in its place), and when the contact_info_share consent is not in force
+// the shown text is recorded; show_contact_on_grant (the consent mirror and
 // the default of the next acceptance) is set; the grant's
-// contact_shared_at; the audit record of the student's act (org-scoped
-// like the grant itself: the company is the other party).
+// contact_shared_at, never before the consent it is given under began (the
+// consent may carry another server's clock); the audit record of the
+// student's act (org-scoped like the grant itself: the company is the other
+// party).
 func (s *service) ShareContactWithCompany(ctx context.Context, a authz.Actor, companyOrgID uuid.UUID, proof ConsentProof,
 	channel consent.Channel, requestID uuid.UUID,
 ) error {
@@ -122,24 +185,27 @@ func (s *service) ShareContactWithCompany(ctx context.Context, a authz.Actor, co
 			return err
 		}
 		meta := map[string]any{"contact_request_id": requestID.String()}
-		on, err := s.consentActive(ctx, a.UserID, consent.PurposeContactInfoShare)
+		began, on, err := s.consentSince(ctx, a.UserID, consent.PurposeContactInfoShare)
 		if err != nil {
 			return err
 		}
+		stale, err := s.clearStaleShares(ctx, a.UserID, began, on)
+		if err != nil {
+			return err
+		}
+		if err := s.auditUnshares(ctx, a, stale, "consent_renewed"); err != nil {
+			return err
+		}
 		if !on {
-			stale, err := s.grants().ClearGrantContacts(ctx, a.UserID, nil)
-			if err != nil {
-				return err
-			}
-			if err := s.auditUnshares(ctx, a, stale, "consent_renewed"); err != nil {
-				return err
-			}
 			p := proof
 			id, err := s.recordConsent(ctx, a, consent.PurposeContactInfoShare, true, &p, channel)
 			if err != nil {
 				return err
 			}
 			meta[string(consent.PurposeContactInfoShare)+"_consent_id"] = id.String()
+			if began, _, err = s.consentSince(ctx, a.UserID, consent.PurposeContactInfoShare); err != nil {
+				return err
+			}
 		}
 		if !pv.ShowContactOnGrant {
 			next := pv
@@ -149,7 +215,11 @@ func (s *service) ShareContactWithCompany(ctx context.Context, a authz.Actor, co
 			}
 			meta["show_contact_on_grant"] = true
 		}
-		shared, err := s.grants().ShareGrantContact(ctx, g.ID, s.now())
+		at := s.now()
+		if at.Before(began) {
+			at = began
+		}
+		shared, err := s.grants().ShareGrantContact(ctx, g.ID, at)
 		if err != nil || (!shared && len(meta) == 1) {
 			return err // already shared under the consent in force: nothing to record
 		}
@@ -161,17 +231,19 @@ func (s *service) ShareContactWithCompany(ctx context.Context, a authz.Actor, co
 // ContactSharedSince implements ContactSharing: one read of the grants and,
 // when one shares, one of the consent.
 func (s *service) ContactSharedSince(ctx context.Context, studentID uuid.UUID, companyOrgIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
-	out := map[uuid.UUID]time.Time{}
 	gs, err := s.grants().SharedGrantContacts(ctx, studentID, companyOrgIDs)
-	if err != nil || len(gs) == 0 {
-		return out, err
+	if err != nil {
+		return nil, err
 	}
-	on, err := s.consentActive(ctx, studentID, consent.PurposeContactInfoShare)
-	if err != nil || !on {
-		return out, err
+	shares, err := s.sharesInForce(ctx, gs)
+	if err != nil {
+		return nil, err
 	}
+	out := make(map[uuid.UUID]time.Time, len(shares))
 	for _, g := range gs {
-		out[g.CompanyOrgID] = g.ContactSharedAt.UTC()
+		if at, ok := shares[g.ID]; ok {
+			out[g.CompanyOrgID] = at
+		}
 	}
 	return out, nil
 }
@@ -217,9 +289,9 @@ func (s *service) clearContactShares(ctx context.Context, a authz.Actor) error {
 // channels, a KVKK erasure; consent writes the event for every purpose
 // since BE-104) turns its privacy setting off (BE-246), and a
 // contact_info_share withdrawal clears the shares given under the
-// withdrawn consent, so a consent given later revives none of them. Until
-// the task runs the views already hide the student and the e-mail (the
-// consent is read at every view). Every other purpose and every grant is
+// withdrawn consent. The views do not wait for the task: they hide the
+// student and the e-mail from the withdrawal on, also once the consent is
+// given again (sharesInForce). Every other purpose and every grant is
 // ignored. No authorisation and no student verification: a lapsed
 // student's withdrawal counts too.
 //
@@ -229,8 +301,8 @@ func (s *service) clearContactShares(ctx context.Context, a authz.Actor) error {
 // every remaining share is stale — a share is only ever given while the
 // consent is in force — including one given concurrently with the
 // withdrawal. Given again since: the setting stays as it is, only the
-// shares given at or before the withdrawal event go and those of the new
-// consent stay. A late or repeated delivery is harmless either way.
+// shares older than the consent in force go and those given under it stay.
+// A late or repeated delivery is harmless either way.
 func (s *service) handleConsentRecorded(ctx context.Context, e domainevent.Envelope) error {
 	p, err := domainevent.Decode[domainevent.ConsentRecorded](e)
 	if err != nil {
@@ -254,17 +326,12 @@ func (s *service) handleConsentRecorded(ctx context.Context, e domainevent.Envel
 		}
 		// Read under both locks: a consent the student gives again together
 		// with the setting or a share is seen here, or waits for this task.
-		on, err := s.consentActive(ctx, p.UserID, purpose)
+		began, on, err := s.consentSince(ctx, p.UserID, purpose)
 		if err != nil {
 			return err
 		}
 		if which.contact {
-			var before *time.Time // not in force (or no checker: fail closed): every share
-			if on {
-				at := e.OccurredAt
-				before = &at
-			}
-			gs, err := s.grants().ClearGrantContacts(ctx, p.UserID, before)
+			gs, err := s.clearStaleShares(ctx, p.UserID, began, on)
 			if err != nil {
 				return err
 			}

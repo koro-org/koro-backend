@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -337,6 +338,21 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 			t.Fatalf("GrantedAmong = %v, %v", granted, err)
 		}
 
+		// Since when (BE-324): the first grant after the latest withdrawal.
+		since := func(p consent.Purpose, want map[uuid.UUID]time.Time) {
+			t.Helper()
+			got, err := w.s.GrantedSince(ctx, p, []uuid.UUID{u3, u2, u1, u1, uuid.NewV7()})
+			if err != nil || !maps.EqualFunc(got, want, time.Time.Equal) {
+				t.Fatalf("GrantedSince(%s) = %v, %v; want %v", p, got, err, want)
+			}
+		}
+		since(email, map[uuid.UUID]time.Time{u1: at(3)})
+		since(consent.PurposeCommercialPush, nil) // withdrawn only
+		since(consent.PurposeEventSponsor, nil)   // scoped rows never count
+		if got, err := w.s.GrantedSince(ctx, email, nil); err != nil || len(got) != 0 {
+			t.Fatalf("GrantedSince(nobody) = %v, %v", got, err)
+		}
+
 		// Keyset pages, newest first.
 		page1, err := w.s.ListConsents(ctx, consent.ListQuery{UserID: u1, Limit: 2})
 		if err != nil || len(page1) != 2 || page1[0].ID != scoped.ID || page1[1].ID != rows[6].ID {
@@ -373,6 +389,58 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		unknown := row(u1, "selfie_share", consent.Withdrawn, 9)
 		if err := w.s.InsertConsent(ctx, unknown); !errors.Is(err, problem.ErrConflict) {
 			t.Fatalf("unknown purpose = %v, want 409 (FK)", err)
+		}
+	})
+
+	t.Run("the consent in force began (BE-324)", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		ctx := t.Context()
+		contact := consent.PurposeContactInfoShare
+		text := notice(consent.KindConsentText, &contact, consent.AudienceAll, "2026.12.01")
+		if err := w.s.InsertNotice(ctx, text); err != nil {
+			t.Fatal(err)
+		}
+		u := w.user(t)
+		add := func(id uuid.UUID, a consent.Action, at time.Time) {
+			t.Helper()
+			c := consent.Consent{ID: id, UserID: u, PurposeCode: contact, Action: a, ScopeType: consent.ScopeNone,
+				Channel: consent.ChannelWeb, OccurredAt: at}
+			if a == consent.Granted {
+				c.NoticeVersionID, c.TextSHA256 = &text.ID, text.BodySHA256
+			}
+			if err := w.s.InsertConsent(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := func(step string, at ...time.Time) {
+			t.Helper()
+			got, err := w.s.GrantedSince(ctx, contact, []uuid.UUID{u})
+			if err != nil || len(got) != len(at) || (len(at) == 1 && !got[u].Equal(at[0])) {
+				t.Fatalf("%s: since %v, %v; want %v", step, got, err, at)
+			}
+		}
+		at := func(us int) time.Time { return base.Add(time.Duration(us) * time.Microsecond) }
+		want("no consent")
+		add(uuid.NewV7(), consent.Granted, at(10))
+		want("granted", at(10))
+		add(uuid.NewV7(), consent.Granted, at(20))
+		want("repeated", at(10))
+		add(uuid.NewV7(), consent.Withdrawn, at(30))
+		want("withdrawn")
+		add(uuid.NewV7(), consent.Withdrawn, at(40))
+		add(uuid.NewV7(), consent.Granted, at(41))
+		add(uuid.NewV7(), consent.Granted, at(50))
+		want("given again", at(41))
+		// The same instant: the ID orders the acts, as in Latest.
+		ids := []uuid.UUID{uuid.NewV7(), uuid.NewV7(), uuid.NewV7()}
+		slices.SortFunc(ids, uuid.UUID.Compare)
+		add(ids[2], consent.Granted, at(60))
+		add(ids[1], consent.Withdrawn, at(60))
+		add(ids[0], consent.Granted, at(60))
+		want("one instant", at(60))
+		if c, _, err := w.s.Latest(ctx, u, contact, nil); err != nil || c.ID != ids[2] {
+			t.Fatalf("Latest = %v, %v", c.ID, err)
 		}
 	})
 

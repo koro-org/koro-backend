@@ -72,14 +72,18 @@ func (s *spyStore) UpdatePrivacy(ctx context.Context, p students.Privacy) (stude
 }
 
 // consents is consent.Recorder + Checker: the ledger of mirrored
-// purposes, the transaction each record was written in, an optional
-// failure.
+// purposes, when (now) and in which transaction each record was written, an
+// optional failure.
 type consents struct {
 	mu      sync.Mutex
+	now     func() time.Time // the consent module's clock
 	rows    []consent.RecordInput
+	at      []time.Time
 	tx      []int
 	fail    error
-	removed map[uuid.UUID]bool // FilterActive ignores these (consent withdrawn elsewhere)
+	removed map[uuid.UUID]bool      // FilterActive ignores these (consent withdrawn elsewhere)
+	back    map[uuid.UUID]time.Time // given again elsewhere at (setConsent)
+	since   int                     // ActiveSince calls
 }
 
 func (c *consents) Record(ctx context.Context, in consent.RecordInput) (uuid.UUID, error) {
@@ -92,8 +96,48 @@ func (c *consents) Record(ctx context.Context, in consent.RecordInput) (uuid.UUI
 		return uuid.Nil(), consent.ErrProofRequired
 	}
 	c.rows = append(c.rows, in)
+	c.at = append(c.at, c.now())
 	c.tx = append(c.tx, dbtest.TxOf(ctx))
 	return uuid.NewV7(), nil
+}
+
+// ActiveSince: the first grant after the latest withdrawal, here or
+// elsewhere.
+func (c *consents) ActiveSince(ctx context.Context, ids []uuid.UUID, purpose consent.Purpose) (map[uuid.UUID]time.Time, error) {
+	on, err := c.FilterActive(ctx, ids, purpose)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.since++
+	out := map[uuid.UUID]time.Time{}
+	for _, id := range on {
+		began, given := time.Time{}, false
+		for i, r := range c.rows {
+			if r.UserID != id || r.Purpose != purpose {
+				continue
+			}
+			if r.Action == consent.Granted && !given {
+				began = c.at[i]
+			}
+			given = r.Action == consent.Granted
+		}
+		if at, ok := c.back[id]; ok && at.After(began) {
+			began = at
+		}
+		out[id] = began
+	}
+	return out, nil
+}
+
+// sinceCalls returns the ActiveSince calls since the last sinceCalls.
+func (c *consents) sinceCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := c.since
+	c.since = 0
+	return n
 }
 
 func (c *consents) FilterActive(_ context.Context, ids []uuid.UUID, purpose consent.Purpose) ([]uuid.UUID, error) {
@@ -588,7 +632,7 @@ func newEnv(t *testing.T, opts ...func(*students.Deps)) *env {
 	clk := clock.NewFake(t0)
 	e := &env{
 		clk: clk, store: &spyStore{MemStore: students.NewMemStore(clk.Now)}, tx: &dbtest.SpyTx{}, out: outbox.NewMem(clk),
-		audit: &audittest.Recorder{}, consent: &consents{removed: map[uuid.UUID]bool{}},
+		audit: &audittest.Recorder{}, consent: &consents{now: clk.Now, removed: map[uuid.UUID]bool{}, back: map[uuid.UUID]time.Time{}},
 		orgs:  &orgsFake{ms: map[uuid.UUID][]authz.Membership{}},
 		users: &usersFake{sum: map[uuid.UUID]identity.UserSummary{}, ver: map[uuid.UUID]identity.EduVerification{}},
 		files: &filesFake{meta: map[uuid.UUID]files.FileMeta{}, attached: map[uuid.UUID]files.Owner{},

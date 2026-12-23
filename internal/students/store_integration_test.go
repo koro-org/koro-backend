@@ -136,8 +136,8 @@ type pgEnv struct {
 func newPgEnv(t *testing.T) *pgEnv {
 	t.Helper()
 	d := testutil.NewDB(t)
-	clk := clock.NewFake(t0)
 	e := newEnv(t) // fakes for directory, orgs, identity, files
+	clk := e.clk
 	cstore := consent.NewGormStore(d.ORM)
 	cmod, err := consent.New(consent.Deps{
 		Store: cstore, Tx: d.Tx, Outbox: outbox.NewMem(clk), Audit: &audittest.Recorder{}, Clock: clk, Log: obs.Discard(),

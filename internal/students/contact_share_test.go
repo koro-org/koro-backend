@@ -210,9 +210,7 @@ func TestShareContact_ConsentWithdrawnElsewhere(t *testing.T) {
 	if err := e.svc.ShareContactWithCompany(ctx, s, orgA, *proof(), consent.ChannelWeb, req); err != nil {
 		t.Fatal(err)
 	}
-	e.consent.mu.Lock()
-	e.consent.removed[s.UserID] = true // withdrawn in the consent module
-	e.consent.mu.Unlock()
+	e.setConsent(s, false) // withdrawn in the consent module
 	if e.sharedWith(t, recA, orgA, s) {
 		t.Fatal("the e-mail outlived the consent")
 	}
@@ -227,9 +225,7 @@ func TestShareContact_ConsentWithdrawnElsewhere(t *testing.T) {
 	if e.grantOf(t, s, orgA).ContactSharedAt != nil {
 		t.Fatal("the withdrawal did not clear the share")
 	}
-	e.consent.mu.Lock()
-	delete(e.consent.removed, s.UserID) // consent given again
-	e.consent.mu.Unlock()
+	e.setConsent(s, true) // given again
 	if e.sharedWith(t, recA, orgA, s) {
 		t.Fatal("a new consent revived the old share")
 	}
@@ -239,9 +235,7 @@ func TestShareContact_ConsentWithdrawnElsewhere(t *testing.T) {
 	if err := e.svc.ShareContactWithCompany(ctx, s, orgA, *proof(), consent.ChannelWeb, req); err != nil {
 		t.Fatal(err)
 	}
-	e.consent.mu.Lock()
-	e.consent.removed[s.UserID] = true
-	e.consent.mu.Unlock()
+	e.setConsent(s, false)
 	e.clk.Advance(time.Minute)
 	if err := e.svc.ShareContactWithCompany(ctx, s, orgB, *proof(), consent.ChannelWeb, uuid.NewV7()); err != nil {
 		t.Fatal(err)
@@ -291,8 +285,9 @@ func TestStore_GrantContacts_Mem(t *testing.T) {
 
 // grantContactsContract: a share is set once on an open grant, never before
 // the grant (profile_access_grants_contact_shared_chk), taken back by its
-// student only, cleared all at once or up to a time (the old values
-// returned for the audit); a revoked grant cannot share.
+// student only, cleared all at once or only when older than a moment (one
+// shared at that moment stays, BE-324; the old values returned for the
+// audit); a revoked grant cannot share.
 func grantContactsContract(t *testing.T, s students.Store, w world) {
 	t.Helper()
 	ctx := t.Context()
@@ -355,10 +350,14 @@ func grantContactsContract(t *testing.T, s students.Store, w world) {
 		t.Fatalf("share again after unshare = %v, %v", ok, err)
 	}
 	cut := at2
+	if cleared, err := s.ClearGrantContacts(ctx, u, &cut); err != nil || len(cleared) != 0 {
+		t.Fatalf("clear before %s = %+v, %v; a share given then stays", cut, cleared, err)
+	}
+	cut = at2.Add(time.Microsecond)
 	cleared, err := s.ClearGrantContacts(ctx, u, &cut)
 	if err != nil || len(cleared) != 1 || cleared[0].ID != g2.ID || cleared[0].ContactSharedAt == nil ||
 		!cleared[0].ContactSharedAt.Equal(at2) {
-		t.Fatalf("clear up to %s = %+v, %v", cut, cleared, err)
+		t.Fatalf("clear before %s = %+v, %v", cut, cleared, err)
 	}
 	if cleared, err = s.ClearGrantContacts(ctx, u, nil); err != nil || len(cleared) != 1 || cleared[0].ID != g1.ID {
 		t.Fatalf("clear all = %+v, %v", cleared, err)
@@ -402,12 +401,13 @@ func (e *env) deliverAt(t *testing.T, p domainevent.ConsentRecorded, at time.Tim
 }
 
 // setConsent marks s's consents as withdrawn elsewhere (off) or given
-// again (on) in the fake ledger.
+// again now (on) in the fake ledger.
 func (e *env) setConsent(s authz.Actor, on bool) {
 	e.consent.mu.Lock()
 	defer e.consent.mu.Unlock()
 	if on {
 		delete(e.consent.removed, s.UserID)
+		e.consent.back[s.UserID] = e.clk.Now()
 	} else {
 		e.consent.removed[s.UserID] = true
 	}

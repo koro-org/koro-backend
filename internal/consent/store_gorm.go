@@ -377,7 +377,8 @@ func (s gormStore) CurrentOf(ctx context.Context, userID uuid.UUID) ([]Consent, 
 	return consents(rows), nil
 }
 
-// grantedBatch bounds the IN list of one GrantedAmong query.
+// grantedBatch bounds the IN list of one query over many users
+// (GrantedAmong, GrantedSince, IYSGrants).
 const grantedBatch = 1000
 
 // GrantedAmong implements Store over the consent_current view: the
@@ -398,6 +399,34 @@ func (s gormStore) GrantedAmong(ctx context.Context, purpose Purpose, userIDs []
 			return nil, fmt.Errorf("consent: granted among: %w", err)
 		}
 		out = append(out, got...)
+	}
+	return out, nil
+}
+
+// GrantedSince implements Store: the oldest grant of each user that no
+// withdrawal follows (consents_current_idx for both sides). A user whose
+// newest row is a withdrawal has none.
+//
+// cross-org: personal ledger addressed by user.
+func (s gormStore) GrantedSince(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	ids := sortedIDs(userIDs)
+	out := make(map[uuid.UUID]time.Time, len(ids))
+	for batch := range slices.Chunk(ids, grantedBatch) {
+		var rows []struct {
+			UserID uuid.UUID `gorm:"column:user_id"`
+			Since  time.Time `gorm:"column:since"`
+		}
+		err := db.Conn(ctx, s.orm).Table("consents c").Select("c.user_id, min(c.occurred_at) AS since").
+			Where("c.purpose_code = ? AND c.scope_id IS NULL AND c.action = 'granted' AND c.user_id IN ?", string(purpose), batch).
+			Where(`NOT EXISTS (SELECT 1 FROM consents w WHERE w.user_id = c.user_id AND w.purpose_code = c.purpose_code
+				AND w.scope_id IS NULL AND w.action = 'withdrawn' AND (w.occurred_at, w.id) > (c.occurred_at, c.id))`).
+			Group("c.user_id").Find(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("consent: granted since: %w", err)
+		}
+		for _, r := range rows {
+			out[r.UserID] = r.Since.UTC()
+		}
 	}
 	return out, nil
 }

@@ -231,8 +231,9 @@ func TestPublishedNotice_ImmutableInDatabase(t *testing.T) {
 	}
 }
 
-// TestFilterActive_Gorm_LargeBatch: FilterActive over more users than one
-// IN list (consent_current view, batches of 1000).
+// TestFilterActive_Gorm_LargeBatch: FilterActive and ActiveSince over more
+// users than one IN list (batches of 1000); within one batch the number of
+// statements does not depend on the number of users (BE-324).
 func TestFilterActive_Gorm_LargeBatch(t *testing.T) {
 	t.Parallel()
 	e := newPGEnv(t)
@@ -278,6 +279,39 @@ func TestFilterActive_Gorm_LargeBatch(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("FilterActive = %d users, want %d", len(got), len(want))
+	}
+
+	// A repeated grant of everyone still in force starts nothing again.
+	var began time.Time
+	if err := e.d.Pool.QueryRow(ctx, `SELECT min(occurred_at) FROM consents WHERE purpose_code = 'commercial_push'`).Scan(&began); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.d.Pool.Exec(ctx, `INSERT INTO consents (user_id, purpose_code, action, notice_version_id, text_sha256, channel)
+		SELECT u, 'commercial_push', 'granted', $2, $3, 'web' FROM unnest($1::uuid[]) AS t(u)`,
+		db.UUIDArray(want), text.ID, text.BodySHA256); err != nil {
+		t.Fatal(err)
+	}
+	since := func(ids []uuid.UUID) (map[uuid.UUID]time.Time, int) {
+		t.Helper()
+		qc := testutil.NewQueryCounter()
+		m, err := e.svc.ActiveSince(qc.Context(ctx), ids, consent.PurposeCommercialPush)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, qc.Count()
+	}
+	all, _ := since(users)
+	if len(all) != len(want) {
+		t.Fatalf("ActiveSince = %d users, want %d", len(all), len(want))
+	}
+	for _, u := range want {
+		if !all[u].Equal(began) {
+			t.Fatalf("ActiveSince(%s) = %s, want %s", u, all[u], began)
+		}
+	}
+	_, one := since(want[:1])
+	if m, many := since(want[:400]); len(m) != 400 || many != one {
+		t.Fatalf("ActiveSince of 400 users ran %d statements, of one %d", many, one)
 	}
 }
 

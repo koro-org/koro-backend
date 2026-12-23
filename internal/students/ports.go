@@ -40,6 +40,11 @@ type ConsentRecorder interface {
 // lost.
 type ConsentChecker interface {
 	FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose consent.Purpose) ([]uuid.UUID, error)
+	// ActiveSince returns the users FilterActive returns, each with when the
+	// consent in force began (the first grant after the latest withdrawal):
+	// a contact share older than it was given under a withdrawn consent
+	// (BE-324).
+	ActiveSince(ctx context.Context, userIDs []uuid.UUID, purpose consent.Purpose) (map[uuid.UUID]time.Time, error)
 }
 
 // Catalog is what students needs from directory (L6; 01 §4.8): names and

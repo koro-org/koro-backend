@@ -2,6 +2,7 @@ package consent
 
 import (
 	"context"
+	"time"
 	"uuid"
 )
 
@@ -26,6 +27,11 @@ type consentStore interface {
 	// GrantedAmong returns those of userIDs whose newest unscoped row of
 	// purpose is a grant, in ascending ID order.
 	GrantedAmong(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) ([]uuid.UUID, error)
+	// GrantedSince returns, for those of userIDs whose newest unscoped row of
+	// purpose is a grant, when the unbroken run of grants that ends there
+	// began: the occurred_at of the first grant after the latest withdrawal
+	// (occurred_at, then id: the order of Latest). The others are absent.
+	GrantedSince(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) (map[uuid.UUID]time.Time, error)
 	// GrantedChains returns up to limit newest unscoped rows of purpose that
 	// are grants (one per user: the consent in force), with a user ID
 	// greater than after, in ascending user ID order

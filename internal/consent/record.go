@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 	"unicode/utf8"
 	"uuid"
 
@@ -391,6 +392,17 @@ func (s *service) FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose
 		return s.countingAmong(ctx, purpose, userIDs)
 	}
 	return s.consents().GrantedAmong(ctx, purpose, userIDs)
+}
+
+// ActiveSince implements Checker: FilterActive decides who, the ledger since
+// when. A consent withdrawn between the two reads has no start and is left
+// out.
+func (s *service) ActiveSince(ctx context.Context, userIDs []uuid.UUID, purpose Purpose) (map[uuid.UUID]time.Time, error) {
+	on, err := s.FilterActive(ctx, userIDs, purpose)
+	if err != nil || len(on) == 0 {
+		return map[uuid.UUID]time.Time{}, err
+	}
+	return s.consents().GrantedSince(ctx, purpose, on)
 }
 
 // ListMine implements Service (listMyConsents).

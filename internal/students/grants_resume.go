@@ -116,9 +116,9 @@ func (s *service) ResumeMyAccessGrant(ctx context.Context, a authz.Actor, grantI
 	if err != nil {
 		return GrantView{}, err
 	}
-	names, err := s.orgNames(ctx, []uuid.UUID{g.CompanyOrgID})
+	views, err := s.grantViews(ctx, []AccessGrant{g})
 	if err != nil {
 		return GrantView{}, err
 	}
-	return GrantView{Grant: g, CompanyName: names[g.CompanyOrgID]}, nil
+	return views[0], nil
 }

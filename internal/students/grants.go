@@ -11,7 +11,6 @@ import (
 
 	"koro/internal/audit"
 	"koro/internal/authz"
-	"koro/internal/consent"
 	"koro/internal/directory"
 	"koro/internal/files"
 	"koro/internal/identity"
@@ -457,17 +456,35 @@ func (s *service) ListMyAccessGrants(ctx context.Context, a authz.Actor, after *
 		last := rows[limit-1]
 		out.Next = &GrantKey{GrantedAt: last.GrantedAt, ID: last.ID}
 	}
+	if out.Items, err = s.grantViews(ctx, rows); err != nil {
+		return GrantPage{}, err
+	}
+	return out, nil
+}
+
+// grantViews are rows, grants of the caller, as their student sees them: the
+// company's name, until when a suspended one may be resumed, and the e-mail
+// share only while the company may see it (sharesInForce). One read each of
+// the names and the consents, however many rows.
+func (s *service) grantViews(ctx context.Context, rows []AccessGrant) ([]GrantView, error) {
 	ids := make([]uuid.UUID, len(rows))
 	for i, g := range rows {
 		ids[i] = g.CompanyOrgID
 	}
 	names, err := s.orgNames(ctx, ids)
 	if err != nil {
-		return GrantPage{}, err
+		return nil, err
 	}
-	out.Items = make([]GrantView, len(rows))
+	shares, err := s.sharesInForce(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]GrantView, len(rows))
 	for i, g := range rows {
-		out.Items[i] = GrantView{Grant: g, CompanyName: names[g.CompanyOrgID], ResumableUntil: s.resumableUntil(g)}
+		if _, ok := shares[g.ID]; !ok {
+			g.ContactSharedAt = nil
+		}
+		out[i] = GrantView{Grant: g, CompanyName: names[g.CompanyOrgID], ResumableUntil: s.resumableUntil(g)}
 	}
 	return out, nil
 }
@@ -768,50 +785,48 @@ func (s *service) companySource(ctx context.Context, t companyTarget) (CompanySo
 
 // sharedEmails returns, by grant ID, the student's e-mail of each grant
 // among rows (active grants of one company; keep, when set, narrows them)
-// that shares it with the company now: the one rule of the level 3 profile
-// and of the company's search. The student shared it with this company
-// (contact_shared_at of its own grant, BE-089, T-345) and the
-// contact_info_share consent is in force (read now, T-237; fail closed
-// without the checker). No other address is asked for.
+// that shares it with the company now (sharesInForce, read now): the level
+// 3 profile and the company's search. No other address is asked for.
 func (s *service) sharedEmails(ctx context.Context, rows []AccessGrant, keep func(AccessGrant) bool) (map[uuid.UUID]string, error) {
 	out := map[uuid.UUID]string{}
-	var shared []AccessGrant
-	var ids []uuid.UUID
-	for _, g := range rows {
-		if g.ContactSharedAt != nil && (keep == nil || keep(g)) {
-			shared, ids = append(shared, g), append(ids, g.StudentUserID)
-		}
-	}
-	if len(ids) == 0 || s.d.Contacts == nil || s.d.Consents == nil {
+	if s.d.Contacts == nil {
 		return out, nil
 	}
-	on, err := s.d.Consents.FilterActive(ctx, ids, consent.PurposeContactInfoShare)
-	if err != nil || len(on) == 0 {
-		return out, err
+	if keep != nil {
+		kept := make([]AccessGrant, 0, len(rows))
+		for _, g := range rows {
+			if keep(g) {
+				kept = append(kept, g)
+			}
+		}
+		rows = kept
 	}
-	contacts, err := s.d.Contacts.ContactMany(ctx, on)
+	shares, err := s.sharesInForce(ctx, rows)
 	if err != nil {
 		return nil, err
 	}
-	for _, g := range shared {
+	var ids []uuid.UUID
+	for _, g := range rows {
+		if _, ok := shares[g.ID]; ok {
+			ids = append(ids, g.StudentUserID)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	contacts, err := s.d.Contacts.ContactMany(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range rows {
+		if _, ok := shares[g.ID]; !ok {
+			continue
+		}
 		if c, ok := contacts[g.StudentUserID]; ok {
 			out[g.ID] = c.Email
 		}
 	}
 	return out, nil
-}
-
-// consentActive reports whether userID's consent for purpose is in force
-// (fail closed without the checker).
-func (s *service) consentActive(ctx context.Context, userID uuid.UUID, purpose consent.Purpose) (bool, error) {
-	if s.d.Consents == nil {
-		return false, nil
-	}
-	ids, err := s.d.Consents.FilterActive(ctx, []uuid.UUID{userID}, purpose)
-	if err != nil {
-		return false, err
-	}
-	return slices.Contains(ids, userID), nil
 }
 
 // skillNames names the skills of a company view (none without the namer).

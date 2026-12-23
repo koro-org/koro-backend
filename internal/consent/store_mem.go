@@ -406,6 +406,28 @@ func (s *memStore) GrantedAmong(ctx context.Context, purpose Purpose, userIDs []
 	return out, nil
 }
 
+// GrantedSince walks each user's rows newest first and stops at the latest
+// withdrawal.
+func (s *memStore) GrantedSince(ctx context.Context, purpose Purpose, userIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	out := map[uuid.UUID]time.Time{}
+	for _, id := range sortedIDs(userIDs) {
+		rows, err := s.ListConsents(ctx, ListQuery{UserID: id, Purpose: &purpose})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range rows {
+			if c.ScopeID != nil {
+				continue
+			}
+			if c.Action != Granted {
+				break
+			}
+			out[id] = c.OccurredAt
+		}
+	}
+	return out, nil
+}
+
 func (s *memStore) GrantedChains(_ context.Context, purpose Purpose, after uuid.UUID, limit int) ([]Consent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

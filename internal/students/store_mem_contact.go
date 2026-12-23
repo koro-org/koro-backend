@@ -61,7 +61,7 @@ func (s *MemStore) ClearGrantContacts(_ context.Context, studentID uuid.UUID, sh
 	var out []AccessGrant
 	for i, g := range s.grants {
 		if g.StudentUserID != studentID || g.ContactSharedAt == nil ||
-			(sharedBefore != nil && g.ContactSharedAt.After(*sharedBefore)) {
+			(sharedBefore != nil && !g.ContactSharedAt.Before(*sharedBefore)) {
 			continue
 		}
 		out = append(out, g)

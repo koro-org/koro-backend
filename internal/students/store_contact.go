@@ -21,7 +21,8 @@ type grantContacts interface {
 	// false when it did not share it (or is not the student's).
 	UnshareGrantContact(ctx context.Context, studentID, id uuid.UUID) (bool, error)
 	// ClearGrantContacts stops every grant of studentID sharing the
-	// e-mail, or only those shared at or before sharedBefore when it is
-	// set, and returns the grants it changed (as they were).
+	// e-mail, or only those shared before sharedBefore when it is set (one
+	// shared at that moment stays, as in sharesInForce), and returns the
+	// grants it changed (as they were).
 	ClearGrantContacts(ctx context.Context, studentID uuid.UUID, sharedBefore *time.Time) ([]AccessGrant, error)
 }

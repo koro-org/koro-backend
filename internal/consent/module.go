@@ -101,6 +101,13 @@ type Checker interface {
 	// for purpose, without duplicates, in ascending ID order (outreach
 	// dispatch, notify's commercial message port; BE-015).
 	FilterActive(ctx context.Context, userIDs []uuid.UUID, purpose Purpose) ([]uuid.UUID, error)
+	// ActiveSince returns the users FilterActive returns, each with when the
+	// consent in force began: the first grant after the latest withdrawal. A
+	// grant repeated while the consent is in force (a new text, a second
+	// form) does not start it again. What a user allowed under an earlier,
+	// withdrawn consent is older than this moment (students' contact shares,
+	// BE-324). The number of reads does not depend on len(userIDs).
+	ActiveSince(ctx context.Context, userIDs []uuid.UUID, purpose Purpose) (map[uuid.UUID]time.Time, error)
 }
 
 // IYSHolds settles the İYS submissions that wait for their recipient to

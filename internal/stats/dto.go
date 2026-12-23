@@ -333,7 +333,7 @@ type SponsoredParticipationDTO struct {
 
 // UniversityStats is a university's panel (SR §8 Kurum / Yönetici).
 type UniversityStats struct {
-	Range    RangeDTO              `json:"range"`
+	Range    RangeDTO              `json:"range" doc:"The period answered: the whole calendar months the asked range touches, the month under way up to today. It can be wider than the asked range; show this one"`
 	Students UniversityStudentsDTO `json:"students"`
 	Clubs    UniversityClubsDTO    `json:"clubs"`
 	Pending  UniversityPendingDTO  `json:"pending"`
@@ -343,7 +343,7 @@ type UniversityStats struct {
 // breakdown at a time; a group below 10 is left out.
 type UniversityStudentsDTO struct {
 	Total         Estimate      `json:"total"`
-	NewInRange    Estimate      `json:"new_in_range" doc:"Student profiles created in the range"`
+	NewInRange    Estimate      `json:"new_in_range" doc:"Active student profiles created in the range: at least count, a lower bound that can be up to 19 below the exact number before the rounding to its bucket. null: fewer than 20 (always below 10)"`
 	ByDegreeLevel []KeyEstimate `json:"by_degree_level" doc:"associate, bachelor, master, doctorate"`
 	ByClassYear   []KeyEstimate `json:"by_class_year" doc:"1–8"`
 	ByDepartment  []KeyEstimate `json:"by_department" doc:"Department IDs (names: the directory's departments)"`
@@ -358,7 +358,7 @@ type UniversityClubsDTO struct {
 	Claimed       int               `json:"claimed" doc:"Clubs with a club_admin"`
 	ActiveInRange int               `json:"active_in_range" doc:"Clubs with at least one event in the range"`
 	EventsInRange int               `json:"events_in_range"`
-	Participants  Estimate          `json:"participants" doc:"Places kept in the clubs' events held by now"`
+	Participants  Estimate          `json:"participants" doc:"Places kept in the clubs' events held by now, a lower bound like students.new_in_range (null: fewer than 20)"`
 	Items         []ClubActivityDTO `json:"items" doc:"The most active clubs first, at most 50"`
 }
 
@@ -367,7 +367,7 @@ type ClubActivityDTO struct {
 	OrgID        string   `json:"org_id" format:"uuid"`
 	Name         string   `json:"name"`
 	Events       int      `json:"events"`
-	Participants Estimate `json:"participants"`
+	Participants Estimate `json:"participants" doc:"Places kept in the club's events held by now, a lower bound like students.new_in_range (null: fewer than 20)"`
 }
 
 // UniversityPendingDTO is what waits for the university's decision now.
@@ -409,7 +409,7 @@ type HomeNextEventDTO struct {
 
 // HomeMetricDTO is one figure of the home page's range.
 type HomeMetricDTO struct {
-	Key    string   `json:"key" enum:"members,registrations,attendance_rate,sponsorship_orders,posts_published,contact_requests_sent,contact_acceptance_rate,orders_placed,clubs,active_clubs,club_events,participants" doc:"members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events that use check-in, null without such a registration; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"`
+	Key    string   `json:"key" enum:"members,registrations,attendance_rate,sponsorship_orders,posts_published,contact_requests_sent,contact_acceptance_rate,orders_placed,clubs,active_clubs,club_events,participants" doc:"members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events that use check-in, null without such a registration; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events, a lower bound like getUniversityStats' (null: fewer than 20; sensitive clubs and events of a sensitive category left out)"`
 	Format string   `json:"format" enum:"count,rate,estimate" doc:"count: an exact count; rate: a ratio from 0 to 1, three decimals; estimate: a count about people rounded down to its bucket (10 below 100, 50 below 1000, 100 below 10000, then 1000)"`
-	Value  *float64 `json:"value" doc:"null: a rate without a whole, or an estimate below 10"`
+	Value  *float64 `json:"value" doc:"null: a rate without a whole, or an estimate too small to show (always below 10)"`
 }

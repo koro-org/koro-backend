@@ -86,9 +86,11 @@ func PublicEstimate(n int) Estimate {
 // Bucket rounds an audience size of at least KThreshold down to its
 // bucket: to a multiple of 10 below 100, of 50 below 1 000, of 100 below
 // 10 000 and of 1 000 above. A difference of a few students between two
-// definitions (the size of a small group) mostly vanishes in the rounding,
-// and the budget of counts per org (Targeting) keeps an attacker from
-// probing the bucket edges at scale.
+// definitions (the size of a small group) mostly vanishes in the rounding.
+// It is not the only rule a published number follows: a fresh audience count
+// is also offset (estimate.go) and budgeted per org (Targeting), and a
+// university panel's figure of a period is read off a rounded running total
+// (students.PeriodCount) before it comes here.
 func Bucket(n int) int {
 	if n < KThreshold {
 		return 0

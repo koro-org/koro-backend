@@ -19,8 +19,11 @@ func (m *MemStore) ProfileCounts(_ context.Context, universityID uuid.UUID, depa
 			continue
 		}
 		c.Total++
-		if !p.CreatedAt.Before(from) && p.CreatedAt.Before(to) {
-			c.NewInRange++
+		if p.CreatedAt.Before(from) {
+			c.Before++
+		}
+		if p.CreatedAt.Before(to) {
+			c.Until++
 		}
 		c.ByDegreeLevel[string(p.DegreeLevel)]++
 		if p.ClassYear != nil {

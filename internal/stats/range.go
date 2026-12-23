@@ -82,6 +82,20 @@ func (q RangeQuery) resolve(now time.Time, def defaultFrom) (period, error) {
 	return period{from: from, to: to}, nil
 }
 
+// wholeMonths widens p to the calendar months it touches; the month under
+// way ends today, and a last day after today stays as asked.
+func (p period) wholeMonths(today civil.Date) period {
+	from := civil.From(time.Date(p.from.Year, p.from.Month, 1, 0, 0, 0, 0, time.UTC))
+	to := civil.From(time.Date(p.to.Year, p.to.Month+1, 0, 0, 0, 0, 0, time.UTC))
+	if to.After(today) {
+		to = today
+		if p.to.After(today) {
+			to = p.to
+		}
+	}
+	return period{from: from, to: to}
+}
+
 // bounds is the period as instants: [first day 00:00, day after the last
 // 00:00) in Europe/Istanbul.
 func (p period) bounds() (time.Time, time.Time) {

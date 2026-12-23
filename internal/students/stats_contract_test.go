@@ -16,7 +16,8 @@ func TestStatsStore_Contract_Mem(t *testing.T) {
 }
 
 // statsContract is the exact counts behind a university's panel (BE-163):
-// its active profiles in total, created in a range and by degree level,
+// its active profiles in total, created before a range and before its end
+// (BE-326) and by degree level,
 // class year and department; inactive profiles and other universities'
 // are left out; a department filter (BE-190) keeps its departments'
 // profiles only. (The service suppresses the groups below 10.)
@@ -57,7 +58,7 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (students.Store, wo
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Total != 15 || c.NewInRange != 15 || c.ByDegreeLevel["bachelor"] != 12 || c.ByDegreeLevel["master"] != 3 ||
+		if c.Total != 15 || c.Before != 0 || c.Until != 15 || c.ByDegreeLevel["bachelor"] != 12 || c.ByDegreeLevel["master"] != 3 ||
 			len(c.ByDegreeLevel) != 2 || c.ByClassYear["3"] != 11 || len(c.ByClassYear) != 1 ||
 			c.ByDepartment[dept.String()] != 10 || c.ByDepartment[otherDept.String()] != 3 || len(c.ByDepartment) != 2 {
 			t.Fatalf("counts = %+v", c)
@@ -71,8 +72,11 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (students.Store, wo
 		if err != nil || both.Total != 13 || both.ByDegreeLevel["master"] != 3 {
 			t.Fatalf("two departments = %+v, %v", both, err)
 		}
-		if c, err := s.ProfileCounts(ctx, uni, nil, wideFrom, wideFrom.Add(time.Hour)); err != nil || c.NewInRange != 0 || c.Total != 15 {
-			t.Fatalf("an empty range = %+v, %v", c, err)
+		if c, err := s.ProfileCounts(ctx, uni, nil, wideFrom, wideFrom.Add(time.Hour)); err != nil || c.Before != 0 || c.Until != 0 || c.Total != 15 {
+			t.Fatalf("a range before them = %+v, %v", c, err)
+		}
+		if c, err := s.ProfileCounts(ctx, uni, []uuid.UUID{dept}, wideTo, wideTo.Add(time.Hour)); err != nil || c.Before != 10 || c.Until != 10 {
+			t.Fatalf("a range after them = %+v, %v", c, err)
 		}
 		if c, err := s.ProfileCounts(ctx, uuid.NewV7(), nil, wideFrom, wideTo); err != nil || c.Total != 0 || len(c.ByDegreeLevel) != 0 {
 			t.Fatalf("unknown university = %+v, %v", c, err)

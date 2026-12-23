@@ -267,7 +267,8 @@ func TestHome_CompanyTodosAndMetrics(t *testing.T) {
 // TestHome_UniversityTodosAndMetrics: a university's home page holds the
 // offerings of its clubs awaiting its decision and its representative's
 // claim queue, and its clubs' figures without the sensitive clubs; the
-// participants are an estimate (null below 10).
+// participants are an estimate (null below 10), read like the panel's
+// (BE-326).
 func TestHome_UniversityTodosAndMetrics(t *testing.T) {
 	t.Parallel()
 	f, svc := world(t)
@@ -293,8 +294,15 @@ func TestHome_UniversityTodosAndMetrics(t *testing.T) {
 	if h, err = svc.Home(t.Context(), persona(t, "university_rep"), authztest.ID("uni_a")); err != nil {
 		t.Fatal(err)
 	}
-	if got := metrics(h); !strings.HasSuffix(got, "participants=50") {
-		t.Fatalf("metrics = %q, want participants rounded down to 50", got)
+	if got := metrics(h); !strings.HasSuffix(got, "participants=40") {
+		t.Fatalf("metrics = %q, want participants=40", got)
+	}
+	f.earlier = map[uuid.UUID]events.EventTotals{a: {Events: 2, Registered: 13}, u: {Events: 1, Registered: 6}}
+	if h, err = svc.Home(t.Context(), persona(t, "university_rep"), authztest.ID("uni_a")); err != nil {
+		t.Fatal(err)
+	}
+	if got := metrics(h); !strings.HasSuffix(got, "club_events=3 participants=50") { // 19 → 76
+		t.Fatalf("metrics = %q, want participants=50 after 19 earlier ones", got)
 	}
 }
 

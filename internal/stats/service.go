@@ -17,6 +17,7 @@ import (
 	"koro/internal/messaging"
 	"koro/internal/orgs"
 	"koro/internal/outreach"
+	"koro/internal/platform/civil"
 	"koro/internal/platform/problem"
 	"koro/internal/students"
 )
@@ -324,10 +325,12 @@ func (s *service) University(ctx context.Context, a authz.Actor, orgID uuid.UUID
 	if err != nil {
 		return UniversityStats{}, err
 	}
-	p, err := q.resolve(s.d.Clock.Now(), lastMonths)
+	now := s.d.Clock.Now()
+	p, err := q.resolve(now, lastMonths)
 	if err != nil {
 		return UniversityStats{}, err
 	}
+	p = p.wholeMonths(civil.Today(now))
 	from, to := p.bounds()
 	uc, err := s.d.Universities.UniversityClubStats(ctx, o.ID)
 	switch {
@@ -371,11 +374,11 @@ func (s *service) University(ctx context.Context, a authz.Actor, orgID uuid.UUID
 	if out.Pending.OfferingApprovals, err = s.d.Offerings.PendingUniversityDecisions(ctx, all); err != nil {
 		return UniversityStats{}, err
 	}
-	totals, err := s.d.Events.OrgEventTotals(ctx, open, from, to)
+	activity, err := s.clubPeriodEvents(ctx, open, from, to)
 	if err != nil {
 		return UniversityStats{}, err
 	}
-	if out.Clubs, err = s.clubActivity(ctx, out.Clubs, totals); err != nil {
+	if out.Clubs, err = s.clubActivity(ctx, out.Clubs, activity); err != nil {
 		return UniversityStats{}, err
 	}
 	return out, nil
@@ -388,18 +391,63 @@ func universityStudents(st students.UniversityStudents) UniversityStudentsDTO {
 		ByDepartment: groupEstimates(st.ByDepartment), ByFaculty: groupEstimates(st.ByFaculty)}
 }
 
-// clubActivity fills the activity figures of the non-sensitive clubs.
-func (s *service) clubActivity(ctx context.Context, out UniversityClubsDTO, totals map[uuid.UUID]events.EventTotals) (UniversityClubsDTO, error) {
-	out.Items = []ClubActivityDTO{}
-	ids := make([]uuid.UUID, 0, len(totals))
-	participants := 0
-	for id, t := range totals {
-		ids = append(ids, id)
-		out.EventsInRange += t.Events
-		participants += t.Registered
+// periodEvents is the events of a university's clubs around a period: those
+// of the period, and everything before it.
+type periodEvents struct {
+	period, earlier map[uuid.UUID]events.EventTotals // by club; a club without an event is missing
+}
+
+// clubPeriodEvents reads the events of clubs that start in [from, to) and
+// those before: the one read behind the university's panel and home page.
+func (s *service) clubPeriodEvents(ctx context.Context, clubs []uuid.UUID, from, to time.Time) (periodEvents, error) {
+	period, err := s.d.Events.OrgEventTotals(ctx, clubs, from, to)
+	if err != nil {
+		return periodEvents{}, err
 	}
-	out.ActiveInRange = len(ids)
-	out.Participants = estimate(outreach.PublicEstimate(participants))
+	earlier, err := s.d.Events.OrgEventTotals(ctx, clubs, time.Time{}, from)
+	if err != nil {
+		return periodEvents{}, err
+	}
+	return periodEvents{period: period, earlier: earlier}, nil
+}
+
+// events is the number of events of the period.
+func (e periodEvents) events() int {
+	n := 0
+	for _, t := range e.period {
+		n += t.Events
+	}
+	return n
+}
+
+// participants publishes the places kept in the period's events of every
+// club, like the students of a period (students.PeriodCount).
+func (e periodEvents) participants() Estimate {
+	before, in := 0, 0
+	for _, t := range e.earlier {
+		before += t.Registered
+	}
+	for _, t := range e.period {
+		in += t.Registered
+	}
+	return estimateOf(students.PeriodCount(before, before+in))
+}
+
+// participantsOf is participants of one club.
+func (e periodEvents) participantsOf(club uuid.UUID) Estimate {
+	before := e.earlier[club].Registered
+	return estimateOf(students.PeriodCount(before, before+e.period[club].Registered))
+}
+
+// clubActivity fills the activity figures of the non-sensitive clubs.
+func (s *service) clubActivity(ctx context.Context, out UniversityClubsDTO, activity periodEvents) (UniversityClubsDTO, error) {
+	out.Items = []ClubActivityDTO{}
+	totals := activity.period
+	ids := make([]uuid.UUID, 0, len(totals))
+	for id := range totals {
+		ids = append(ids, id)
+	}
+	out.ActiveInRange, out.EventsInRange, out.Participants = len(ids), activity.events(), activity.participants()
 	slices.SortFunc(ids, func(a, b uuid.UUID) int {
 		return cmp.Or(cmp.Compare(totals[b].Events, totals[a].Events), cmp.Compare(a.String(), b.String()))
 	})
@@ -412,7 +460,7 @@ func (s *service) clubActivity(ctx context.Context, out UniversityClubsDTO, tota
 	}
 	for _, id := range ids {
 		out.Items = append(out.Items, ClubActivityDTO{OrgID: id.String(), Name: names[id].Name, Events: totals[id].Events,
-			Participants: estimate(outreach.PublicEstimate(totals[id].Registered))})
+			Participants: activity.participantsOf(id)})
 	}
 	return out, nil
 }
@@ -456,12 +504,15 @@ func estimateOf(n *int) Estimate {
 	return estimate(outreach.PublicEstimate(*n))
 }
 
-// groupEstimates rounds the groups (each at least 10) to their buckets.
+// groupEstimates rounds the groups (each at least 10) to their buckets and
+// orders them by what is published: the rounded number, largest first, then
+// the key. The order says no more than the numbers do (BE-326).
 func groupEstimates(gs []students.StudentGroup) []KeyEstimate {
 	out := make([]KeyEstimate, 0, len(gs))
 	for _, g := range gs {
 		out = append(out, KeyEstimate{Key: g.Key, Count: outreach.Bucket(g.Count)})
 	}
+	slices.SortFunc(out, func(a, b KeyEstimate) int { return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Key, b.Key)) })
 	return out
 }
 

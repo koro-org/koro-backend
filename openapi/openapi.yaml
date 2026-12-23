@@ -3789,6 +3789,7 @@ components:
           type: string
         participants:
           $ref: "#/components/schemas/AudienceCountDTO"
+          description: "Places kept in the club's events held by now, a lower bound like students.new_in_range (null: fewer than 20)"
       required:
         - org_id
         - name
@@ -8605,7 +8606,7 @@ components:
             - estimate
           type: string
         key:
-          description: "members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events that use check-in, null without such a registration; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events (sensitive clubs and events of a sensitive category left out)"
+          description: "members: active members now; registrations: places kept in the club's events held in the range; attendance_rate: checked in / registrations of those events that use check-in, null without such a registration; sponsorship_orders: orders placed on the club's offerings; posts_published: the company's posts published; contact_requests_sent: its contact requests; contact_acceptance_rate: accepted / answered (accepted, declined, expired); orders_placed: its orders; clubs: the university's clubs; active_clubs: its clubs with an event in the range; club_events: their events; participants: places kept in those events, a lower bound like getUniversityStats' (null: fewer than 20; sensitive clubs and events of a sensitive category left out)"
           enum:
             - members
             - registrations
@@ -8621,7 +8622,7 @@ components:
             - participants
           type: string
         value:
-          description: "null: a rate without a whole, or an estimate below 10"
+          description: "null: a rate without a whole, or an estimate too small to show (always below 10)"
           format: double
           type:
             - number
@@ -20695,7 +20696,7 @@ components:
           type: array
         participants:
           $ref: "#/components/schemas/AudienceCountDTO"
-          description: Places kept in the clubs' events held by now
+          description: "Places kept in the clubs' events held by now, a lower bound like students.new_in_range (null: fewer than 20)"
         total:
           description: Clubs of the university in the catalog
           format: int64
@@ -20809,6 +20810,7 @@ components:
           $ref: "#/components/schemas/UniversityPendingDTO"
         range:
           $ref: "#/components/schemas/RangeDTO"
+          description: "The period answered: the whole calendar months the asked range touches, the month under way up to today. It can be wider than the asked range; show this one"
         students:
           $ref: "#/components/schemas/UniversityStudentsDTO"
       required:
@@ -20842,7 +20844,7 @@ components:
           type: array
         new_in_range:
           $ref: "#/components/schemas/AudienceCountDTO"
-          description: Student profiles created in the range
+          description: "Active student profiles created in the range: at least count, a lower bound that can be up to 19 below the exact number before the rounding to its bucket. null: fewer than 20 (always below 10)"
         total:
           $ref: "#/components/schemas/AudienceCountDTO"
       required:
@@ -47021,7 +47023,7 @@ paths:
       x-koro-surface: org
   /api/v1/orgs/{org_id}/stats/university:
     get:
-      description: "The university's active students by degree level, class year and department (groups below 10 left out, the others rounded down to their bucket), the event density of its clubs (sensitive clubs and events of a sensitive category left out) and what waits for its decision (SR §8 Kurum). by_faculty sums the departments of each faculty. faculty_id or department_id (one of the university's, not both) narrows the students, every group again at least 10; club_id (one of its clubs) narrows the club activity, a sensitive club's staying empty; a filter that is not the university's is 422 (BE-190). Default range: the last 12 calendar months. Another kind of org is not found. The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
+      description: "The university's active students by degree level, class year and department (groups below 10 left out, the others rounded down to their bucket), the event density of its clubs (sensitive clubs and events of a sensitive category left out) and what waits for its decision (SR §8 Kurum). by_faculty sums the departments of each faculty. faculty_id or department_id (one of the university's, not both) narrows the students, every group again at least 10; club_id (one of its clubs) narrows the club activity, a sensitive club's staying empty; a filter that is not the university's is 422 (BE-190). The range is answered in whole calendar months: every month it touches, the month under way up to today; range names the days answered (BE-326). students.new_in_range and the participants are read off rounded running totals: a number is a lower bound, up to 19 below the exact one before the rounding to its bucket; null stands for fewer than 20 people and is always there below 10. Default range: the last 12 calendar months. Another kind of org is not found. The range is whole days in Europe/Istanbul (from and to inclusive, at most 366 days)."
       operationId: getUniversityStats
       parameters:
         - description: Org ID

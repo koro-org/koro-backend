@@ -45,6 +45,8 @@ type fake struct {
 	figures    []events.EventFigures
 	evStore    *events.MemStore // when set, answers EventStats and OrgEventFigures instead of events and figures (BE-295)
 	totals     map[uuid.UUID]events.EventTotals
+	earlier    map[uuid.UUID]events.EventTotals // OrgEventTotals of everything before the range
+	roster     *roster                          // when set, answers UniversityStudentStats and OrgEventTotals by day (period_test.go)
 	sales      orders.SalesStats
 	purchases  orders.PurchaseStats
 	summaries  map[uuid.UUID]events.EventSummary // EventInfo (eventDir)
@@ -192,11 +194,18 @@ func (f *fake) OrgEventFigures(ctx context.Context, ids []uuid.UUID, from, to ti
 	return slices.DeleteFunc(slices.Clone(f.figures), func(e events.EventFigures) bool { return e.Sensitive && !sensitive }), nil
 }
 
-func (f *fake) OrgEventTotals(_ context.Context, ids []uuid.UUID, _, _ time.Time) (map[uuid.UUID]events.EventTotals, error) {
+func (f *fake) OrgEventTotals(_ context.Context, ids []uuid.UUID, from, to time.Time) (map[uuid.UUID]events.EventTotals, error) {
+	if f.roster != nil {
+		return f.roster.eventTotals(ids, from, to), nil
+	}
 	f.totalsAsk = ids
+	rows := f.totals
+	if from.IsZero() {
+		rows = f.earlier
+	}
 	out := map[uuid.UUID]events.EventTotals{}
 	for _, id := range ids {
-		if t, ok := f.totals[id]; ok {
+		if t, ok := rows[id]; ok {
 			out[id] = t
 		}
 	}
@@ -239,6 +248,9 @@ func (f *fake) Usage(context.Context, uuid.UUID) ([]entitlements.FeatureUsage, e
 
 func (f *fake) UniversityStudentStats(_ context.Context, q students.StudentStatsQuery) (students.UniversityStudents, error) {
 	f.studentAsk, f.studentQ = q.UniversityID, &q
+	if f.roster != nil {
+		return f.roster.students(q), nil
+	}
 	return f.students, nil
 }
 
@@ -284,6 +296,12 @@ func (f *fake) PendingEduDocuments(ctx context.Context, a authz.Actor) (int, *ti
 // world is the fake with the matrix orgs (authztest) and the service.
 func world(t *testing.T) (*fake, stats.Service) {
 	t.Helper()
+	return worldAt(t, clock.NewFake(now))
+}
+
+// worldAt is world at clk.
+func worldAt(t *testing.T, clk clock.Clock) (*fake, stats.Service) {
+	t.Helper()
 	f := &fake{orgs: map[uuid.UUID]orgs.OrgSummary{}, clubs: map[uuid.UUID]directory.Club{}, summaries: map[uuid.UUID]events.EventSummary{},
 		structure: map[uuid.UUID]directory.UniversityStructure{}, reads: map[string]int{}}
 	for _, o := range authztest.Orgs() {
@@ -296,7 +314,7 @@ func world(t *testing.T) (*fake, stats.Service) {
 	mod, err := stats.New(stats.Deps{Orgs: f, Clubs: f, Users: f, OrgCounts: f, Content: f, Reports: f, Events: f, Sales: f, Purchases: f,
 		EventInfo: eventDir{f}, Outreach: f, Contacts: f, Packages: f, Students: f, Universities: f, Offerings: f,
 		DataRequests: f, StudentDocs: f, Suggestions: f, Payees: f, OrgOfferings: f, Pipeline: f,
-		PublicCatalog: f, KoroEvents: f, ImportedEvents: f, Clock: clock.NewFake(now), Log: obs.Discard()})
+		PublicCatalog: f, KoroEvents: f, ImportedEvents: f, Clock: clk, Log: obs.Discard()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,8 +581,9 @@ func TestCompany_ReachContactsAndPackage(t *testing.T) {
 // TestUniversity_SmallGroupsAndSensitiveClubs: student counts arrive with
 // the groups below 10 suppressed and leave rounded to their bucket; a
 // sensitive club is not asked for its events (but counts as a club and in
-// the offering queue); participants below 10 have no number; the most
-// active clubs come first with their names.
+// the offering queue); participants are read off the clubs' running totals
+// (BE-326) and have no number below 10; the most active clubs come first
+// with their names.
 func TestUniversity_SmallGroupsAndSensitiveClubs(t *testing.T) {
 	t.Parallel()
 	f, svc := world(t)
@@ -576,6 +595,7 @@ func TestUniversity_SmallGroupsAndSensitiveClubs(t *testing.T) {
 		ByDegreeLevel: []students.StudentGroup{{Key: "bachelor", Count: 1180}, {Key: "master", Count: 54}},
 		ByClassYear:   []students.StudentGroup{{Key: "3", Count: 17}}}
 	f.totals = map[uuid.UUID]events.EventTotals{a: {Events: 3, Registered: 47}, u: {Events: 5, Registered: 6}, s: {Events: 9, Registered: 90}}
+	f.earlier = map[uuid.UUID]events.EventTotals{a: {Events: 1, Registered: 5}, u: {Events: 1, Registered: 8}, s: {Events: 2, Registered: 70}}
 	f.offerings = 4
 	st, err := svc.University(t.Context(), persona(t, "university_rep"), authztest.ID("uni_a"), stats.RangeQuery{})
 	if err != nil {
@@ -591,7 +611,7 @@ func TestUniversity_SmallGroupsAndSensitiveClubs(t *testing.T) {
 		t.Fatalf("students = %+v", sd)
 	}
 	c := st.Clubs
-	if c.Total != 3 || c.Claimed != 2 || c.ActiveInRange != 2 || c.EventsInRange != 8 || *c.Participants.Count != 50 {
+	if c.Total != 3 || c.Claimed != 2 || c.ActiveInRange != 2 || c.EventsInRange != 8 || *c.Participants.Count != 40 { // 13 → 66
 		t.Fatalf("clubs = %+v", c)
 	}
 	if len(c.Items) != 2 || c.Items[0].OrgID != u.String() || c.Items[0].Name != "club_unclaimed" ||

@@ -82,6 +82,10 @@ func Register(api huma.API, svc Service) {
 			"the departments of each faculty. faculty_id or department_id (one of the university's, not both) " +
 			"narrows the students, every group again at least 10; club_id (one of its clubs) narrows the club " +
 			"activity, a sensitive club's staying empty; a filter that is not the university's is 422 (BE-190). " +
+			"The range is answered in whole calendar months: every month it touches, the month under way up to today; " +
+			"range names the days answered (BE-326). students.new_in_range and the participants are read off rounded " +
+			"running totals: a number is a lower bound, up to 19 below the exact one before the rounding to its " +
+			"bucket; null stands for fewer than 20 people and is always there below 10. " +
 			"Default range: the last 12 calendar months. Another kind of org is not found." + rangeNote,
 	}, op.Meta{Action: string(authz.StatsUniversityRead), Surface: op.SurfaceOrg, QuerySyntax: rangeSyntax}, h.university)
 

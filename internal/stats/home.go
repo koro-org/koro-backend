@@ -16,7 +16,6 @@ import (
 	"koro/internal/messaging"
 	"koro/internal/orders"
 	"koro/internal/orgs"
-	"koro/internal/outreach"
 	"koro/internal/parties"
 	"koro/internal/platform/civil"
 	"koro/internal/platform/page"
@@ -370,20 +369,15 @@ func (h *home) university(ctx context.Context) error {
 		}
 	}
 	from, to := h.p.bounds()
-	totals, err := h.s.d.Events.OrgEventTotals(ctx, open, from, to)
+	activity, err := h.s.clubPeriodEvents(ctx, open, from, to)
 	if err != nil {
 		return err
 	}
-	evs, participants := 0, 0
-	for _, t := range totals {
-		evs += t.Events
-		participants += t.Registered
-	}
 	h.count(MetricClubs, len(uc.Clubs))
-	h.count(MetricActiveClubs, len(totals))
-	h.count(MetricClubEvents, evs)
+	h.count(MetricActiveClubs, len(activity.period))
+	h.count(MetricClubEvents, activity.events())
 	var v *float64
-	if e := outreach.PublicEstimate(participants); e.Count != nil {
+	if e := activity.participants(); e.Count != nil {
 		v = new(float64(*e.Count))
 	}
 	h.metric(MetricParticipants, FormatEstimate, v)

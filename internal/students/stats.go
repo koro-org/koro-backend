@@ -1,10 +1,8 @@
 package students
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"time"
 	"uuid"
 )
@@ -18,8 +16,8 @@ import (
 // authorises its own read (stats.university.read).
 type Statistics interface {
 	// UniversityStudentStats returns the figures of q.UniversityID's
-	// active student profiles (of q.Departments when set); NewInRange
-	// counts the profiles created in [q.From, q.To).
+	// active student profiles (of q.Departments when set); NewInRange is
+	// the period [q.From, q.To) by creation (PeriodCount).
 	UniversityStudentStats(ctx context.Context, q StudentStatsQuery) (UniversityStudents, error)
 }
 
@@ -51,11 +49,11 @@ type StudentGroup struct {
 	Count int
 }
 
-// UniversityStudents are a university's student figures. Total and
-// NewInRange are nil below KThreshold; a breakdown lists only its groups
-// of at least KThreshold students (largest first, then by key), and
-// students without a class year, department or faculty are in no group of
-// that breakdown. One breakdown at a time over the students asked: the
+// UniversityStudents are a university's student figures. Total is nil below
+// KThreshold and NewInRange is a PeriodCount; a breakdown lists only its
+// groups of at least KThreshold students, in no particular order (the
+// caller orders them by the numbers it publishes), and students without a
+// class year, department or faculty are in no group of that breakdown. One breakdown at a time over the students asked: the
 // breakdowns are never crossed with each other, which would single out
 // small intersections. (A department filter narrows the students first:
 // its breakdowns are again groups of at least KThreshold students.)
@@ -71,10 +69,13 @@ type UniversityStudents struct {
 // ProfileCounts are the exact counts behind UniversityStudents; they stay
 // in the package (Statistics suppresses the groups below KThreshold).
 type ProfileCounts struct {
-	Total, NewInRange int
-	ByDegreeLevel     map[string]int
-	ByClassYear       map[string]int
-	ByDepartment      map[string]int
+	Total int
+	// Before and Until are the profiles created before the range and
+	// before its end: the running total around it.
+	Before, Until int
+	ByDegreeLevel map[string]int
+	ByClassYear   map[string]int
+	ByDepartment  map[string]int
 }
 
 // statsStore is the persistence of Statistics, part of Store, keyed by the
@@ -93,7 +94,7 @@ func (s *service) UniversityStudentStats(ctx context.Context, q StudentStatsQuer
 	if err != nil {
 		return UniversityStudents{}, fmt.Errorf("students: university stats: %w", err)
 	}
-	return UniversityStudents{Total: atLeastK(c.Total), NewInRange: atLeastK(c.NewInRange),
+	return UniversityStudents{Total: atLeastK(c.Total), NewInRange: PeriodCount(c.Before, c.Until),
 		ByDegreeLevel: groups(c.ByDegreeLevel), ByClassYear: groups(c.ByClassYear), ByDepartment: groups(c.ByDepartment),
 		ByFaculty: groups(byFaculty(c.ByDepartment, q.FacultyOf))}, nil
 }
@@ -114,6 +115,18 @@ func byFaculty(depts map[string]int, facultyOf map[uuid.UUID]uuid.UUID) map[stri
 	return out
 }
 
+// PeriodCount is the published number of people a running total gained in a
+// period, from its value before the period to its value at the end of it.
+// Both values are first rounded down to a multiple of KThreshold: every
+// period is read off the same rounded running total, so the figures of
+// different periods and of the total itself agree with each other. The
+// number is a lower bound, 1 to 2·KThreshold−1 below the exact one; a
+// period of fewer than KThreshold people never has a number (nil), one of
+// 2·KThreshold or more always has.
+func PeriodCount(before, until int) *int {
+	return atLeastK(until - until%KThreshold - (before - before%KThreshold) - KThreshold)
+}
+
 // atLeastK returns n when it reaches KThreshold, nil otherwise.
 func atLeastK(n int) *int {
 	if n < KThreshold {
@@ -122,7 +135,7 @@ func atLeastK(n int) *int {
 	return &n
 }
 
-// groups returns the groups of at least KThreshold, largest first.
+// groups returns the groups of at least KThreshold, in no particular order.
 func groups(counts map[string]int) []StudentGroup {
 	out := []StudentGroup{}
 	for k, n := range counts {
@@ -130,7 +143,6 @@ func groups(counts map[string]int) []StudentGroup {
 			out = append(out, StudentGroup{Key: k, Count: n})
 		}
 	}
-	slices.SortFunc(out, func(a, b StudentGroup) int { return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Key, b.Key)) })
 	return out
 }
 

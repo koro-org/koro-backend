@@ -307,6 +307,11 @@ func statsContract(t *testing.T, newStore func(t *testing.T) (events.Store, worl
 		if len(totals) != 1 || totals[org] != (events.EventTotals{Events: 3, Registered: 5}) {
 			t.Fatalf("totals = %+v", totals)
 		}
+		// Everything before a day (BE-326): no lower bound but the zero time.
+		totals, err = s.OrgEventTotals(ctx, []uuid.UUID{org}, time.Time{}, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), now)
+		if err != nil || len(totals) != 1 || totals[org] != (events.EventTotals{Events: 2, Registered: 1}) {
+			t.Fatalf("totals before a day = %+v, %v", totals, err)
+		}
 	})
 
 	t.Run("count events", func(t *testing.T) {

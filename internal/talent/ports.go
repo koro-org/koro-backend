@@ -46,7 +46,7 @@ type AuditLogger interface {
 // data. identity.Service satisfies it; it audits nothing for its caller
 // (the refused proof is talent's denied record, audit.ReauthFailed).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Accounts reports when accounts were created (identity, 01 §4.6; BE-085):

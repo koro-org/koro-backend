@@ -41,8 +41,8 @@ type betweenReauth struct {
 	then func(ctx context.Context) error
 }
 
-func (r *betweenReauth) Verify(ctx context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
-	proven, err := r.Service.Verify(ctx, userID, p)
+func (r *betweenReauth) Verify(ctx context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
+	proven, err := r.Service.Verify(ctx, a, p)
 	if err != nil || r.then == nil {
 		return proven, err
 	}
@@ -97,11 +97,12 @@ func TestApprovePayout_PasswordChangedBeforeTheWrite_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.w.exec(`UPDATE users SET password_hash = $2 WHERE id = $1`, b.UserID, hash)
-	// b changes the password with a session of their own (BE-320).
-	holder, credential := b, sha256.Sum256(b.UserID[:])
-	holder.SessionID, holder.Credential = uuid.NewV7(), authz.NewCredentialDigest(credential)
+	// b's one session: the password change goes on in it (BE-320), and an
+	// approval needs it open (BE-322).
+	credential := sha256.Sum256(b.UserID[:])
+	b.SessionID, b.Credential = uuid.NewV7(), authz.NewCredentialDigest(credential)
 	e.w.exec(`INSERT INTO sessions (id, user_id, token_hash, client_kind, idle_expires_at, absolute_expires_at)
-		VALUES ($1, $2, $3, 'web', now() + interval '1 hour', now() + interval '2 hours')`, holder.SessionID, holder.UserID, credential[:])
+		VALUES ($1, $2, $3, 'web', now() + interval '1 hour', now() + interval '2 hours')`, b.SessionID, b.UserID, credential[:])
 	p, err := e.svc.AdminCreatePayout(ctxOf(t, a), a, ledger.CreatePayoutInput{PayeeID: payee})
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestApprovePayout_PasswordChangedBeforeTheWrite_Postgres(t *testing.T) {
 	}
 
 	reauth.then = func(ctx context.Context) error {
-		_, err := reauth.ChangePassword(ctx, holder, identity.PasswordChange{CurrentPassword: reauthPassword, NewPassword: newPassword})
+		_, err := reauth.ChangePassword(ctx, b, identity.PasswordChange{CurrentPassword: reauthPassword, NewPassword: newPassword})
 		return err
 	}
 	if _, err := e.svc.AdminApprovePayout(ctx, b, p.ID, identity.ReauthProof{Password: reauthPassword}); !errors.Is(err, identity.ErrReauthFailed) {

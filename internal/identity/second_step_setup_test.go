@@ -449,7 +449,7 @@ func TestLockout_CodesAddUpUnderTheSMSStep(t *testing.T) {
 		"sendPhoneChangeCode":   func() error { _, err := e.svc.SendPhoneChangeCode(ctx, a, pwProof); return err },
 		"revokeMyOtherSessions": func() error { return e.svc.RevokeMyOtherSessions(ctx, a, pwProof) },
 		"another module": func() error {
-			p, err := e.svc.Verify(ctx, u.ID, pwProof)
+			p, err := e.svc.Verify(ctx, a, pwProof)
 			if err != nil {
 				return err
 			}

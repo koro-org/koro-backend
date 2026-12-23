@@ -37,7 +37,7 @@ type reauth struct {
 	calls int
 }
 
-func (r *reauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
+func (r *reauth) Verify(_ context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
@@ -45,7 +45,7 @@ func (r *reauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthPr
 	case "":
 		return audit.Proven{}, identity.ErrReauthRequired
 	case goodPassword:
-		return audittest.Accepted(userID, "password"), nil
+		return audittest.Accepted(a.UserID, "password"), nil
 	}
 	return audit.Proven{}, identity.ErrReauthFailed
 }

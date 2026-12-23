@@ -111,7 +111,7 @@ type AuditLogger interface {
 // approval (03 §6.2: ledger.payout.approve) after authz.Can and before any
 // business write. It is identity.Service (L4).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Sender is notify's Sender (L3): the payout notices are sent by the worker.

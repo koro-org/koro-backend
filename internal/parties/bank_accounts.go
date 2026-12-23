@@ -73,7 +73,7 @@ func (s *service) reauth(ctx context.Context, a authz.Actor, proof identity.Reau
 	if s.d.Reauth == nil {
 		return audit.Proven{}, ErrUnavailable
 	}
-	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	p, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
 	}

@@ -253,7 +253,7 @@ func (s *service) CreateNeutralization(ctx context.Context, a authz.Actor, userI
 	}
 	denied := audit.Event{Action: string(authz.TalentNeutralizationManage), ResourceType: authz.TypeTalentSubject,
 		ResourceID: idOrNil(userID), Metadata: map[string]any{"change": changeNeutralized}}.By(a)
-	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	proven, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return Neutralization{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
@@ -301,7 +301,7 @@ func (s *service) LiftNeutralization(ctx context.Context, a authz.Actor, id uuid
 	// neutralisation, not its subject.
 	denied := audit.Event{Action: string(authz.TalentNeutralizationManage), ResourceType: authz.TypeTalentSubject,
 		Metadata: map[string]any{"change": changeLifted, "neutralization_id": id.String()}}.By(a)
-	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	proven, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return Neutralization{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
@@ -356,7 +356,7 @@ func (s *service) ReversePoint(ctx context.Context, a authz.Actor, pointID uuid.
 	}
 	denied := audit.Event{Action: string(authz.TalentReversalCreate), ResourceType: authz.TypeTalentSubject,
 		Metadata: map[string]any{"point_event_id": pointID.String()}}.By(a)
-	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	proven, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return PointEvent{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}
@@ -474,7 +474,7 @@ func (s *service) CreateConfigVersion(ctx context.Context, a authz.Actor, in Con
 		return ConfigView{}, ErrUnavailable
 	}
 	denied := audit.Event{Action: string(authz.TalentConfigManage), ResourceType: resourceConfig}.By(a)
-	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	proven, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return ConfigView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}

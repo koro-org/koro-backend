@@ -372,6 +372,11 @@ func (m *MemStore) Session(_ context.Context, id uuid.UUID) (Session, error) {
 	return s.clone(), nil
 }
 
+// ShareLockSession implements Store (tests are single-transaction).
+func (m *MemStore) ShareLockSession(ctx context.Context, id uuid.UUID) (Session, error) {
+	return m.Session(ctx, id)
+}
+
 // TouchSession implements Store.
 func (m *MemStore) TouchSession(_ context.Context, id uuid.UUID, lastSeen, idle time.Time) error {
 	m.mu.Lock()

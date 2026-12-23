@@ -308,8 +308,26 @@ func (s gormStore) SessionByTokenHash(ctx context.Context, hash []byte) (Session
 //
 // cross-org: sessions belong to a user, not an org.
 func (s gormStore) Session(ctx context.Context, id uuid.UUID) (Session, error) {
+	return s.session(ctx, id, "")
+}
+
+// ShareLockSession implements Store.
+//
+// cross-org: sessions belong to a user, not an org.
+func (s gormStore) ShareLockSession(ctx context.Context, id uuid.UUID) (Session, error) {
+	return s.session(ctx, id, clause.LockingStrengthShare)
+}
+
+// session reads a session, its row locked with strength ("": not locked).
+//
+// cross-org: sessions belong to a user, not an org.
+func (s gormStore) session(ctx context.Context, id uuid.UUID, strength string) (Session, error) {
+	q := db.Conn(ctx, s.orm).Table("sessions").Select(sessionCols)
+	if strength != "" {
+		q = q.Clauses(clause.Locking{Strength: strength})
+	}
 	var rows []sessionRow
-	if err := db.Conn(ctx, s.orm).Table("sessions").Select(sessionCols).Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
+	if err := q.Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
 		return Session{}, fmt.Errorf("identity: session: %w", err)
 	}
 	if len(rows) == 0 {

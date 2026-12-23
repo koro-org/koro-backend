@@ -28,7 +28,7 @@ func (e *env) smsResetUser(t *testing.T, f *smsfake.Fake, email, number string) 
 	if err := e.svc.EnableSMSReset(t.Context(), a, pwProof); err != nil {
 		t.Fatal(err)
 	}
-	e.clk.Advance(identity.SMSResetWait)
+	e.advance(t, a, identity.SMSResetWait)
 	return u, a
 }
 

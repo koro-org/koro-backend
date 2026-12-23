@@ -47,8 +47,8 @@ func (failingOutbox) Add(context.Context, domainevent.Envelope) error { return e
 
 type passReauth struct{}
 
-func (passReauth) Verify(_ context.Context, userID uuid.UUID, _ consent.ReauthProof) (audit.Proven, error) {
-	return audittest.Accepted(userID, "password"), nil
+func (passReauth) Verify(_ context.Context, a authz.Actor, _ consent.ReauthProof) (audit.Proven, error) {
+	return audittest.Accepted(a.UserID, "password"), nil
 }
 
 // pgIdentity is identity over PostgreSQL with the real consent and audit
@@ -364,6 +364,8 @@ func TestRoles_FourEyesOnPostgres(t *testing.T) {
 	ctx := t.Context()
 	a := p.pgUser(t, store, "pg-a@koro.test", authz.PlatformAdmin)
 	b := p.pgUser(t, store, "pg-b@koro.test", authz.PlatformAdmin)
+	p.openSession(t, a)
+	p.openSession(t, b)
 	target := p.pgUser(t, store, "pg-target@koro.test")
 	pw := identity.ReauthProof{Password: goodPassword}
 

@@ -12,7 +12,7 @@ import (
 
 // prove is a module's helper that returns the accepted proof: fine.
 func (s *service) prove(ctx context.Context, a actor, proof reauthProof) (audit.Proven, error) {
-	p, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	p, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return audit.Proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied(a), err)
 	}

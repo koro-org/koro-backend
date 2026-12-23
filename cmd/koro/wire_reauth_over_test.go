@@ -14,38 +14,66 @@ import (
 	"koro/internal/platform/clock"
 )
 
-// changingStore is the identity store under another request that changes an
-// account right before an operation's transaction holds its row: after the
-// operation's proof was accepted (BE-277).
+// changingStore is the identity store under another request that does
+// something right before an operation's transaction holds its account: after
+// the operation's proof was accepted (BE-277).
 type changingStore struct {
 	identity.Store
 	mu   sync.Mutex
-	next func(u *identity.User)
-	held int
+	own  bool // the operation is identity's own
+	skip int
+	next func(ctx context.Context, id uuid.UUID)
+	held int // how often a transaction held the account for another module since armed
 }
 
-func (s *changingStore) arm(f func(u *identity.User)) {
+// arm changes the account the next operation of another module holds.
+func (s *changingStore) arm(change func(u *identity.User)) {
+	s.armBefore(false, func(ctx context.Context, id uuid.UUID) {
+		if u, err := s.User(ctx, id); err == nil {
+			change(&u)
+			_ = s.UpdateUser(ctx, u)
+		}
+	})
+}
+
+// armBefore runs f before the next operation of another module or, own, of
+// identity itself holds the account. An own one locks it once before, to clear
+// the failure counter with the accepted password.
+func (s *changingStore) armBefore(own bool, f func(ctx context.Context, id uuid.UUID)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.next, s.held = f, 0
+	s.own, s.skip, s.next, s.held = own, 0, f, 0
+	if own {
+		s.skip = 1
+	}
+}
+
+func (s *changingStore) before(ctx context.Context, id uuid.UUID, own bool) {
+	s.mu.Lock()
+	var f func(ctx context.Context, id uuid.UUID)
+	switch {
+	case s.next == nil || own != s.own:
+	case s.skip > 0:
+		s.skip--
+	default:
+		f, s.next = s.next, nil
+	}
+	if !own {
+		s.held++
+	}
+	s.mu.Unlock()
+	if f != nil {
+		f(ctx, id)
+	}
+}
+
+func (s *changingStore) LockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
+	s.before(ctx, id, true)
+	return s.Store.LockUser(ctx, id)
 }
 
 func (s *changingStore) ShareLockUser(ctx context.Context, id uuid.UUID) (identity.User, error) {
-	s.mu.Lock()
-	f := s.next
-	s.next = nil
-	s.held++
-	s.mu.Unlock()
-	if f != nil {
-		u, err := s.User(ctx, id)
-		if err != nil {
-			return identity.User{}, err
-		}
-		f(&u)
-		if err := s.UpdateUser(ctx, u); err != nil {
-			return identity.User{}, err
-		}
-	}
+	s.before(ctx, id, false)
 	return s.Store.ShareLockUser(ctx, id)
 }
 

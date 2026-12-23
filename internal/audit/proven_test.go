@@ -128,7 +128,7 @@ func TestProven_ChecksFirstInTheWritingTransaction(t *testing.T) {
 // nothing and answers the refusal of a refused proof, whose one denied record
 // is written after the transaction rolled back, also when the client has hung
 // up (BE-276); the Idempotency-Key is not consumed. An error of the check
-// without a verdict leaves no record.
+// without a verdict, and the 401 of an ended session (BE-322), leave no record.
 func TestProven_OverBeforeTheWrite(t *testing.T) {
 	t.Parallel()
 	changed := problem.ErrForbidden.Wrap(errors.New("fake reauth: the account changed"))
@@ -140,6 +140,7 @@ func TestProven_OverBeforeTheWrite(t *testing.T) {
 		}{
 			{"account changed", changed, 1},
 			{"account locked out", problem.ErrRateLimited, 1},
+			{"session ended", problem.ErrUnauthenticated, 0},
 			{"store down", errors.New("driver: bad connection"), 0},
 			{"request over", context.DeadlineExceeded, 0},
 		} {

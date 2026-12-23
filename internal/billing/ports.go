@@ -96,7 +96,7 @@ type AuditLogger interface {
 // billing.integration.manage (03 §6.2) after authz.Can and before any
 // write. It is identity.Service (L4).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Sealer envelope-encrypts the integration tokens and opens them for the

@@ -140,13 +140,13 @@ func TestRecompute_GormPipeline(t *testing.T) {
 // writing transaction, as identity's does (BE-277).
 type accountReauth struct{ d *db.DB }
 
-func (r accountReauth) Verify(ctx context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
-	proven, err := fakeReauth{}.Verify(ctx, userID, p)
+func (r accountReauth) Verify(ctx context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
+	proven, err := fakeReauth{}.Verify(ctx, a, p)
 	if err != nil {
 		return audit.Proven{}, err
 	}
-	return audit.NewProven(userID, proven.Kind(), func(ctx context.Context) error {
-		return db.Conn(ctx, r.d.ORM).Exec(`SELECT id FROM users WHERE id = ? FOR SHARE`, userID).Error
+	return audit.NewProven(a.UserID, proven.Kind(), func(ctx context.Context) error {
+		return db.Conn(ctx, r.d.ORM).Exec(`SELECT id FROM users WHERE id = ? FOR SHARE`, a.UserID).Error
 	}), nil
 }
 

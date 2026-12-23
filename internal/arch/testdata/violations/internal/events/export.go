@@ -14,7 +14,7 @@ var exportMeta = op.Meta{Action: "events.export.create", Reauth: true}
 
 // CreateExport returns the refusal as it came: no denied record.
 func (s *service) CreateExport(ctx context.Context, a actor, proof reauthProof) error {
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	kind, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return err
 	}
@@ -23,7 +23,7 @@ func (s *service) CreateExport(ctx context.Context, a actor, proof reauthProof) 
 
 // ExportRouted is the rule's shape: fine.
 func (s *service) ExportRouted(ctx context.Context, a actor, proof reauthProof) error {
-	kind, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	kind, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		denied := audit.Event{Action: "events.export.create", ResourceType: "event"}.By(a)
 		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
@@ -33,7 +33,7 @@ func (s *service) ExportRouted(ctx context.Context, a actor, proof reauthProof) 
 
 // ExportInit checks the proof in the if statement's init: fine.
 func (s *service) ExportInit(ctx context.Context, a actor, proof reauthProof) error {
-	if _, err := s.d.Reauth.Verify(ctx, a.UserID, proof); err != nil {
+	if _, err := s.d.Reauth.Verify(ctx, a, proof); err != nil {
 		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, audit.Event{Action: "events.export.create"}, err)
 	}
 	return nil
@@ -41,12 +41,12 @@ func (s *service) ExportInit(ctx context.Context, a actor, proof reauthProof) er
 
 // ExportDirect hands the refusal to its caller unaudited.
 func (s *service) ExportDirect(ctx context.Context, a actor, proof reauthProof) (string, error) {
-	return s.d.Reauth.Verify(ctx, a.UserID, proof)
+	return s.d.Reauth.Verify(ctx, a, proof)
 }
 
 // ExportPartly skips the record on one branch.
 func (s *service) ExportPartly(ctx context.Context, a actor, proof reauthProof) error {
-	_, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	_, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		if a.Admin {
 			return err
@@ -58,7 +58,7 @@ func (s *service) ExportPartly(ctx context.Context, a actor, proof reauthProof) 
 
 // ExportOtherErr audits another error than the proof's.
 func (s *service) ExportOtherErr(ctx context.Context, a actor, proof reauthProof) error {
-	_, verr := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	_, verr := s.d.Reauth.Verify(ctx, a, proof)
 	if verr != nil {
 		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, audit.Event{Action: "events.export.create"}, ctx.Err())
 	}
@@ -67,7 +67,7 @@ func (s *service) ExportOtherErr(ctx context.Context, a actor, proof reauthProof
 
 // ExportLater does something else between the check and its handling.
 func (s *service) ExportLater(ctx context.Context, a actor, proof reauthProof) error {
-	_, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	_, err := s.d.Reauth.Verify(ctx, a, proof)
 	s.d.Log.Info("proof checked")
 	if err != nil {
 		return audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, audit.Event{Action: "events.export.create"}, err)
@@ -77,13 +77,13 @@ func (s *service) ExportLater(ctx context.Context, a actor, proof reauthProof) e
 
 // ExportDropped drops the error.
 func (s *service) ExportDropped(ctx context.Context, a actor, proof reauthProof) {
-	_, _ = s.d.Reauth.Verify(ctx, a.UserID, proof)
+	_, _ = s.d.Reauth.Verify(ctx, a, proof)
 }
 
 // ExportClosure checks the proof in a closure and returns the refusal.
 func (s *service) ExportClosure(ctx context.Context, a actor, proof reauthProof) error {
 	return s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		_, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+		_, err := s.d.Reauth.Verify(ctx, a, proof)
 		return err
 	})
 }

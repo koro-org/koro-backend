@@ -862,7 +862,7 @@ func (s *service) AdminApprovePayout(ctx context.Context, a authz.Actor, payoutI
 		return PayoutView{}, problem.ErrUnavailable
 	}
 	denied := payoutDenied(authz.LedgerPayoutApprove, p, "").By(a)
-	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	proven, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		// A refused proof is audited as denied; overload writes nothing (03 §6.2, BE-074).
 		return PayoutView{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)

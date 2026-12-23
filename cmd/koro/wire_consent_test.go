@@ -59,11 +59,11 @@ const matrixReauthPassword = "matrix-reauth-password"
 var errTestReauth = problem.ErrForbidden.Wrap(errors.New("test reauth: wrong or missing proof"))
 
 // testReauth is the re-authentication verifier of wiring and matrix tests.
-func testReauth(_ context.Context, userID uuid.UUID, password, _ string) (audit.Proven, error) {
+func testReauth(_ context.Context, a authz.Actor, password, _ string) (audit.Proven, error) {
 	if subtle.ConstantTimeCompare([]byte(password), []byte(matrixReauthPassword)) != 1 {
 		return audit.Proven{}, errTestReauth
 	}
-	return audittest.Accepted(userID, "password"), nil
+	return audittest.Accepted(a.UserID, "password"), nil
 }
 
 // useMemStore installs the in-memory consent store used by wiring and authz

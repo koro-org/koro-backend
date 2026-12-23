@@ -480,12 +480,12 @@ const goodPassword = "dogru-parola-12345"
 // password is reauth_required, anything else reauth_failed.
 type reauth struct{}
 
-func (reauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
+func (reauth) Verify(_ context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
 	switch p.Password {
 	case "":
 		return audit.Proven{}, identity.ErrReauthRequired
 	case goodPassword:
-		return audittest.Accepted(userID, "password"), nil
+		return audittest.Accepted(a.UserID, "password"), nil
 	}
 	return audit.Proven{}, identity.ErrReauthFailed
 }

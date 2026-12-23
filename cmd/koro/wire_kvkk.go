@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"koro/internal/audit"
+	"koro/internal/authz"
 	"koro/internal/identity"
 	"koro/internal/kvkk"
 	"koro/internal/platform/config"
@@ -53,7 +54,7 @@ type kvkkWiring struct {
 	metrics kvkk.MetricsStore
 	tx      db.TxManager
 	cfg     *config.Kvkk
-	reauth  func(ctx context.Context, userID uuid.UUID, password, totpCode string) (audit.Proven, error)
+	reauth  func(ctx context.Context, a authz.Actor, password, totpCode string) (audit.Proven, error)
 
 	mod   kvkk.Module
 	svc   kvkk.Service // set by build
@@ -91,8 +92,8 @@ func (w *kvkkWiring) build(c *container) error {
 	}
 	if w.reauth == nil && c.identity.svc != nil {
 		svc := c.identity.svc
-		w.reauth = func(ctx context.Context, userID uuid.UUID, password, totpCode string) (audit.Proven, error) {
-			return svc.Verify(ctx, userID, identity.ReauthProof{Password: password, TOTPCode: totpCode})
+		w.reauth = func(ctx context.Context, a authz.Actor, password, totpCode string) (audit.Proven, error) {
+			return svc.Verify(ctx, a, identity.ReauthProof{Password: password, TOTPCode: totpCode})
 		}
 	}
 	fs := c.files.svc
@@ -145,11 +146,11 @@ func (w *kvkkWiring) routes(c *container, api huma.API) { kvkk.Register(api, w.s
 // time; nil fails closed).
 type kvkkReauth struct{ w *kvkkWiring }
 
-func (r kvkkReauth) Verify(ctx context.Context, userID uuid.UUID, p kvkk.ReauthProof) (audit.Proven, error) {
+func (r kvkkReauth) Verify(ctx context.Context, a authz.Actor, p kvkk.ReauthProof) (audit.Proven, error) {
 	if r.w.reauth == nil {
 		return audit.Proven{}, kvkk.ErrReauthUnavailable
 	}
-	return r.w.reauth(ctx, userID, p.Password, p.TOTPCode)
+	return r.w.reauth(ctx, a, p.Password, p.TOTPCode)
 }
 
 // kvkkUsers adapts identity.Users to kvkk.Users.

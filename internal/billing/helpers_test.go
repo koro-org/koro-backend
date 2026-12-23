@@ -319,14 +319,14 @@ func (f *fakeFiles) Read(_ context.Context, id uuid.UUID, _ int64) ([]byte, file
 // fakeReauth accepts reauthPassword.
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
+func (fakeReauth) Verify(_ context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
 	switch {
 	case p.Password == "" && p.TOTPCode == "":
 		return audit.Proven{}, identity.ErrReauthRequired
 	case p.Password != reauthPassword:
 		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return audittest.Accepted(userID, "password"), nil
+	return audittest.Accepted(a.UserID, "password"), nil
 }
 
 // fakeSender records the notices.

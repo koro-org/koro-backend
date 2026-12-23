@@ -110,7 +110,7 @@ type Files interface {
 // a 4xx problem (identity.reauth_required, identity.reauth_failed, 429);
 // an overloaded server answers the bare request deadline (BE-070).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof identity.ReauthProof) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof identity.ReauthProof) (audit.Proven, error)
 }
 
 // Notices is what events needs from consent (L2; 01 §4.3 Notices): the

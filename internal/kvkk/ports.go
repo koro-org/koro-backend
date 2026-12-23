@@ -43,7 +43,7 @@ func (ReauthProof) GoString() string { return "kvkk.ReauthProof([REDACTED])" }
 // dependency failed; it is returned unchanged and never audited as denied
 // (BE-072).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof ReauthProof) (audit.Proven, error)
 }
 
 // Contact is the address of a live user (identity.Users.Contact, worker

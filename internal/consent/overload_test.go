@@ -12,7 +12,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"uuid"
 
 	"koro/internal/audit"
 	"koro/internal/audit/audittest"
@@ -47,7 +46,7 @@ type overloadReauth struct {
 	over    error // the proof accepted is over by the time the operation writes (BE-277)
 }
 
-func (r *overloadReauth) Verify(ctx context.Context, userID uuid.UUID, p consent.ReauthProof) (audit.Proven, error) {
+func (r *overloadReauth) Verify(ctx context.Context, a authz.Actor, p consent.ReauthProof) (audit.Proven, error) {
 	switch {
 	case r.late.Load():
 		<-ctx.Done()
@@ -59,9 +58,9 @@ func (r *overloadReauth) Verify(ctx context.Context, userID uuid.UUID, p consent
 		return audit.Proven{}, r.fail
 	}
 	if over := r.over; over != nil {
-		return audittest.Over(userID, "password", over), nil
+		return audittest.Over(a.UserID, "password", over), nil
 	}
-	return fakeReauth{}.Verify(ctx, userID, p)
+	return fakeReauth{}.Verify(ctx, a, p)
 }
 
 // pgAudit is the audit logger over PostgreSQL: an insert with an ended

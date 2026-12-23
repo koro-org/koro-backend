@@ -31,11 +31,11 @@ var errBadProof = problem.ErrForbidden.Wrap(errors.New("fake reauth: wrong proof
 
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p consent.ReauthProof) (audit.Proven, error) {
+func (fakeReauth) Verify(_ context.Context, a authz.Actor, p consent.ReauthProof) (audit.Proven, error) {
 	if p.Password != testPassword {
 		return audit.Proven{}, errBadProof
 	}
-	return audittest.Accepted(userID, "password"), nil
+	return audittest.Accepted(a.UserID, "password"), nil
 }
 
 var proof = consent.ReauthProof{Password: testPassword}

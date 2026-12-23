@@ -657,7 +657,7 @@ func TestTOTPChange_EndsProofsOfTheOldApp(t *testing.T) {
 			return err
 		},
 		"another module": func(e *reauthEnv, a authz.Actor, p identity.ReauthProof) error {
-			proven, err := e.svc.Verify(context.Background(), a.UserID, p)
+			proven, err := e.svc.Verify(context.Background(), a, p)
 			if err != nil {
 				return err
 			}

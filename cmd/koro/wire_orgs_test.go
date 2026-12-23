@@ -21,6 +21,7 @@ import (
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/privacy"
+	"koro/internal/platform/token"
 )
 
 // useMemStore installs the in-memory orgs stores used by service,
@@ -66,7 +67,7 @@ func TestWire_OrgsProvidesDirectoryPrivacyAndOrgKind(t *testing.T) {
 // TestWire_OrgsReadsOpenCommerceAtCallTime: a check appended to
 // hooks.openCommerce after build (orders and ledger build later) blocks
 // closeOrg; the R proof is verified by identity (an account with the
-// matrix password).
+// matrix password and the actor's open session).
 func TestWire_OrgsReadsOpenCommerceAtCallTime(t *testing.T) {
 	t.Parallel()
 	c := newTestContainer(t)
@@ -82,6 +83,9 @@ func TestWire_OrgsReadsOpenCommerceAtCallTime(t *testing.T) {
 		PasswordHash: testPasswordHash(), FirstName: "Ayla", LastName: "Admin", Persona: identity.PersonaPlatform,
 		Locale: identity.LocaleTR, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertMatrixSession(ctx, c.identity.store, admin.Actor.SessionID, admin.User(), token.Hash(admin.Token), now); err != nil {
 		t.Fatal(err)
 	}
 	id, err := c.orgs.svc.Create(ctx, orgs.CreateOrg{Kind: orgs.KindCompany, Name: "Kapanan Şirket"})

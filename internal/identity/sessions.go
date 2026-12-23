@@ -615,14 +615,23 @@ func (s *service) ListMySessions(ctx context.Context, a authz.Actor, q SessionQu
 	return SessionPage{Items: items, Current: a.SessionID, More: more}, nil
 }
 
-// RevokeAll implements Sessions.
+// RevokeAll implements Sessions. It locks the account's row before the
+// sessions, as an R operation of its holder does (holdSession), so it waits
+// for one under way instead of meeting it in a deadlock. An account that does
+// not exist has no session.
 func (s *service) RevokeAll(ctx context.Context, userID uuid.UUID, reason RevokeReason) (int, error) {
 	if !reason.valid() {
 		return 0, fmt.Errorf("identity: revoke reason %q", reason)
 	}
 	var n int
 	err := s.d.Tx.WithTx(ctx, func(ctx context.Context) error {
-		var err error
+		_, err := s.users().LockUser(ctx, userID)
+		switch {
+		case isNotFound(err):
+			return nil
+		case err != nil:
+			return err
+		}
 		n, err = s.sessions().RevokeUserSessions(ctx, userID, nil, s.now(), reason)
 		return err
 	})

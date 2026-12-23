@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -43,7 +44,10 @@ func VerdictContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // Denied and Reason reauth_failed. An error without a verdict — the
 // request budget ran out before identity could check the proof
 // (BE-070/071), or a dependency failed — writes nothing; httpx answers 503
-// or 500 and logs it once (problem.IsClientError draws the line).
+// or 500 and logs it once (problem.IsClientError draws the line). Nor does
+// the 401 of a session that ended while its request was under way (BE-322):
+// the proof was right, and a request without a session leaves no record
+// anywhere; what ended the session has its own.
 //
 // The record is written in VerdictContext, so it outlives the request. One
 // that cannot be written does not change the answer: log gets "reauth
@@ -52,7 +56,7 @@ func VerdictContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // outside the business transaction: a row written in a transaction that
 // rolls back with the refused operation is lost.
 func ReauthFailed(ctx context.Context, l Logger, log *slog.Logger, denied Event, err error) error {
-	if !problem.IsClientError(err) {
+	if !problem.IsClientError(err) || errors.Is(err, problem.ErrUnauthenticated) {
 		return err
 	}
 	ctx, cancel := VerdictContext(ctx)

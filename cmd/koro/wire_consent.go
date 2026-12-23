@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"koro/internal/audit"
+	"koro/internal/authz"
 	"koro/internal/consent"
 	"koro/internal/identity"
 	"koro/internal/platform/config"
@@ -91,7 +92,7 @@ type consentWiring struct {
 	netgsmStore netgsm.Store
 	cfg         *config.Consent
 	deriver     *crypto.Deriver
-	reauth      func(ctx context.Context, userID uuid.UUID, password, totpCode string) (audit.Proven, error)
+	reauth      func(ctx context.Context, a authz.Actor, password, totpCode string) (audit.Proven, error)
 
 	termsPublished func(ctx context.Context, noticeID uuid.UUID)
 
@@ -105,11 +106,11 @@ type consentWiring struct {
 // reads it at call time (see consentWiring).
 type lateReauth struct{ w *consentWiring }
 
-func (l lateReauth) Verify(ctx context.Context, userID uuid.UUID, p consent.ReauthProof) (audit.Proven, error) {
+func (l lateReauth) Verify(ctx context.Context, a authz.Actor, p consent.ReauthProof) (audit.Proven, error) {
 	if l.w.reauth == nil {
 		return audit.Proven{}, consent.ErrReauthUnavailable
 	}
-	return l.w.reauth(ctx, userID, p.Password, p.TOTPCode)
+	return l.w.reauth(ctx, a, p.Password, p.TOTPCode)
 }
 
 // lateTermsWatcher adapts consentWiring.termsPublished to

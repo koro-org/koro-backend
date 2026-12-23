@@ -18,6 +18,7 @@ import (
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/outbox"
 	"koro/internal/platform/queue"
+	"koro/internal/platform/token"
 )
 
 // payeeNoticeIBAN is the approved account of the payee (a shared test
@@ -47,6 +48,10 @@ func newPayeeNoticeEnv(t *testing.T) *payeeNoticeEnv {
 			Persona: identity.PersonaPlatform, Locale: identity.LocaleTR, CreatedAt: now, UpdatedAt: now}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	staff, _ := authztest.Get("platform_admin")
+	if err := insertMatrixSession(ctx, c.identity.store, staff.Actor.SessionID, staff.User(), token.Hash(staff.Token), now); err != nil {
+		t.Fatal(err)
 	}
 	for name, role := range map[string]authz.PlatformRole{"platform_admin": authz.PlatformAdmin, "finance_admin": authz.PlatformFinanceAdmin,
 		"finance_admin_2": authz.PlatformFinanceAdmin} {

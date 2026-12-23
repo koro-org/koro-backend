@@ -70,14 +70,14 @@ var good = identity.ReauthProof{Password: "matrix-reauth-password"}
 // fakeReauth accepts good, refuses a missing or wrong proof.
 type fakeReauth struct{}
 
-func (fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
+func (fakeReauth) Verify(_ context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
 	switch {
 	case p == identity.ReauthProof{}:
 		return audit.Proven{}, identity.ErrReauthRequired
 	case p != good:
 		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return audittest.Accepted(userID, "password"), nil
+	return audittest.Accepted(a.UserID, "password"), nil
 }
 
 // fakeParties knows Koro's own party.

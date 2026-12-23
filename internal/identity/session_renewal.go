@@ -30,7 +30,14 @@ import (
 // does, so of two that arrive together the later one sees what the earlier
 // one did: a session that ended or was renewed meanwhile changes nothing
 // (callerSession, RotateSessionToken), and a sign-in whose factors were
-// accepted before the change opens none after it (factorState).
+// accepted before the change opens none after it (factorState). A platform
+// role change and the sign-out lock only the sessions they end.
+//
+// An R operation of any module writes only while the session of its request is
+// open (holdSession; BE-322): it holds the session's row, after the account's
+// and before any row of the module, until its transaction ends. Whoever ends
+// the session waits for the write, or the operation waits for them and writes
+// nothing.
 //
 // A request stands for its session only while the credential it came with is
 // the session's (authz.Actor.Credential; BE-314). The credential is checked
@@ -69,6 +76,26 @@ func (s *service) callerSession(ctx context.Context, a authz.Actor) (Session, er
 		return Session{}, ErrUnauthenticated
 	}
 	return sess, nil
+}
+
+// holdSession locks the session id of userID in the transaction carried by
+// ctx, whose caller holds the account's row, and refuses one that ended or
+// expired since the request was authenticated: ErrUnauthenticated, as for any
+// request without a session. The session counts, not its credential: a step-up
+// that arrives meanwhile gives the same session another one (rotateSession),
+// and the request it overtakes stays the holder's. An operation that renews or
+// ends sessions compares the credential itself (callerSession).
+func (s *service) holdSession(ctx context.Context, userID, id uuid.UUID) error {
+	sess, err := s.sessions().ShareLockSession(ctx, id)
+	switch {
+	case isNotFound(err):
+		return ErrUnauthenticated
+	case err != nil:
+		return err
+	case sess.UserID != userID || !sess.live(s.now()):
+		return ErrUnauthenticated
+	}
+	return nil
 }
 
 // rotateSession gives the session mine, as callerSession accepted it before

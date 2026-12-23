@@ -156,7 +156,7 @@ func (s *service) CreateExport(ctx context.Context, a authz.Actor, eventID uuid.
 	// nothing (03 §6.2, BE-074).
 	org := e.OrgID
 	denied := audit.Event{Action: string(authz.EventsExportCreate), ResourceType: exportAggType, OrgID: &org}.By(a)
-	proven, err := s.d.Reauth.Verify(ctx, a.UserID, proof)
+	proven, err := s.d.Reauth.Verify(ctx, a, proof)
 	if err != nil {
 		return Export{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied, err)
 	}

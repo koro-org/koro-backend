@@ -156,10 +156,12 @@ type Reauthenticator interface {
 	// ErrReauthRequired (no proof), ErrReauthFailed (wrong proof),
 	// problem.ErrRateLimited (too many failures: account lockout or the
 	// reauth class) or ErrMFAUnavailable. Failures count towards the
-	// account lockout. The operation writes through the returned proof: its
-	// transaction checks again that the account is active, has the same
-	// password and is not locked out (audit.Proven, BE-277).
-	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error)
+	// account lockout. a is the operation's actor, as the request brought it.
+	// The operation writes through the returned proof: its transaction checks
+	// again that the account is active, has the same password and is not locked
+	// out (audit.Proven, BE-277), and that a's session is still open
+	// (ErrUnauthenticated, BE-322).
+	Verify(ctx context.Context, a authz.Actor, proof ReauthProof) (audit.Proven, error)
 }
 
 // EduVerification is an active student verification (01 §4.6; BE-018).

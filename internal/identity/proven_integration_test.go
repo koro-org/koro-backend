@@ -29,13 +29,14 @@ func TestVerify_HoldsTheAccount_Postgres(t *testing.T) {
 	svc := p.build(t, nil)
 	au := audit.New(audit.Deps{Store: audit.NewGormStore(p.d.ORM), Tx: p.d.Tx, Clock: p.clk, Log: obs.Discard()}).Service
 	a := p.pgUser(t, identity.NewGormStore(p.d.ORM), "held@example.com")
+	p.openSession(t, a)
 	records := func(outcome audit.Outcome) int {
 		return p.count(t, `SELECT count(*) FROM audit_events WHERE action = $1 AND actor_user_id = $2 AND outcome = $3`,
 			string(authz.BillingIntegrationManage), a.UserID, string(outcome))
 	}
 	ev := audit.Event{Action: string(authz.BillingIntegrationManage), ResourceType: "integration"}.By(a)
 	operation := func(ctx context.Context, during func(ctx context.Context) error) error {
-		proven, err := svc.Verify(ctx, a.UserID, identity.ReauthProof{Password: goodPassword})
+		proven, err := svc.Verify(ctx, a, identity.ReauthProof{Password: goodPassword})
 		if err != nil {
 			return err
 		}
@@ -77,7 +78,7 @@ func TestVerify_HoldsTheAccount_Postgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = change.Rollback(context.WithoutCancel(t.Context())) })
-		proven, err := svc.Verify(t.Context(), a.UserID, identity.ReauthProof{Password: goodPassword})
+		proven, err := svc.Verify(t.Context(), a, identity.ReauthProof{Password: goodPassword})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

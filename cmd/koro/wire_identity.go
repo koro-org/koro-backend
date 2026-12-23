@@ -265,8 +265,8 @@ func (w *identityWiring) build(c *container) error {
 	}
 	if c.consent.reauth == nil {
 		svc := mod.Service
-		c.consent.reauth = func(ctx context.Context, userID uuid.UUID, password, totpCode string) (audit.Proven, error) {
-			return svc.Verify(ctx, userID, identity.ReauthProof{Password: password, TOTPCode: totpCode})
+		c.consent.reauth = func(ctx context.Context, a authz.Actor, password, totpCode string) (audit.Proven, error) {
+			return svc.Verify(ctx, a, identity.ReauthProof{Password: password, TOTPCode: totpCode})
 		}
 	}
 	return nil

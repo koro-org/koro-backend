@@ -158,7 +158,7 @@ func (e *reauthEnv) wrongCode(t *testing.T, secret string) string {
 // rOperation is one of identity's R operations under test.
 type rOperation struct {
 	call   func(ctx context.Context, p identity.ReauthProof) error
-	user   uuid.UUID // whose proof it is (the actor's account)
+	actor  authz.Actor // whose proof and session it is
 	wrong  func() identity.ReauthProof
 	good   func() identity.ReauthProof
 	late   func(on bool) // overloads the proof check (hasher or TOTP read)
@@ -212,6 +212,9 @@ func (e *reauthEnv) totpProof(t *testing.T, op rOperation, secret string, withPa
 //     one of an account locked out meanwhile like any proof of a locked
 //     account, and the lock stays, whether it came before the proof was
 //     accepted or before the write (BE-272);
+//   - the right proof of a request whose session ended before the write is
+//     401, like any request without a session, and leaves no record
+//     (sessionEnded; BE-322);
 //   - a wrong and a missing proof are 403 identity.reauth_failed /
 //     reauth_required and exactly one record each: the denied
 //     reauth_failed record of the operation by its actor (no second record
@@ -229,7 +232,7 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 	if rows := e.audit.rows()[n:]; len(rows) != 0 {
 		t.Fatalf("%s: %d audit records on an overload; it is no verdict on the proof: %+v", op.denied.Action, len(rows), rows)
 	}
-	if f := e.failures(t, op.user); f != 0 {
+	if f := e.failures(t, op.actor.UserID); f != 0 {
 		t.Fatalf("%s: the overload counted as a wrong proof: failed_logins=%d", op.denied.Action, f)
 	}
 
@@ -243,6 +246,9 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 	op.changed(t, e, "locked out before the proof was accepted", 0, lock, problem.ErrRateLimited)
 	if !op.writeOnly {
 		op.changed(t, e, "locked out before the write", 1, lock, problem.ErrRateLimited)
+	}
+	for name, change := range sessionEnds {
+		op.sessionEnded(t, e, name, change)
 	}
 
 	for _, refused := range []struct {
@@ -275,7 +281,7 @@ func (op rOperation) run(t *testing.T, e *reauthEnv) {
 		}
 	}
 
-	e.clk.Advance(16 * time.Minute) // the lock (1 min) and the reauth class window (15 min) are over
+	e.advance(t, op.actor, 16*time.Minute) // the lock (1 min) and the reauth class window (15 min) are over
 	n = len(e.audit.rows())
 	if err := op.call(t.Context(), op.good()); err != nil {
 		t.Fatalf("%s with the right proof after the refusals: %v", op.denied.Action, err)
@@ -306,8 +312,8 @@ var accountChanges = map[string]func(u *identity.User){
 // then put back.
 func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, skip int, change func(u *identity.User), want error) {
 	t.Helper()
-	e.clk.Advance(24 * time.Hour) // a new TOTP step (a code is accepted once) and full rate limits
-	before, err := e.store.User(t.Context(), op.user)
+	e.advance(t, op.actor, 24*time.Hour) // a new TOTP step (a code is accepted once) and full rate limits
+	before, err := e.store.User(t.Context(), op.actor.UserID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +335,7 @@ func (op rOperation) changed(t *testing.T, e *reauthEnv, name string, skip int, 
 		t.Fatalf("%s, %s meanwhile: err %v, want %v", op.denied.Action, name, err, want)
 	}
 	audittest.WantDenied(t, e.audit.rows()[n:], op.denied)
-	if u, err := e.store.User(t.Context(), op.user); err != nil || u.FailedLogins != after.FailedLogins || (u.LockedUntil == nil) != (after.LockedUntil == nil) {
+	if u, err := e.store.User(t.Context(), op.actor.UserID); err != nil || u.FailedLogins != after.FailedLogins || (u.LockedUntil == nil) != (after.LockedUntil == nil) {
 		t.Fatalf("%s, %s meanwhile: failed_logins=%d, locked until %v (%v); the proof was not wrong and lifts no lock",
 			op.denied.Action, name, u.FailedLogins, u.LockedUntil, err)
 	}
@@ -353,14 +359,14 @@ func (e *reauthEnv) phoneOperation(t *testing.T, act authz.Action, call func(ctx
 	u := e.activeUser(t, "phone@example.com")
 	_, a := e.login(t, "phone@example.com", identity.ClientMobile)
 	e.verifiedPhone(t, e.sms, a, testPhone)
-	return e.password(rOperation{user: u.ID,
+	return e.password(rOperation{actor: a,
 		call:   func(ctx context.Context, p identity.ReauthProof) error { return call(ctx, a, p) },
 		denied: deniedRow(act, u.ID, "user", &u.ID, nil)})
 }
 
 // startOperation is startTotpChange (BE-311) by a, u's session.
 func (e *reauthEnv) startOperation(u identity.User, a authz.Actor) rOperation {
-	return rOperation{user: u.ID,
+	return rOperation{actor: a,
 		call: func(ctx context.Context, p identity.ReauthProof) error {
 			_, err := e.svc.StartTOTPChange(ctx, a, p)
 			return err
@@ -379,7 +385,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"changeMyPassword", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.activeUser(t, "pw@example.com")
 			_, a := e.login(t, "pw@example.com", identity.ClientMobile)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: newPassword}))
 				},
@@ -388,7 +394,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"revokeMyOtherSessions", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.activeUser(t, "others@example.com")
 			_, a := e.login(t, "others@example.com", identity.ClientMobile)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMyOtherSessions(ctx, a, p) },
 				denied: deniedRow(authz.IdentitySessionRevokeOthers, u.ID, "user", &u.ID, nil)})
 		}},
@@ -396,20 +402,20 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			u := e.activeUser(t, "one@example.com")
 			_, a := e.login(t, "one@example.com", identity.ClientMobile)
 			id := e.foreignSession(t, u.ID, identity.ClientWeb)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMySession(ctx, a, id, p) },
 				denied: deniedRow(authz.IdentitySessionRevokeOwn, u.ID, "session", &id, nil)})
 		}},
 		{"revokeMySession MFA account", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "onemfa@example.com")
 			id := e.foreignSession(t, u.ID, identity.ClientWeb)
-			return e.totpProof(t, rOperation{user: u.ID,
+			return e.totpProof(t, rOperation{actor: a,
 				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.RevokeMySession(ctx, a, id, p) },
 				denied: deniedRow(authz.IdentitySessionRevokeOwn, u.ID, "session", &id, nil)}, secret, false)
 		}},
 		{"changeMyPassword MFA account", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "pwmfa@example.com")
-			return e.totpProof(t, rOperation{user: u.ID,
+			return e.totpProof(t, rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					return renewErr(e.svc.ChangePassword(ctx, a, identity.PasswordChange{CurrentPassword: p.Password, TOTPCode: p.TOTPCode, NewPassword: newPassword}))
 				},
@@ -418,7 +424,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"requestEmailChange", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.activeUser(t, "mail@example.com")
 			_, a := e.login(t, "mail@example.com", identity.ClientMobile)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					return e.svc.RequestEmailChange(ctx, a, "new-mail@example.com", p, "")
 				},
@@ -427,7 +433,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"enrollTotp", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.activeUser(t, "enroll@example.com")
 			_, a := e.login(t, "enroll@example.com", identity.ClientMobile)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.EnrollTOTP(ctx, a, p)
 					return err
@@ -441,7 +447,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, _, err := e.svc.ConfirmTOTP(ctx, a, totpCode(t, enr.Secret, e.clk.Now()), p, "")
 					return err
@@ -471,7 +477,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			op := e.password(rOperation{user: u.ID,
+			op := e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, _, err := e.svc.ConfirmTOTPChange(ctx, a, totpCode(t, secret, e.clk.Now()), p)
 					return err
@@ -493,13 +499,13 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		}},
 		{"disableTotp", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "disable@example.com")
-			return e.totpProof(t, rOperation{user: u.ID,
+			return e.totpProof(t, rOperation{actor: a,
 				call:   func(ctx context.Context, p identity.ReauthProof) error { return renewErr(e.svc.DisableTOTP(ctx, a, p)) },
 				denied: deniedRow(authz.IdentityMfaDisable, u.ID, "user", &u.ID, nil)}, secret, false)
 		}},
 		{"regenerateRecoveryCodes", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a, secret, _ := e.mfaUser(t, "codes@example.com")
-			return e.totpProof(t, rOperation{user: u.ID,
+			return e.totpProof(t, rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, _, err := e.svc.RegenerateRecoveryCodes(ctx, a, p)
 					return err
@@ -508,8 +514,8 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		}},
 		{"sendPhoneChangeCode", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.smsMFAUser(t, e.sms, "code@example.com", testPhone)
-			a := authz.Actor{Kind: authz.KindUser, UserID: u.ID, StudentStatus: authz.StudentNone}
-			return e.password(rOperation{user: u.ID,
+			_, a := e.login2(t, e.sms, "code@example.com")
+			return e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.SendPhoneChangeCode(ctx, a, p)
 					return err
@@ -520,7 +526,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		{"startPhoneVerification", func(t *testing.T, e *reauthEnv) rOperation {
 			u := e.activeUser(t, "number@example.com")
 			_, a := e.login(t, "number@example.com", identity.ClientMobile)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.StartPhoneVerification(ctx, a, testPhone, p, "")
 					return err
@@ -541,7 +547,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			u := e.smsMFAUser(t, e.sms, "smsoff@example.com", testPhone)
 			_, a := e.login2(t, e.sms, "smsoff@example.com")
 			secret, _ := e.enableMFA(t, a, e.changeCode(t, e.sms, a, testPhone))
-			return e.totpProof(t, rOperation{user: u.ID,
+			return e.totpProof(t, rOperation{actor: a,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					return renewErr(e.svc.DisableSMSMFA(ctx, a, p, ""))
 				},
@@ -552,7 +558,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 		}},
 		{"disableSmsPasswordReset", func(t *testing.T, e *reauthEnv) rOperation {
 			u, a := e.smsResetUser(t, e.sms, "resetoff@example.com", testPhone)
-			return e.password(rOperation{user: u.ID,
+			return e.password(rOperation{actor: a,
 				call:   func(ctx context.Context, p identity.ReauthProof) error { return e.svc.DisableSMSReset(ctx, a, p) },
 				denied: deniedRow(authz.IdentitySmsResetDisable, u.ID, "user", &u.ID, nil)})
 		}},
@@ -560,7 +566,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			s := &staffEnv{env: e.env}
 			admin := s.admin(t, "admin-a@koro.test")
 			target := e.activeUser(t, "target@example.com")
-			return e.password(rOperation{user: admin.UserID,
+			return e.password(rOperation{actor: admin,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.ResetUserMFA(ctx, admin, target.ID, reason, p)
 					return err
@@ -571,7 +577,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			s := &staffEnv{env: e.env}
 			admin := s.admin(t, "admin-a@koro.test")
 			target := e.activeUser(t, "target@example.com")
-			return e.password(rOperation{user: admin.UserID,
+			return e.password(rOperation{actor: admin,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.GrantPlatformRole(ctx, admin, identity.RoleGrant{UserID: target.ID, Role: authz.PlatformModerator,
 						Reason: "needs the role for the pilot", Proof: p})
@@ -587,7 +593,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			if err != nil || ra.Status != identity.RolePending {
 				t.Fatalf("request: %+v %v", ra, err)
 			}
-			return e.password(rOperation{user: b.UserID,
+			return e.password(rOperation{actor: b,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.ApprovePlatformRole(ctx, b, ra.ID, p)
 					return err
@@ -602,7 +608,7 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 			if err != nil || ra.Status != identity.RoleActive {
 				t.Fatalf("grant: %+v %v", ra, err)
 			}
-			return e.password(rOperation{user: admin.UserID,
+			return e.password(rOperation{actor: admin,
 				call: func(ctx context.Context, p identity.ReauthProof) error {
 					_, err := e.svc.RevokePlatformRole(ctx, admin, ra.ID, "no longer needed for the pilot", p)
 					return err
@@ -626,34 +632,38 @@ func TestReauthDenied_EveryIdentityROperation(t *testing.T) {
 // and the write ends the operation like a refused proof (rOperation.run).
 func TestVerify_ProofOverBeforeTheWrite(t *testing.T) {
 	t.Parallel()
-	const act = authz.PaymentsRefundApprove
-	operation := func(e *reauthEnv, user uuid.UUID) rOperation {
-		a := authz.Actor{Kind: authz.KindUser, UserID: user}
-		ev := audit.Event{Action: string(act), ResourceType: authz.TypeRefund}.By(a)
-		return rOperation{user: user, denied: deniedRow(act, user, authz.TypeRefund, nil, nil),
-			call: func(ctx context.Context, p identity.ReauthProof) error {
-				proven, err := e.svc.Verify(ctx, user, p)
-				if err != nil {
-					return audit.ReauthFailed(ctx, e.audit, nil, ev, err)
-				}
-				return proven.DeniedAs(e.audit, nil, ev).WithTx(ctx, db.NopTx{}, func(ctx context.Context) error {
-					ok := ev
-					ok.Outcome, ok.Metadata = audit.Success, map[string]any{audit.MetaReauth: proven.Kind()}
-					return e.audit.Log(ctx, ok)
-				})
-			}}
-	}
 	t.Run("password account", func(t *testing.T) {
 		t.Parallel()
 		e := newReauthEnv(t)
-		e.password(operation(e, e.activeUser(t, "port@example.com").ID)).run(t, e)
+		e.activeUser(t, "port@example.com")
+		_, a := e.login(t, "port@example.com", identity.ClientMobile)
+		e.password(e.portOperation(a)).run(t, e)
 	})
 	t.Run("MFA account", func(t *testing.T) {
 		t.Parallel()
 		e := newReauthEnv(t)
-		u, _, secret, _ := e.mfaUser(t, "portmfa@example.com")
-		e.totpProof(t, operation(e, u.ID), secret, false).run(t, e)
+		_, a, secret, _ := e.mfaUser(t, "portmfa@example.com")
+		e.totpProof(t, e.portOperation(a), secret, false).run(t, e)
 	})
+}
+
+// portOperation is an R operation of another module by a: the proof through
+// identity's Verify and the write, one audit record, through audit.Proven.
+func (e *reauthEnv) portOperation(a authz.Actor) rOperation {
+	const act = authz.PaymentsRefundApprove
+	ev := audit.Event{Action: string(act), ResourceType: authz.TypeRefund}.By(a)
+	return rOperation{actor: a, denied: deniedRow(act, a.UserID, authz.TypeRefund, nil, nil),
+		call: func(ctx context.Context, p identity.ReauthProof) error {
+			proven, err := e.svc.Verify(ctx, a, p)
+			if err != nil {
+				return audit.ReauthFailed(ctx, e.audit, nil, ev, err)
+			}
+			return proven.DeniedAs(e.audit, nil, ev).WithTx(ctx, db.NopTx{}, func(ctx context.Context) error {
+				ok := ev
+				ok.Outcome, ok.Metadata = audit.Success, map[string]any{audit.MetaReauth: proven.Kind()}
+				return e.audit.Log(ctx, ok)
+			})
+		}}
 }
 
 // TestReauthVerify_PortAuditsNothing_CallerWritesTheOneRecord: identity's
@@ -685,7 +695,7 @@ func TestReauthVerify_PortAuditsNothing_CallerWritesTheOneRecord(t *testing.T) {
 		denied := audit.Event{Action: string(authz.PaymentsCollectionAccountCreate), ResourceType: authz.TypeCollectionAccount}.
 			By(authz.Actor{Kind: authz.KindUser, UserID: acct.id})
 		module := func(p identity.ReauthProof) error {
-			_, err := e.svc.Verify(t.Context(), acct.id, p)
+			_, err := e.svc.Verify(t.Context(), authz.Actor{Kind: authz.KindUser, UserID: acct.id}, p)
 			if err != nil {
 				return audit.ReauthFailed(t.Context(), e.audit, nil, denied, err)
 			}
@@ -702,7 +712,7 @@ func TestReauthVerify_PortAuditsNothing_CallerWritesTheOneRecord(t *testing.T) {
 			{acct.right(), problem.ErrRateLimited},
 		} {
 			n := len(e.audit.rows())
-			_, err := e.svc.Verify(t.Context(), acct.id, step.proof)
+			_, err := e.svc.Verify(t.Context(), authz.Actor{Kind: authz.KindUser, UserID: acct.id}, step.proof)
 			if !errors.Is(err, step.want) {
 				t.Fatalf("%s Verify %d: err %v, want %v", acct.name, i+1, err, step.want)
 			}

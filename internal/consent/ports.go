@@ -5,6 +5,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/authz"
 )
 
 // AuditLogger is what consent needs from audit (L1): every write and the
@@ -39,7 +40,7 @@ func (ReauthProof) GoString() string { return "consent.ReauthProof([REDACTED])" 
 // context ended before the check (overload, BE-070), or a dependency
 // failed; it is returned unchanged and never audited as denied (BE-072).
 type Reauthenticator interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof ReauthProof) (audit.Proven, error)
 }
 
 // TermsWatcher hears of a new terms of use version (BE-124): identity tells

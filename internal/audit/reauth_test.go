@@ -48,7 +48,7 @@ func (l *recordingLogger) Log(ctx context.Context, e audit.Event) error {
 // record with outcome denied and reason reauth_failed — whatever the
 // caller set there — and keeps its action, resource, org and actor; an
 // error without a verdict (the request budget ran out, a dependency down,
-// a bare store error) writes nothing. The error always comes back as it
+// a bare store error, a session that ended meanwhile: BE-322) writes nothing. The error always comes back as it
 // was, so httpx answers the same status.
 func TestReauthFailed_OnlyVerdictsAreDenied(t *testing.T) {
 	t.Parallel()
@@ -63,6 +63,8 @@ func TestReauthFailed_OnlyVerdictsAreDenied(t *testing.T) {
 		{"wrong proof 403", wrong, true},
 		{"wrapped wrong proof 403", fmt.Errorf("payments: %w", wrong), true},
 		{"locked out 429", problem.ErrRateLimited, true},
+		{"session ended 401", problem.ErrUnauthenticated, false},
+		{"wrapped session ended 401", fmt.Errorf("payments: %w", problem.ErrUnauthenticated), false},
 		{"request budget ran out", context.DeadlineExceeded, false},
 		{"budget ran out in a store call", fmt.Errorf("identity: totp: %w", context.DeadlineExceeded), false},
 		{"request cancelled", context.Canceled, false},

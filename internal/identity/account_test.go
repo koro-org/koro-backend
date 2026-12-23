@@ -175,9 +175,9 @@ func TestChangePassword_ReauthWrong_403AndRateLimited(t *testing.T) {
 	}
 	// The consent hook (Verify) counts towards the same lockout.
 	for range 5 {
-		_, _ = e.svc.Verify(ctx, a.UserID, identity.ReauthProof{Password: "still-wrong-123"})
+		_, _ = e.svc.Verify(ctx, a, identity.ReauthProof{Password: "still-wrong-123"})
 	}
-	_, err = e.svc.Verify(ctx, a.UserID, identity.ReauthProof{Password: "Yeni-Ve-Uzun-Parola-4821"})
+	_, err = e.svc.Verify(ctx, a, identity.ReauthProof{Password: "Yeni-Ve-Uzun-Parola-4821"})
 	problemtest.WantErr(t, err, problem.ErrRateLimited)
 }
 

@@ -111,6 +111,11 @@ func TestSetPassword_ClosesEveryResetProof(t *testing.T) {
 			if err := e.svc.ConfirmPasswordReset(ctx, authz.Anonymous(), link(email), fromProof); err != nil {
 				t.Fatalf("a link asked for after the change: %v", err)
 			}
+			res, err := e.svc.CreateSession(ctx, authz.Anonymous(), identity.Login{Email: email, Password: fromProof})
+			if err != nil {
+				t.Fatalf("login after the link: %v", err)
+			}
+			a.SessionID = res.Session.ID // the earlier session ended with the password
 			if err := e.svc.ConfirmEmailChange(ctx, authz.Anonymous(), moveTo(a, "again-"+email, fromProof)); err != nil {
 				t.Fatalf("an address change asked for after the change: %v", err)
 			}

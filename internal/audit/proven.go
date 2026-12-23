@@ -15,19 +15,21 @@ import (
 // what identity's Verify hands to the module that asked for it. The proof is
 // checked before the operation's transaction (argon2id must hold no row), so
 // it can be over when the operation writes: the password was reset, the
-// account suspended or locked out meanwhile. Proven therefore carries
-// identity's second check, and an operation writes with it only through
-// WithTx or DoProven, which run that check first in the writing transaction
-// (BE-277; identity's own operations since BE-269). It is opaque to the
-// module: the kind for the audit record is all it can read.
+// account suspended or locked out, or the session of the request ended,
+// meanwhile (BE-322). Proven therefore carries identity's second check, and an
+// operation writes with it only through WithTx or DoProven, which run that
+// check first in the writing transaction (BE-277; identity's own operations
+// since BE-269). It is opaque to the module: the kind for the audit record is
+// all it can read.
 //
-// Lock order: the check holds the actor's account row FOR SHARE until the
-// end of the transaction, before any row of the module. Whoever ends a proof
-// (a new password, a suspension, the lockout) updates that row and so waits
-// for the write, or the check waits for them and sees it. FOR SHARE rather
-// than FOR UPDATE: the operations of one actor do not wait for each other,
-// and a foreign key to the account (created_by, approved_by) that another
-// transaction checks while it holds a row of the module does not wait here.
+// Lock order: the check holds the actor's account row and then the session's
+// FOR SHARE until the end of the transaction, before any row of the module.
+// Whoever ends a proof (a new password, a suspension, the lockout) or the
+// session updates one of them and so waits for the write, or the check waits
+// for them and sees it. FOR SHARE rather than FOR UPDATE: the operations of
+// one actor do not wait for each other, and a foreign key to the account
+// (created_by, approved_by) that another transaction checks while it holds a
+// row of the module does not wait here.
 //
 // The zero value is no proof and writes nothing (errUnproven).
 type Proven struct {
@@ -55,8 +57,9 @@ var (
 
 // NewProven is the accepted proof of kind (MetaReauth) of the account
 // userID. check runs in the writing transaction: it locks the account
-// and returns the refusal (a 4xx problem, as a refused proof's) when the
-// proof is over. Only identity and test verifiers call it (internal/arch).
+// and the session and returns the refusal (a 4xx problem, as a refused
+// proof's; 401 of an ended session) when the proof is over. Only identity and
+// test verifiers call it (internal/arch).
 func NewProven(userID uuid.UUID, kind string, check func(ctx context.Context) error) Proven {
 	return Proven{userID: userID, kind: kind, check: check}
 }
@@ -91,7 +94,8 @@ func (p Proven) DeniedAs(l Logger, log *slog.Logger, denied Event) Proven {
 // writes nothing: the answer is the refusal of a refused proof (403
 // identity.reauth_failed; 429 of a locked account) and, once the transaction
 // has rolled back, its one denied record. An error of the check without a
-// verdict comes back unrecorded (ReauthFailed).
+// verdict, and the 401 of an ended session, come back unrecorded
+// (ReauthFailed).
 func (p Proven) WithTx(ctx context.Context, tx db.Transactor, fn func(ctx context.Context) error) error {
 	return p.run(ctx, func(check func(context.Context) error) error {
 		return tx.WithTx(ctx, func(ctx context.Context) error {

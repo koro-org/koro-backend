@@ -68,18 +68,18 @@ const (
 // the returned proof, which is checked again in its transaction like
 // identity's own (whileProven; BE-277). It only reads the account, so it
 // shares the row's lock (audit.Proven).
-func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProof) (audit.Proven, error) {
-	p, err := s.verify(ctx, userID, proof, proofOfAccount)
+func (s *service) Verify(ctx context.Context, a authz.Actor, proof ReauthProof) (audit.Proven, error) {
+	p, err := s.verify(ctx, a, proof, proofOfAccount)
 	if err != nil {
 		return audit.Proven{}, err
 	}
 	return audit.NewProven(p.account.ID, p.kind, func(ctx context.Context) error {
-		_, err := s.holdProven(ctx, p.account, p.totp, s.users().ShareLockUser)
+		_, err := s.holdProven(ctx, p.account, p.totp, p.session, s.users().ShareLockUser)
 		return err
 	}), nil
 }
 
-// verify checks a re-authentication proof of userID against rule. It audits
+// verify checks a's re-authentication proof against rule. It audits
 // nothing: identity's own R operations hand a failure to audit.ReauthFailed
 // (reauth), the other modules do the same with Verify's (BE-075).
 //
@@ -87,8 +87,8 @@ func (s *service) Verify(ctx context.Context, userID uuid.UUID, proof ReauthProo
 // compared, and a wrong one is the same refusal and the same single failure
 // whichever it was. Only a proof that is right as a whole clears the lockout
 // counter (clearsFailures), and only then is its TOTP code used up.
-func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProof, rule proofRule) (proven, error) {
-	u, err := s.users().User(ctx, userID)
+func (s *service) verify(ctx context.Context, a authz.Actor, proof ReauthProof, rule proofRule) (proven, error) {
+	u, err := s.users().User(ctx, a.UserID)
 	switch {
 	case isNotFound(err):
 		return proven{}, ErrReauthFailed
@@ -111,7 +111,7 @@ func (s *service) verify(ctx context.Context, userID uuid.UUID, proof ReauthProo
 			return proven{}, err
 		}
 	}
-	p, right := proven{account: u, kind: proofPassword}, true
+	p, right := proven{account: u, session: a.SessionID, kind: proofPassword}, true
 	if byPassword {
 		if right, err = s.passwordMatches(ctx, u, proof.Password); err != nil {
 			return proven{}, err
@@ -155,11 +155,13 @@ func (s *service) clearsFailures(ctx context.Context, u User, byCode bool) (bool
 }
 
 // proven is an accepted re-authentication proof: the account as it was read
-// for the check, the proof's kind (metadata.reauth) and the operation's
-// denied record (reauthDenied). It stands for that account only: the
-// operation writes through whileProven.
+// for the check, the session the request came with, the proof's kind
+// (metadata.reauth) and the operation's denied record (reauthDenied). It
+// stands for that account and that session only: the operation writes through
+// whileProven.
 type proven struct {
 	account  User
+	session  uuid.UUID
 	kind     string
 	denied   audit.Event
 	clears   bool   // the proof clears the lockout counter (clearsFailures)
@@ -180,7 +182,7 @@ func (s *service) reauth(ctx context.Context, a authz.Actor, proof ReauthProof, 
 
 // reauthWith is reauth of another rule.
 func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthProof, rule proofRule, denied audit.Event) (proven, error) {
-	p, err := s.verify(ctx, a.UserID, proof, rule)
+	p, err := s.verify(ctx, a, proof, rule)
 	if err != nil {
 		return proven{}, audit.ReauthFailed(ctx, s.d.Audit, s.d.Log, denied.By(a), err)
 	}
@@ -196,16 +198,18 @@ func (s *service) reauthWith(ctx context.Context, a authz.Actor, proof ReauthPro
 // answer is a refused proof's, 403 identity.reauth_failed with the
 // operation's denied record; when it was locked out since, a locked
 // account's, 429 with the same record. It is no wrong proof: the lockout
-// does not count it. The recovery code of p is spent here, so of two requests
-// with one code the second is refused the same way, and a write that fails
-// leaves the code unused. write gets the locked account; the account comes
-// first in the lock order of every R operation (closeResetProofs).
+// does not count it. When the session of the request ended since, the answer
+// is 401 without a record (holdSession; BE-322). The recovery code of p is
+// spent here, so of two requests with one code the second is refused the same
+// way, and a write that fails leaves the code unused. write gets the locked
+// account; the account comes first in the lock order of every R operation
+// (closeResetProofs).
 func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Context, func(context.Context) error) error,
 	write func(ctx context.Context, cur User) error) error {
 	var cur User
 	held := audit.NewProven(p.account.ID, p.kind, func(ctx context.Context) error {
 		var err error
-		if cur, err = s.holdProven(ctx, p.account, p.totp, s.users().LockUser); err != nil || p.recovery == nil {
+		if cur, err = s.holdProven(ctx, p.account, p.totp, p.session, s.users().LockUser); err != nil || p.recovery == nil {
 			return err
 		}
 		spent, err := s.mfa().UseRecoveryCode(ctx, cur.ID, p.recovery, s.now())
@@ -222,8 +226,12 @@ func (s *service) whileProven(ctx context.Context, p proven, tx func(context.Con
 // returns it as it is now. A proof that is over is refused like a wrong one,
 // or like any proof of a locked account (stillProven). So is a code of a TOTP
 // (since: proven.totp; 0: no code was given) that is not the account's any
-// more: another authenticator took its place meanwhile (BE-311).
-func (s *service) holdProven(ctx context.Context, read User, since int64, lock func(context.Context, uuid.UUID) (User, error)) (User, error) {
+// more: another authenticator took its place meanwhile (BE-311). A proof that
+// still holds needs the session it came with as well (proven.session;
+// holdSession, BE-322). This is the one second check of every R operation,
+// identity's own and the other modules'.
+func (s *service) holdProven(ctx context.Context, read User, since int64, session uuid.UUID,
+	lock func(context.Context, uuid.UUID) (User, error)) (User, error) {
 	cur, err := s.stillProven(ctx, read, lock)
 	switch {
 	case errors.Is(err, errAccountChanged):
@@ -241,6 +249,9 @@ func (s *service) holdProven(ctx context.Context, read User, since int64, lock f
 		if t.since() != since {
 			return User{}, ErrReauthFailed
 		}
+	}
+	if err := s.holdSession(ctx, cur.ID, session); err != nil {
+		return User{}, err
 	}
 	return cur, nil
 }

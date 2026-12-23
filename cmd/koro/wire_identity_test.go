@@ -195,10 +195,10 @@ func TestWire_IdentityBindsActorsAndReauth(t *testing.T) {
 		t.Fatalf("platformAdmins = %v, %v", admins, err)
 	}
 	// The bound verifier is identity's: a user without a password fails it.
-	if _, err := c.consent.reauth(t.Context(), uuid.NewV7(), "nope", ""); !errors.Is(err, identity.ErrReauthFailed) {
+	if _, err := c.consent.reauth(t.Context(), authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7()}, "nope", ""); !errors.Is(err, identity.ErrReauthFailed) {
 		t.Fatalf("reauth of an unknown user = %v, want identity.reauth_failed", err)
 	}
-	if _, err := c.consent.reauth(t.Context(), uuid.NewV7(), "", ""); !errors.Is(err, identity.ErrReauthFailed) {
+	if _, err := c.consent.reauth(t.Context(), authz.Actor{Kind: authz.KindUser, UserID: uuid.NewV7()}, "", ""); !errors.Is(err, identity.ErrReauthFailed) {
 		t.Fatalf("reauth without proof = %v", err)
 	}
 }

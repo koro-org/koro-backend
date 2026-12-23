@@ -17,6 +17,12 @@ type sessionStore interface {
 	SessionByTokenHash(ctx context.Context, hash []byte) (s Session, found bool, err error)
 	// Session returns a session or ErrNotFound.
 	Session(ctx context.Context, id uuid.UUID) (Session, error)
+	// ShareLockSession returns a session with the row held against every
+	// change of it for the rest of the transaction (SELECT … FOR SHARE), or
+	// ErrNotFound: an R operation writes while its session is open
+	// (holdSession). In a SERIALIZABLE transaction a session that changed since
+	// the snapshot is a serialization failure, which runs it again.
+	ShareLockSession(ctx context.Context, id uuid.UUID) (Session, error)
 	// TouchSession slides an unrevoked session: last_seen_at and
 	// idle_expires_at (never past absolute_expires_at).
 	TouchSession(ctx context.Context, id uuid.UUID, lastSeen, idleExpires time.Time) error

@@ -105,9 +105,9 @@ type fakeReauth struct {
 	calls []uuid.UUID
 }
 
-func (f *fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.ReauthProof) (audit.Proven, error) {
+func (f *fakeReauth) Verify(_ context.Context, a authz.Actor, p identity.ReauthProof) (audit.Proven, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, userID)
+	f.calls = append(f.calls, a.UserID)
 	f.mu.Unlock()
 	switch {
 	case p.Password == "" && p.TOTPCode == "":
@@ -115,7 +115,7 @@ func (f *fakeReauth) Verify(_ context.Context, userID uuid.UUID, p identity.Reau
 	case p.Password != reauthPassword:
 		return audit.Proven{}, identity.ErrReauthFailed
 	}
-	return audittest.Accepted(userID, "password"), nil
+	return audittest.Accepted(a.UserID, "password"), nil
 }
 
 func proof() identity.ReauthProof { return identity.ReauthProof{Password: reauthPassword} }

@@ -21,6 +21,7 @@ import (
 	"uuid"
 
 	"koro/internal/audit"
+	"koro/internal/authz"
 	"koro/internal/platform/db"
 	"koro/internal/platform/httpx"
 	"koro/internal/platform/problem"
@@ -51,7 +52,7 @@ type Row struct {
 
 // Verifier is a module's re-authentication port (identity's Verify).
 type Verifier[P any] interface {
-	Verify(ctx context.Context, userID uuid.UUID, proof P) (audit.Proven, error)
+	Verify(ctx context.Context, a authz.Actor, proof P) (audit.Proven, error)
 }
 
 // Accepted is the proof of kind of userID a test verifier accepts: still good
@@ -59,8 +60,8 @@ type Verifier[P any] interface {
 func Accepted(userID uuid.UUID, kind string) audit.Proven { return Over(userID, kind, nil) }
 
 // Over is an accepted proof whose check in the writing transaction answers
-// err: what identity answers when the account changed or was locked out
-// meanwhile (BE-277).
+// err: what identity answers when the account changed or was locked out, or
+// the session ended, meanwhile (BE-277, BE-322).
 func Over(userID uuid.UUID, kind string, err error) audit.Proven {
 	return audit.NewProven(userID, kind, func(ctx context.Context) error {
 		if !db.InTx(ctx) {
@@ -83,22 +84,23 @@ type LateReauth[P any] struct {
 }
 
 // Verify implements the module's Reauthenticator.
-func (r *LateReauth[P]) Verify(ctx context.Context, userID uuid.UUID, proof P) (audit.Proven, error) {
+func (r *LateReauth[P]) Verify(ctx context.Context, a authz.Actor, proof P) (audit.Proven, error) {
 	if r.late.Load() {
 		<-ctx.Done()
 		return audit.Proven{}, ctx.Err()
 	}
-	p, err := r.Next.Verify(ctx, userID, proof)
+	p, err := r.Next.Verify(ctx, a, proof)
 	if over := r.over.Load(); err == nil && over != nil {
-		return Over(userID, p.Kind(), *over), nil
+		return Over(a.UserID, p.Kind(), *over), nil
 	}
 	return p, err
 }
 
 // SetOver makes the check of every proof accepted from now on, in the
 // transaction that writes, answer err as identity does when the account
-// changed or was locked out meanwhile (BE-277; identity's
-// TestVerify_ProofOverBeforeTheWrite pins that answer). nil: good again.
+// changed or was locked out, or the session ended, meanwhile (BE-277, BE-322;
+// identity's TestVerify_ProofOverBeforeTheWrite and
+// TestVerify_SessionOverBeforeTheWrite pin the answers). nil: good again.
 func (r *LateReauth[P]) SetOver(err error) {
 	if err == nil {
 		r.over.Store(nil)
@@ -138,7 +140,8 @@ type ReauthCase[P any] struct {
 //   - the right proof of an account that changed or was locked out before
 //     the operation wrote is refused in the writing transaction (WrongErr,
 //     429) with the same one denied record, and a check without a verdict
-//     leaves none (BE-277);
+//     leaves none (BE-277), nor does the 401 of a session that ended
+//     meanwhile (BE-322);
 //   - the right proof afterwards goes through with one success record that
 //     names the proof's kind: the refusals and the overload changed nothing.
 func (c ReauthCase[P]) Run(t *testing.T) {
@@ -175,15 +178,19 @@ func (c ReauthCase[P]) Run(t *testing.T) {
 		WantDenied(t, c.Rows()[n:], c.Denied)
 	}
 	n = len(c.Rows())
-	down := errors.New("identity: user: driver: bad connection")
-	c.Late.SetOver(down)
-	if err := c.Call(t.Context(), c.Good); !errors.Is(err, down) {
-		t.Fatalf("%s, store down at the write: err %v, want %v", c.Denied.Action, err, down)
+	for name, over := range map[string]error{
+		"store down at the write":        errors.New("identity: user: driver: bad connection"),
+		"session ended before the write": problem.ErrUnauthenticated,
+	} {
+		c.Late.SetOver(over)
+		if err := c.Call(t.Context(), c.Good); !errors.Is(err, over) {
+			t.Fatalf("%s, %s: err %v, want %v", c.Denied.Action, name, err, over)
+		}
+		if rows := c.Rows()[n:]; len(rows) != 0 {
+			t.Fatalf("%s, %s: %d audit rows for a check without a verdict on the proof: %+v", c.Denied.Action, name, len(rows), rows)
+		}
 	}
 	c.Late.SetOver(nil)
-	if rows := c.Rows()[n:]; len(rows) != 0 {
-		t.Fatalf("%s: %d audit rows for a check without a verdict: %+v", c.Denied.Action, len(rows), rows)
-	}
 
 	if err := c.Call(t.Context(), c.Good); err != nil {
 		t.Fatalf("%s with the right proof after the refusals: %v", c.Denied.Action, err)

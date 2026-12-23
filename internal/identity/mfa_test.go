@@ -408,7 +408,7 @@ func TestReauth_TOTPPathForMFAUsers(t *testing.T) {
 		t.Fatalf("audit reauth kind: %+v", ev)
 	}
 	// The consent verifier (06 H-42) takes the same path.
-	proven, err := e.svc.Verify(ctx, u.ID, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
+	proven, err := e.svc.Verify(ctx, a, identity.ReauthProof{TOTPCode: e.nextCode(t, secret)})
 	if err != nil || proven.Kind() != "totp" {
 		t.Fatalf("Verify = %q, %v", proven.Kind(), err)
 	}

@@ -219,7 +219,7 @@ func TestPasswordPaths_PastRequestDeadline_503NoLockout(t *testing.T) {
 			}},
 		{name: "reauth hook of other modules", late: "verify", action: authz.IdentityPasswordChange,
 			call: func(t *testing.T, o *overload) error {
-				_, err := o.svc.Verify(request(t), o.u.ID, identity.ReauthProof{Password: goodPassword})
+				_, err := o.svc.Verify(request(t), o.a, identity.ReauthProof{Password: goodPassword})
 				return err
 			}},
 		{name: "requestEmailChange reauth", late: "verify", action: authz.IdentityEmailChangeRequest,

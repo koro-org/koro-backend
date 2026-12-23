@@ -3,6 +3,7 @@ package identity_test
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -247,6 +248,19 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		if !got.IdleExpiresAt.Equal(a.AbsoluteExpiresAt) || !got.LastSeenAt.Equal(contractBase.Add(30*time.Minute)) {
 			t.Fatalf("touched = %+v", got)
 		}
+		// ShareLockSession reads the row Session does, an ended one too.
+		for _, id := range []uuid.UUID{a.ID, b.ID} {
+			want, err := s.Session(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.ShareLockSession(ctx, id); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("ShareLockSession = %+v, %v, want %+v", got, err, want)
+			}
+		}
+		if _, err := s.ShareLockSession(ctx, uuid.NewV7()); !errors.Is(err, identity.ErrNotFound) {
+			t.Fatalf("ShareLockSession of an unknown session = %v, want ErrNotFound", err)
+		}
 		// Revoke: only the owner's, only once.
 		if ok, _ := s.RevokeSession(ctx, uuid.NewV7(), a.ID, contractBase, identity.RevokeLogout); ok {
 			t.Fatal("revoked through another user")
@@ -256,6 +270,9 @@ func storeContract(t *testing.T, newWorld func(t *testing.T) storeWorld) {
 		}
 		if ok, _ := s.RevokeSession(ctx, u.ID, a.ID, contractBase.Add(time.Minute), identity.RevokeLogout); ok {
 			t.Fatal("revoked twice")
+		}
+		if got, err := s.ShareLockSession(ctx, a.ID); err != nil || got.RevokedAt == nil || got.RevokeReason != identity.RevokeLogout {
+			t.Fatalf("ShareLockSession of a revoked session = %+v, %v", got, err)
 		}
 		unrevoked, err := s.UnrevokedSessionIDs(ctx, u.ID)
 		if err != nil || len(unrevoked) != 2 || !slices.Contains(unrevoked, b.ID) || !slices.Contains(unrevoked, c.ID) {

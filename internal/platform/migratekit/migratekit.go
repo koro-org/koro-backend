@@ -7,7 +7,9 @@
 //     migrate jobs never run at once). The application never migrates at
 //     start.
 //   - CheckVersion: the /readyz check "schema version >= newest embedded
-//     migration".
+//     migration". `migrate up` follows the same rule: a clean schema newer
+//     than the binary (a rollback to the previous release) has nothing to
+//     apply and is not an error.
 //   - Lint / Freeze: the file rules run by `make test` (lint.go).
 package migratekit
 
@@ -21,7 +23,9 @@ import (
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5" // registers the pgx5:// driver
+	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
 )
@@ -32,6 +36,7 @@ const MigrationsTable = "schema_migrations"
 // Migrator applies the migrations of one file system to one database.
 type Migrator struct {
 	m   *migrate.Migrate
+	db  *upDriver
 	log *slog.Logger
 }
 
@@ -39,6 +44,10 @@ type Migrator struct {
 // *.sql files) and the database at dsn (postgres:// URL of app_owner).
 // Errors never contain the password of dsn.
 func New(fsys fs.FS, dsn string, log *slog.Logger) (*Migrator, error) {
+	latest, err := Latest(fsys)
+	if err != nil {
+		return nil, err
+	}
 	src, err := iofs.New(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("migratekit: source: %w", err)
@@ -47,12 +56,46 @@ func New(fsys fs.FS, dsn string, log *slog.Logger) (*Migrator, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := migrate.NewWithSourceInstance("iofs", src, target)
+	drv, err := database.Open(target)
 	if err != nil {
 		return nil, fmt.Errorf("migratekit: open database: %s", redact(err.Error(), dsn))
 	}
+	return newMigrator(src, drv, latest, log)
+}
+
+// newMigrator returns a migrator from src, whose newest migration is latest,
+// to drv.
+func newMigrator(src source.Driver, drv database.Driver, latest uint, log *slog.Logger) (*Migrator, error) {
+	db := &upDriver{Driver: drv, latest: latest}
+	m, err := migrate.NewWithInstance("iofs", src, "pgx5", db)
+	if err != nil {
+		return nil, fmt.Errorf("migratekit: new migrator: %w", err)
+	}
 	m.Log = logAdapter{log: log}
-	return &Migrator{m: m, log: log}, nil
+	return &Migrator{m: m, db: db, log: log}, nil
+}
+
+// upDriver is the database driver with one rule added while Up runs: a clean
+// schema newer than latest means "no change". golang-migrate itself fails
+// there, because it looks for the file of the applied version. It asks for
+// the version after it took the advisory lock, so the decision holds even if
+// another migrate job moved the schema while this one waited.
+type upDriver struct {
+	database.Driver
+	latest uint // newest embedded migration
+	inUp   bool
+	newer  uint // the version that made the last Up "no change"; 0: none
+}
+
+// Version implements database.Driver. A dirty schema and a version up to
+// latest go to golang-migrate unchanged.
+func (d *upDriver) Version() (version int, dirty bool, err error) {
+	version, dirty, err = d.Driver.Version()
+	if err == nil && d.inUp && !dirty && version > 0 && uint(version) > d.latest {
+		d.newer = uint(version)
+		return version, dirty, migrate.ErrNoChange
+	}
+	return version, dirty, err
 }
 
 // pgx5URL turns a postgres:// URL into the pgx5:// URL of golang-migrate,
@@ -89,15 +132,25 @@ func (m *Migrator) Close() error {
 	return errors.Join(srcErr, dbErr)
 }
 
-// Up applies every pending migration. Nothing to do is not an error. ctx
-// cancellation stops at the next migration boundary (GracefulStop).
+// Up applies every pending migration. Nothing to do is not an error, and
+// neither is a clean schema newer than the newest embedded migration: the
+// previous release was started again after its successor migrated. It is left
+// as it is and a warning names both versions. A dirty schema, or a version up
+// to the newest one that has no file, is an error. ctx cancellation stops at
+// the next migration boundary (GracefulStop).
 func (m *Migrator) Up(ctx context.Context) error {
+	m.db.inUp, m.db.newer = true, 0
 	err := m.withStop(ctx, m.m.Up)
+	m.db.inUp = false
 	if errors.Is(err, migrate.ErrNoChange) {
 		err = nil
 	}
 	if err != nil {
 		return fmt.Errorf("migratekit: up: %w", err)
+	}
+	if m.db.newer > 0 {
+		m.log.LogAttrs(ctx, slog.LevelWarn, "migrate: the schema is newer than this release, nothing applied",
+			slog.Uint64("schema_version", uint64(m.db.newer)), slog.Uint64("latest_embedded", uint64(m.db.latest)))
 	}
 	return m.ensureClean()
 }

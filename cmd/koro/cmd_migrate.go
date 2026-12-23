@@ -17,7 +17,7 @@ import (
 const migrateUsage = `usage: koro migrate <command>
 
 commands (MIGRATE_DATABASE_URL, owner role app_owner, direct connection):
-  up          apply every pending migration
+  up          apply every pending migration (a clean schema newer than this binary is left as it is)
   down N      revert exactly N migrations (N is required)
   version     print the applied version ("dirty" if a migration failed half-way)
   force V     set the version without running anything (fix a dirty state; -1 = none)

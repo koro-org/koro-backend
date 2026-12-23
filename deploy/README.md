@@ -6,7 +6,7 @@ aynı imaj staging'den prod'a terfi eder. İmajda secret yoktur; secret'lar Dokp
 
 | Servis | Komut | Not |
 |---|---|---|
-| `koro-migrate` | `migrate up` | Tek seferlik iş; `koro-api`/`koro-worker` yeni sürüme geçmeden **önce** çalışır. Owner rolü `app_owner`: `MIGRATE_DATABASE_URL`, **doğrudan PostgreSQL'e** (PgBouncer değil; advisory lock). Docker HEALTHCHECK'i kapatın (iş HTTP sunmaz). `dirty` kalırsa: hatayı düzelt → `migrate force <sürüm>` → `migrate up`. |
+| `koro-migrate` | `migrate up` | Tek seferlik iş; `koro-api`/`koro-worker` yeni sürüme geçmeden **önce** çalışır. Owner rolü `app_owner`: `MIGRATE_DATABASE_URL`, **doğrudan PostgreSQL'e** (PgBouncer değil; advisory lock). Docker HEALTHCHECK'i kapatın (iş HTTP sunmaz). `dirty` kalırsa: hatayı düzelt → `migrate force <sürüm>` → `migrate up`. Şema temiz ve imajdaki en yeni migration'dan **yeniyse** (önceki sürüme dönüş) hiçbir şey uygulamaz, iki sürümü yazan bir WARN bırakır ve 0 ile çıkar. |
 | `koro-api` | `api` | Port 8080 (`HTTP_ADDR`), Traefik arkasında. HEALTHCHECK imajda tanımlı (`koro healthcheck` → `/healthz`). Hazırlık: `/readyz` (Traefik sağlık kontrolü buraya bakar). |
 | `koro-worker` | `worker` | asynq sunucusu + scheduler (Europe/Istanbul) + outbox aktarıcısı (BE-006). API portu yok; canlılık/hazırlık `WORKER_HEALTH_ADDR` (varsayılan `127.0.0.1:8081`) üzerinde. Dokploy'da imajdaki HEALTHCHECK komutunu `["/koro", "healthcheck", "-url", "http://127.0.0.1:8081/healthz"]` ile değiştirin (`/healthz`: aktarıcı döngüsü yakın zamanda (≈50 sn) attı ve kapanış başlamadı; `/readyz`: DB + şema sürümü + Redis). Birden çok replikada güvenli (`SKIP LOCKED`, işler `Unique`); `WORKER_SCHEDULER_ENABLED=false` ile scheduler yalnız bir replikada çalıştırılabilir. |
 
@@ -39,6 +39,10 @@ curl -i localhost:8080/healthz
 - `app_owner` süper kullanıcı değildir; migration'lar yalnız `GRANT/REVOKE` yapar, rol oluşturmaz.
 - `koro-api` / `koro-worker`: `DATABASE_URL` (`app_rw`). `/readyz`: DB ping + şema sürümü ≥ imajdaki en yeni migration
   ve `dirty` değil (yuvarlanan dağıtımda migrate işi önce koştuğu için eski sürüm hazır kalır).
+- **Önceki sürüme dönüş:** `migrate up` ile `/readyz` aynı kurala uyar; şemayı geri almadan önceki imaj dağıtılabilir.
+  Koşulu, aradaki migration'ların önceki sürümle uyumlu olmasıdır (expand → migrate → contract). Uyumlu değilse ya da
+  önceki imaj bu kuraldan eskiyse (`no migration found for version N`, çıkış 1), önce **yeni** imajla
+  `migrate down <adım>` koşulur; `down` yeni sütun ve tablolardaki veriyi siler, önce yedek alın.
 - **ICU sürümü değişince** (PostgreSQL imajı/OS güncellemesi; T-41): `SELECT collname, collversion,
   pg_collation_actual_version(oid) FROM pg_collation WHERE collname IN ('tr','tr_ci');` farklıysa `koro_norm(...)` /
   `COLLATE "tr"` kullanan indeksler `REINDEX` edilir, sonra `ALTER COLLATION tr REFRESH VERSION` (ve `tr_ci`) ve

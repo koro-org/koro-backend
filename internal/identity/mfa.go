@@ -469,14 +469,18 @@ func (s *service) firstCode(ctx context.Context, a authz.Actor, act authz.Action
 
 // settleTOTP is what a newly confirmed authenticator means for the account
 // cur, in the transaction that confirmed it: MFA is on, hashes are its
-// recovery codes instead of the earlier ones, the session mine is
-// MFA-verified and goes on alone with a new token (renewSession).
+// recovery codes instead of the earlier ones, an unconfirmed change of the
+// address ends (closeEmailChange), the session mine is MFA-verified and goes on
+// alone with a new token (renewSession).
 func (s *service) settleTOTP(ctx context.Context, cur User, mine Session, hashes [][]byte, now time.Time) (SessionRenewal, int, error) {
 	cur.MFAEnabled, cur.FailedLogins, cur.LockedUntil = true, 0, nil
 	if err := s.users().UpdateUser(ctx, cur); err != nil {
 		return SessionRenewal{}, 0, err
 	}
 	if err := s.mfa().ReplaceRecoveryCodes(ctx, cur.ID, hashes, now); err != nil {
+		return SessionRenewal{}, 0, err
+	}
+	if err := s.closeEmailChange(ctx, cur.ID, now); err != nil {
 		return SessionRenewal{}, 0, err
 	}
 	if _, err := s.sessions().MarkSessionMFA(ctx, cur.ID, mine.ID, now); err != nil {

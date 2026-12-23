@@ -32,8 +32,8 @@ import (
 // a session, and what clears the lockout counter.
 
 // txStore remembers the transaction in which codes were spent, e-mail links
-// closed and the authenticator was confirmed, and can fail the insert of a
-// session.
+// closed, the authenticator was confirmed and the session got its new token,
+// and can fail the insert of a session.
 type txStore struct {
 	*spyStore
 	mu        sync.Mutex
@@ -72,6 +72,11 @@ func (s *txStore) ConfirmTOTP(ctx context.Context, userID uuid.UUID, secretEnc [
 func (s *txStore) CloseOpenTokens(ctx context.Context, userID uuid.UUID, purpose identity.TokenPurpose, at time.Time) error {
 	s.saw(ctx, "e-mail links")
 	return s.spyStore.CloseOpenTokens(ctx, userID, purpose, at)
+}
+
+func (s *txStore) RotateSessionToken(ctx context.Context, userID, id uuid.UUID, old, hash []byte) (bool, error) {
+	s.saw(ctx, "session renewed")
+	return s.spyStore.RotateSessionToken(ctx, userID, id, old, hash)
 }
 
 func (s *txStore) InsertSession(ctx context.Context, x identity.Session) error {

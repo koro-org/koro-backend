@@ -427,12 +427,26 @@ func (s *service) setPassword(ctx context.Context, cur User, hash string, keep *
 // deadlocking, and a proof opened while the password changes is either
 // closed by the change or newer than it.
 func (s *service) closeResetProofs(ctx context.Context, userID uuid.UUID, at time.Time) error {
-	for _, purpose := range []TokenPurpose{PurposePasswordReset, PurposeEmailChange} {
-		if err := s.emailTokens().CloseOpenTokens(ctx, userID, purpose, at); err != nil {
-			return err
-		}
+	if err := s.emailTokens().CloseOpenTokens(ctx, userID, PurposePasswordReset, at); err != nil {
+		return err
+	}
+	if err := s.closeEmailChange(ctx, userID, at); err != nil {
+		return err
 	}
 	return s.closeSMSResetProofs(ctx, userID, at)
+}
+
+// closeEmailChange closes the open link of an address change of userID in the
+// transaction carried by ctx, whose caller locked the account. The link stands
+// for the whole proof it was asked for with (RequestEmailChange), so it ends
+// with that proof: when the password changes (closeResetProofs), and when a
+// second step goes on or is replaced: a confirmed authenticator (settleTOTP),
+// the SMS step (setSMSMFA), another number under it (ConfirmPhoneVerification;
+// BE-319). Turning a step off and new recovery codes leave it. A change of the
+// second step closes no password reset link: that one proves the address the
+// account has, and the next sign-in asks for the second step.
+func (s *service) closeEmailChange(ctx context.Context, userID uuid.UUID, at time.Time) error {
+	return s.emailTokens().CloseOpenTokens(ctx, userID, PurposeEmailChange, at)
 }
 
 // RequestPasswordReset implements Service (requestPasswordReset): 202 for
@@ -660,7 +674,8 @@ func (s *service) ResendVerification(ctx context.Context, a authz.Actor, email s
 // phoneCode is the code of the current number, when the change asks for one
 // (as in StartPhoneVerification; BE-318). It is checked and used before the
 // address is looked up, so it says nothing about the address. The link then
-// stands for the whole proof: ConfirmEmailChange asks for no code.
+// stands for the whole proof: ConfirmEmailChange asks for no code, and the link
+// ends with the proof (closeEmailChange).
 func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmail string, proof ReauthProof, phoneCode string) error {
 	if err := authz.Can(ctx, a, authz.IdentityEmailChangeRequest, ownUser(a)); err != nil {
 		return err
@@ -696,7 +711,7 @@ func (s *service) RequestEmailChange(ctx context.Context, a authz.Actor, newEmai
 		}
 		if taken && other.ID != u.ID {
 			meta["result"] = "address_taken"
-			if err := s.emailTokens().CloseOpenTokens(ctx, u.ID, PurposeEmailChange, s.now()); err != nil {
+			if err := s.closeEmailChange(ctx, u.ID, s.now()); err != nil {
 				return err // as issueToken does
 			}
 		} else {

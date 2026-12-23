@@ -270,8 +270,9 @@ func (s *service) StartPhoneVerification(ctx context.Context, a authz.Actor, raw
 // password reset by SMS of the earlier number end). 422
 // identity.invalid_sms_code for any wrong, used or expired code; 409
 // identity.phone_taken when another account holds the number. Another number
-// under the SMS second step changes how the account signs in: every other
-// session closes and the current one gets a new token (renewSession).
+// under the SMS second step changes how the account signs in: an unconfirmed
+// change of the address ends (closeEmailChange), every other session closes and
+// the current one gets a new token (renewSession).
 func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, raw string) (PhoneView, SessionRenewal, error) {
 	fail := func(err error) (PhoneView, SessionRenewal, error) { return PhoneView{}, SessionRenewal{}, err }
 	if err := authz.Can(ctx, a, authz.IdentityPhoneVerify, ownUser(a)); err != nil {
@@ -337,6 +338,9 @@ func (s *service) ConfirmPhoneVerification(ctx context.Context, a authz.Actor, r
 		view = phoneView(p, a)
 		meta := map[string]any{"phone_hint": view.Hint, "sms_code_id": c.ID.String(), "replaced": replaced}
 		if replaced && p.SMSMFAEnabledAt != nil {
+			if err := s.closeEmailChange(ctx, a.UserID, now); err != nil {
+				return err
+			}
 			if renewed, meta["sessions_revoked"], err = s.renewSession(ctx, mine, now); err != nil {
 				return err
 			}
@@ -486,11 +490,12 @@ func (s *service) DisableSMSMFA(ctx context.Context, a authz.Actor, proof Reauth
 
 // setSMSMFA turns the SMS second step of the caller (number p) on or off,
 // notifies and audits it. Turning it on closes the password reset by SMS and
-// an open verification of a new number, which was started without the code
-// of the current number. changeCode is consumed, the nil UUID: none. Every
-// session but the caller's (mine) closes and mine gets a new token
-// (renewSession); a step that another request already turned on or off
-// meanwhile stays as it is, and so do the sessions.
+// what was started without the code of the current number: an unconfirmed
+// change of the address (closeEmailChange) and an open verification of a new
+// number. changeCode is consumed, the nil UUID: none. Every session but the
+// caller's (mine) closes and mine gets a new token (renewSession); a step that
+// another request already turned on or off meanwhile stays as it is, and so do
+// the sessions and the link.
 func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr proven, mine Session, p Phone, changeCode uuid.UUID) (SessionRenewal, error) {
 	act, notice := authz.IdentitySmsMfaDisable, NoticeSMSMFADisabled
 	now := s.now()
@@ -512,6 +517,9 @@ func (s *service) setSMSMFA(ctx context.Context, a authz.Actor, on bool, pr prov
 			return err
 		}
 		if on {
+			if err := s.closeEmailChange(ctx, a.UserID, now); err != nil {
+				return err
+			}
 			if err := s.closeSMSReset(ctx, p, a, smsResetClosedSMSMFA); err != nil {
 				return err
 			}

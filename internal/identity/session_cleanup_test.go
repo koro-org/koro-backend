@@ -262,6 +262,18 @@ const (
 	totpNextToSMS    = "TOTP on next to the SMS step"
 )
 
+// locksBeforeTheWrite is how often c locks the account before the lock it
+// writes under: a proof that clears the lockout counter locks the row a first
+// time to do so; the new number's code does not, nor does the password alone on
+// an account with a second step.
+func (c secondStepChange) locksBeforeTheWrite() int {
+	if c.action == authz.IdentityPhoneVerify || c.action == authz.IdentityMfaChangeConfirm ||
+		slices.Contains([]string{smsStepOff, smsNumberRemoved, totpNextToSMS}, c.name) {
+		return 0
+	}
+	return 1
+}
+
 // foreignSession opens a session of user next to the public flow: whoever
 // holds it got it before the change under test.
 func (e *env) foreignSession(t *testing.T, user uuid.UUID, client identity.ClientKind) uuid.UUID {
@@ -471,17 +483,8 @@ func TestSecondStep_EndedSessionChangesNothing(t *testing.T) {
 				a, change := tc.setup(t, e, "ada@example.com")
 				other := e.foreignSession(t, a.UserID, identity.ClientWeb)
 				tasks := len(e.q.Tasks())
-				// Right before the write: a proof that clears the lockout
-				// counter locks the row a first time to do so; the new number's
-				// code does not, nor does the password alone on an account with
-				// a second step.
-				skip := 1
-				if tc.action == authz.IdentityPhoneVerify || tc.action == authz.IdentityMfaChangeConfirm ||
-					slices.Contains([]string{smsStepOff, smsNumberRemoved, totpNextToSMS}, tc.name) {
-					skip = 0
-				}
 				ran := false
-				e.lock.armAfter(skip, func() {
+				e.lock.armAfter(tc.locksBeforeTheWrite(), func() {
 					ran = true
 					if err := end(e, a); err != nil {
 						t.Error(err)

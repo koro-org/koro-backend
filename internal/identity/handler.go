@@ -150,7 +150,8 @@ func Register(api huma.API, svc Service) {
 		Summary: "Change my e-mail address",
 		Description: "A confirmation link goes to the new address, a notice to the current one. The answer, its time (at " +
 			"least 0.5 s past the proof) and the notice are the same when another account has the address; that one gets no " +
-			"link. A new request or a new password ends an unconfirmed change: ask for it again. " + phoneCodeRule +
+			"link. A new request or a new password ends an unconfirmed change, and so does a second step that goes on or " +
+			"is replaced (another authenticator, another number under the SMS step): ask for it again. " + phoneCodeRule +
 			" confirmEmailChange takes none.",
 	}, op.Meta{Action: string(authz.IdentityEmailChangeRequest), Surface: op.SurfaceSelf, Reauth: true, RateLimit: op.RateReauth,
 		Idempotency: op.IdempotencyOptional}, h.emailChange)

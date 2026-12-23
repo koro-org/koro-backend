@@ -38,8 +38,13 @@ import (
 //     the event's start gets an event_rescheduled line (the former and the
 //     new start), the new snapshot and the same notice.
 //   - event.updated: a record's title snapshot follows the event's title
-//     (no line: the screen reads the event live; the snapshot is for a
-//     deleted event and the CSV).
+//     (no line: the screen reads the event live; the snapshot is for an
+//     event that is deleted or no longer public).
+//     Both follow the event only while it may show on a company's record
+//     (liveEvent: public): otherwise the record keeps the title and the
+//     start it had and nobody is told. The edit that makes the event public
+//     again (event.updated naming visibility) brings both up to date
+//     (BE-325). A cancellation is told either way.
 //   - membership.ended (a company's panel): the records assigned to a user
 //     who no longer sits on the panel lose their assignee (assignee_left).
 //   - club_inquiry.created (BE-289: the company wrote to the host): the
@@ -447,21 +452,37 @@ func (s *service) handleEventCancelled(ctx context.Context, e domainevent.Envelo
 	return nil
 }
 
-// handleEventRescheduled is pipeline.link_event_rescheduled: a record whose
-// snapshot start is not the event's start (an end or a place alone is no
-// new date).
+// publicEvent reads an event whose facts a record may take now; ok is false
+// for one that is gone or not live (liveEvent).
+func (s *service) publicEvent(ctx context.Context, id uuid.UUID) (ev events.EventSummary, ok bool, err error) {
+	ev, err = s.d.Events.Get(ctx, id)
+	switch {
+	case hidden(err):
+		return events.EventSummary{}, false, nil
+	case err != nil:
+		return events.EventSummary{}, false, err
+	}
+	return ev, liveEvent(ev.Status, ev.Visibility), nil
+}
+
+// handleEventRescheduled is pipeline.link_event_rescheduled.
 func (s *service) handleEventRescheduled(ctx context.Context, e domainevent.Envelope) error {
 	p, err := domainevent.Decode[domainevent.EventScheduleChanged](e)
 	if err != nil {
 		return queue.Permanent(err)
 	}
-	ev, err := s.d.Events.Get(ctx, p.EventID)
-	switch {
-	case errors.Is(err, ErrNotFound):
-		return nil
-	case err != nil:
+	ev, ok, err := s.publicEvent(ctx, p.EventID)
+	if err != nil || !ok {
 		return err
 	}
+	return s.followStart(ctx, ev, e.ID)
+}
+
+// followStart brings the records of ev whose snapshot start is not its
+// start up to date (an end or a place alone is no new date): the line, the
+// snapshot and the notice, keyed by the domain event cause. ev comes from
+// publicEvent.
+func (s *service) followStart(ctx context.Context, ev events.EventSummary, cause uuid.UUID) error {
 	starts := ev.StartsAt.UTC()
 	moved := func(it Item) bool {
 		return it.EventStartsAtSnapshot == nil || !it.EventStartsAtSnapshot.Equal(starts)
@@ -475,7 +496,7 @@ func (s *service) handleEventRescheduled(ctx context.Context, e domainevent.Enve
 			continue
 		}
 		if it.EventStartsAtSnapshot != nil && it.Stage != StageLost && ev.Status != events.StatusCancelled {
-			if err := s.tellFollowers(ctx, it, tmplEventRescheduled, e.ID); err != nil {
+			if err := s.tellFollowers(ctx, it, tmplEventRescheduled, cause); err != nil {
 				return err
 			}
 		}
@@ -509,20 +530,29 @@ func (s *service) handleEventRescheduled(ctx context.Context, e domainevent.Enve
 }
 
 // handleEventUpdated is pipeline.refresh_event_title: the title snapshot
-// follows the event (the start is event.schedule_changed's, which
-// compares it).
+// follows the event. The start is event.schedule_changed's, but for an
+// event that became public again: what moved meanwhile was not followed.
 func (s *service) handleEventUpdated(ctx context.Context, e domainevent.Envelope) error {
 	p, err := domainevent.Decode[domainevent.EventUpdated](e)
 	if err != nil {
 		return queue.Permanent(err)
 	}
-	ev, err := s.d.Events.Get(ctx, p.EventID)
-	switch {
-	case errors.Is(err, ErrNotFound):
-		return nil
-	case err != nil:
+	ev, ok, err := s.publicEvent(ctx, p.EventID)
+	if err != nil || !ok {
 		return err
 	}
+	if err := s.followTitle(ctx, ev); err != nil {
+		return err
+	}
+	if !slices.Contains(p.Fields, "visibility") || slices.Contains(p.Fields, "starts_at") {
+		return nil // a start changed in the same edit has its own schedule_changed
+	}
+	return s.followStart(ctx, ev, e.ID)
+}
+
+// followTitle brings the title snapshot of ev's records up to date. ev
+// comes from publicEvent.
+func (s *service) followTitle(ctx context.Context, ev events.EventSummary) error {
 	items, err := s.links().EventItems(ctx, ev.ID)
 	if err != nil {
 		return err

@@ -31,6 +31,42 @@ func loopbackDialer() func(ctx context.Context, network, addr string) (net.Conn,
 	return d.DialContext
 }
 
+// TestPublicAddr_IPv6RangesCarryingIPv4: the IPv6 ranges that carry an IPv4
+// address (IPv4-mapped and -compatible, 6to4, Teredo, NAT64) are no public
+// address, whatever they carry; their neighbours stay public.
+func TestPublicAddr_IPv6RangesCarryingIPv4(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		addr string
+		want bool
+	}{
+		{"2002::", false}, // 6to4, 2002::/16
+		{"2002:a00:1::", false},
+		{"2002:5db8:d70e::1", false},
+		{"2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false},
+		{"2003::1", true},
+		{"2001::", false}, // Teredo, 2001::/32
+		{"2001:0:ffff:ffff:ffff:ffff:ffff:ffff", false},
+		{"2001:200::1", true},
+		{"2001:4860:4860::8888", true},
+		{"64:ff9b::a00:1", false}, // NAT64, 64:ff9b::/96
+		{"64:ff9b:1::", false},    // local NAT64, 64:ff9b:1::/48
+		{"64:ff9b:1::a00:1", false},
+		{"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", false},
+		{"::a00:1", false}, // IPv4-compatible, ::/96
+		{"::5db8:d70e", false},
+		{"::ffff:ffff", false},
+		{"::ffff:10.0.0.1", false}, // IPv4-mapped: judged as the IPv4 address
+		{"::ffff:93.184.215.14", true},
+		{"93.184.215.14", true},
+		{"2606:4700::1111", true},
+	} {
+		if got := publicAddr(netip.MustParseAddr(tc.addr)); got != tc.want {
+			t.Errorf("publicAddr(%s) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+}
+
 // TestFetch_SSRFGuardRefusesNonPublicAddresses: the URL check refuses other
 // schemes, credentials, odd ports, IP literals of private, loopback,
 // link-local (cloud metadata) and CGNAT ranges and dotless or .local hosts;

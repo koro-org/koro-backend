@@ -19,10 +19,12 @@ const privacyRetainedReason = "pipeline_items a user opened or was assigned to a
 
 // privacyProvider is the KVKK provider of pipeline (01 §3.3; design §4.6,
 // K10): the export holds the notes the user wrote, a summary of the records
-// they opened or hold and their own history rows; the erasure deletes the
-// notes they wrote (each leaves a note_deleted line by Koro: the company
-// sees that a note went, never its text) and clears the user from every
-// record and history row. The records stay: they are the company's.
+// they opened or hold (what they are and the user's part in them, not the
+// company's work on them; BE-325) and their own history rows; the erasure
+// deletes the notes they wrote (each leaves a note_deleted line by Koro:
+// the company sees that a note went, never its text) and clears the user
+// from every record and history row. The records stay: they are the
+// company's.
 type privacyProvider struct{ s *service }
 
 var _ privacy.Provider = privacyProvider{}
@@ -30,9 +32,11 @@ var _ privacy.Provider = privacyProvider{}
 // Name implements privacy.Provider.
 func (privacyProvider) Name() string { return "pipeline" }
 
-// Export implements privacy.Provider. The records carry their codes and
-// IDs and the next step the user's company set (company employees' work
-// data); the counterpart is named by its ID only.
+// Export implements privacy.Provider. A record is its IDs (the counterpart
+// and the event by ID only), its opening and whether the user opened or
+// holds it; its present stage only while they sit on the company's panel.
+// The next step and the last activity are the company's, whoever wrote
+// them; the stages the user set are among their history rows.
 func (p privacyProvider) Export(ctx context.Context, userID uuid.UUID) (privacy.ExportSection, error) {
 	st := p.s.d.Store
 	out := privacy.ExportSection{Module: "pipeline", Items: []map[string]any{}}
@@ -40,22 +44,27 @@ func (p privacyProvider) Export(ctx context.Context, userID uuid.UUID) (privacy.
 	if err != nil {
 		return privacy.ExportSection{}, err
 	}
+	onPanel := map[uuid.UUID]bool{} // by company
 	for _, it := range items {
+		member, known := onPanel[it.OrgID]
+		if !known {
+			if member, err = p.s.d.Orgs.HasRole(ctx, it.OrgID, userID, panelRoles...); err != nil {
+				return privacy.ExportSection{}, err
+			}
+			onPanel[it.OrgID] = member
+		}
 		item := map[string]any{
 			"record": "pipeline_item", "id": it.ID.String(), "company_org_id": it.OrgID.String(),
-			"host_org_id": it.HostOrgID.String(), "stage": string(it.Stage),
+			"host_org_id":     it.HostOrgID.String(),
 			"created_by_you":  it.CreatedBy != nil && *it.CreatedBy == userID,
 			"assigned_to_you": it.AssigneeUserID != nil && *it.AssigneeUserID == userID,
-			"created_at":      it.CreatedAt.UTC().Format(time.RFC3339), "last_activity_at": it.LastActivityAt.UTC().Format(time.RFC3339),
+			"created_at":      it.CreatedAt.UTC().Format(time.RFC3339),
 		}
 		if it.EventID != nil {
 			item["event_id"] = it.EventID.String()
 		}
-		if it.NextStep != nil {
-			item["next_step"] = *it.NextStep
-		}
-		if it.NextStepOn != nil {
-			item["next_step_on"] = it.NextStepOn.String()
+		if member {
+			item["stage"] = string(it.Stage)
 		}
 		out.Items = append(out.Items, item)
 	}

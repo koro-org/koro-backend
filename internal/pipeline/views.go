@@ -100,8 +100,8 @@ type TimelinePage struct {
 }
 
 // liveEvent reports whether an event's current facts may show on a
-// company's record: the calendar's rule (design §3.3: public, never a
-// draft).
+// company's record or enter its snapshot: the calendar's rule (design §3.3:
+// public, never a draft).
 func liveEvent(st events.Status, v events.Visibility) bool {
 	return v == events.VisibilityPublic &&
 		(st == events.StatusPublished || st == events.StatusCancelled || st == events.StatusCompleted)
@@ -207,13 +207,11 @@ func (s *service) views(ctx context.Context, a authz.Actor, rows []Item, detail 
 // listCard is the event card of a list row: the event's summary (a system
 // read), live under liveEvent, else the snapshot.
 func (s *service) listCard(ctx context.Context, it Item) (*EventCard, error) {
-	e, err := s.d.Events.Get(ctx, *it.EventID)
+	e, live, err := s.publicEvent(ctx, *it.EventID)
 	switch {
-	case hidden(err):
-		return snapshotCard(it), nil
 	case err != nil:
 		return nil, err
-	case !liveEvent(e.Status, e.Visibility):
+	case !live:
 		return snapshotCard(it), nil
 	}
 	id := e.ID

@@ -14,6 +14,7 @@ import (
 	"koro/internal/orgs"
 	"koro/internal/pipeline"
 	"koro/internal/platform/civil"
+	"koro/internal/platform/clock"
 	"koro/internal/platform/domainevent"
 	"koro/internal/platform/outbox"
 )
@@ -411,6 +412,121 @@ func TestLinks_EventUpdatedRefreshesTitleSnapshot(t *testing.T) {
 	e.deliver(t, domainevent.EventScheduleChanged{EventID: eventA, OrgID: clubA, Fields: []string{"starts_at"}})
 	if ks := systemKinds(e.timeline(t, owner, companyA, v.Item.ID)); count(ks, "event_rescheduled") != 1 {
 		t.Fatalf("timeline %v", ks)
+	}
+}
+
+// TestLinks_SnapshotFollowsPublicEventsOnly (design §3.3): the title and the
+// start of a record, its CSV row and the "new date" notice follow the event
+// while it is public; an event limited to a university or to members keeps
+// the ones it had, and a reopened one is caught up with by the edit that
+// reopens it (event.updated naming visibility).
+func TestLinks_SnapshotFollowsPublicEventsOnly(t *testing.T) {
+	t.Parallel()
+	const former, renamed = "Kariyer Günü", "Yeni ad"
+	for _, vis := range []events.Visibility{events.VisibilityPublic, events.VisibilityUniversity, events.VisibilityMembers} {
+		t.Run(string(vis), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			v := e.follow(t, recruiter, companyA, pipeline.CreateInput{EventID: &eventA})
+			ev, _ := e.events.get(eventA)
+			oldStart := ev.StartsAt
+			newStart := oldStart.Add(48 * time.Hour)
+			check := func(when, title string, starts time.Time, live bool, lines int) {
+				t.Helper()
+				it, _ := e.record(t, companyA, &eventA, clubA)
+				if *it.EventTitleSnapshot != title || !it.EventStartsAtSnapshot.Equal(starts) {
+					t.Errorf("%s: snapshot %q %v, want %q %v", when, *it.EventTitleSnapshot, it.EventStartsAtSnapshot, title, starts)
+				}
+				got, err := e.svc.GetItem(t.Context(), recruiter, companyA, v.Item.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c := got.Event; c.Live != live || c.Title != title || !c.StartsAt.Equal(starts) {
+					t.Errorf("%s: card %+v, want %q %v live %v", when, c, title, starts, live)
+				}
+				f, err := e.svc.Export(t.Context(), recruiter, companyA, pipeline.ListQuery{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row := readCSV(t, f)[1]; row[0] != title || row[1] != starts.In(clock.Istanbul()).Format("02.01.2006 15:04") {
+					t.Errorf("%s: CSV row %q", when, row[:3])
+				}
+				if n := count(systemKinds(e.timeline(t, owner, companyA, v.Item.ID)), "event_rescheduled"); n != lines {
+					t.Errorf("%s: %d event_rescheduled lines, want %d", when, n, lines)
+				}
+				if got := e.sender.to("pipeline.event_rescheduled"); len(got) != lines {
+					t.Errorf("%s: notified %v, want %d notices", when, got, lines)
+				}
+			}
+
+			ev.Visibility, ev.Title, ev.StartsAt, ev.EndsAt = vis, renamed, newStart, newStart.Add(2*time.Hour)
+			e.events.put(ev)
+			e.deliver(t, domainevent.EventScheduleChanged{EventID: eventA, OrgID: clubA, Fields: []string{"starts_at", "ends_at"}})
+			e.deliver(t, domainevent.EventUpdated{EventID: eventA, OrgID: clubA, Fields: []string{"title", "starts_at", "ends_at"}})
+			if vis == events.VisibilityPublic {
+				check("public", renamed, newStart, true, 1)
+				return
+			}
+			check("not public", former, oldStart, false, 0)
+
+			ev.Visibility = events.VisibilityPublic
+			e.events.put(ev)
+			env := e.deliver(t, domainevent.EventUpdated{EventID: eventA, OrgID: clubA, Fields: []string{"visibility"}})
+			if err := e.run(t, env); err != nil {
+				t.Fatal(err)
+			}
+			check("public again", renamed, newStart, true, 1)
+
+			// Moved and reopened in one edit: told once, by schedule_changed.
+			ev.Visibility, ev.StartsAt = vis, newStart.Add(time.Hour)
+			e.events.put(ev)
+			e.deliver(t, domainevent.EventScheduleChanged{EventID: eventA, OrgID: clubA, Fields: []string{"starts_at"}})
+			ev.Visibility, ev.StartsAt = events.VisibilityPublic, newStart.Add(2*time.Hour)
+			e.events.put(ev)
+			e.deliver(t, domainevent.EventUpdated{EventID: eventA, OrgID: clubA, Fields: []string{"starts_at", "visibility"}})
+			it, _ := e.record(t, companyA, &eventA, clubA)
+			if !it.EventStartsAtSnapshot.Equal(newStart) {
+				t.Errorf("event.updated took the start of its own schedule_changed: %v", it.EventStartsAtSnapshot)
+			}
+			e.deliver(t, domainevent.EventScheduleChanged{EventID: eventA, OrgID: clubA, Fields: []string{"starts_at"}})
+			check("moved and reopened", renamed, ev.StartsAt, true, 2)
+		})
+	}
+}
+
+// TestLinks_CancelledWhileNotPublicKeepsFormerTitle: a followed event that
+// is cancelled after it stopped being public is still told to the company
+// (its plan falls through), once, with the record's former title and start.
+func TestLinks_CancelledWhileNotPublicKeepsFormerTitle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.follow(t, recruiter, companyA, pipeline.CreateInput{EventID: &eventA})
+	ev, _ := e.events.get(eventA)
+	oldStart := ev.StartsAt
+	ev.Visibility, ev.Title, ev.StartsAt, ev.Status = events.VisibilityMembers, "Yeni ad", oldStart.Add(48*time.Hour), events.StatusCancelled
+	e.events.put(ev)
+	e.deliver(t, domainevent.EventScheduleChanged{EventID: eventA, OrgID: clubA, Fields: []string{"starts_at"}})
+	e.deliver(t, domainevent.EventUpdated{EventID: eventA, OrgID: clubA, Fields: []string{"title", "starts_at", "visibility"}})
+	env := e.deliver(t, domainevent.EventCancelled{EventID: eventA, OrgID: clubA})
+	if err := e.run(t, env); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.sender.to("pipeline.event_cancelled"); !slices.Equal(got, []uuid.UUID{recruiter.UserID}) {
+		t.Fatalf("notified %v, want the assignee once", got)
+	}
+	for _, m := range e.sender.sent {
+		for k, val := range m.Data {
+			if val == ev.Title {
+				t.Fatalf("the notice carries the new title under %q", k)
+			}
+		}
+	}
+	if ks := systemKinds(e.timeline(t, owner, companyA, v.Item.ID)); !slices.Equal(ks, []string{"event_cancelled"}) {
+		t.Fatalf("timeline %v", ks)
+	}
+	got, err := e.svc.GetItem(t.Context(), recruiter, companyA, v.Item.ID)
+	if err != nil || got.Event.Live || got.Event.Title != "Kariyer Günü" || !got.Event.StartsAt.Equal(oldStart) {
+		t.Fatalf("card %+v, %v", got.Event, err)
 	}
 }
 

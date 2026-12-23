@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"uuid"
 
 	"koro/internal/authz/authztest"
 	"koro/internal/messaging"
@@ -69,6 +70,45 @@ func TestPrivacy_ExportAndErase(t *testing.T) {
 	}
 	if _, err := e.store.Get(ctx, e.companyA, w.Request.ID); err != nil {
 		t.Fatalf("the company's record was deleted: %v", err)
+	}
+}
+
+// TestPrivacy_ExportOfAFormerCompanyMember: a request's present status and
+// its answer are in the sender's export only while they sit on the
+// company's panel; what they wrote stays theirs. The student's own export
+// does not depend on it.
+func TestPrivacy_ExportOfAFormerCompanyMember(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	v := e.send(t, "student")
+	student, sender := authztest.ID("student"), authztest.ID("company_member")
+	one := func(user uuid.UUID) map[string]any {
+		t.Helper()
+		sec, err := e.mod.Privacy.Export(ctx, user)
+		if err != nil || len(sec.Items) != 1 {
+			t.Fatalf("export = %+v, %v", sec, err)
+		}
+		return sec.Items[0]
+	}
+	if _, err := e.svc.Respond(ctx, actor(t, "student"), v.Request.ID, decline); err != nil {
+		t.Fatal(err)
+	}
+	if r := one(sender); r["status"] != "declined" || r["responded_at"] == nil {
+		t.Fatalf("a member's request = %v", r)
+	}
+	e.orgs.leave(e.companyA, sender)
+	r := one(sender)
+	for _, k := range []string{"status", "responded_at"} {
+		if got, ok := r[k]; ok {
+			t.Errorf("a former member's request has %s = %v", k, got)
+		}
+	}
+	if r["message"] != v.Request.Message || r["subject"] != v.Request.Subject || r["created_at"] == nil || r["expires_at"] == nil {
+		t.Errorf("a former member's request = %v", r)
+	}
+	if r := one(student); r["status"] != "declined" || r["responded_at"] == nil {
+		t.Errorf("the student's request = %v", r)
 	}
 }
 

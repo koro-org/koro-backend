@@ -1,11 +1,14 @@
 package pipeline_test
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"koro/internal/pipeline"
+	"koro/internal/platform/civil"
+	"koro/internal/platform/domainevent"
 	"koro/internal/platform/privacy"
 )
 
@@ -40,7 +43,7 @@ func TestPrivacy_ExportAndErase(t *testing.T) {
 		if it["record"] == "pipeline_note" && it["body"] != "Kulüple toplantı" {
 			t.Fatalf("exported note = %v", it)
 		}
-		if it["record"] == "pipeline_item" && it["id"] == mine.Item.ID.String() && (it["created_by_you"] != true || it["next_step"] != "Teklif gönder") {
+		if it["record"] == "pipeline_item" && it["id"] == mine.Item.ID.String() && (it["created_by_you"] != true || it["stage"] != "interested") {
 			t.Fatalf("exported record = %v", it)
 		}
 	}
@@ -83,6 +86,69 @@ func TestPrivacy_ExportAndErase(t *testing.T) {
 	again, err := e.mod.Privacy.Erase(ctx, recruiter.UserID)
 	if err != nil || again.Deleted != 0 || again.Anonymized != 0 || again.Retained != 0 {
 		t.Fatalf("second erase = %+v, %v", again, err)
+	}
+}
+
+// TestPrivacy_ExportSummarisesRecords: a record in the export is its IDs,
+// its opening and the user's part in it, never the company's next step; its
+// present stage only while the user sits on the company's panel. What the
+// user did themself stays theirs after they left.
+func TestPrivacy_ExportSummarisesRecords(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	v := e.follow(t, recruiter, companyA, pipeline.CreateInput{EventID: ptr(eventA)})
+	id := v.Item.ID
+	if _, err := e.svc.UpdateItem(ctx, recruiter, companyA, id, v.ETag, pipeline.Patch{Stage: ptr(pipeline.StageContacted)}); err != nil {
+		t.Fatal(err)
+	}
+	export := func() (items, acts []map[string]any) {
+		t.Helper()
+		sec, err := e.mod.Privacy.Export(ctx, recruiter.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range sec.Items {
+			switch it["record"] {
+			case "pipeline_item":
+				items = append(items, it)
+			case "pipeline_activity":
+				acts = append(acts, it)
+			}
+		}
+		return items, acts
+	}
+	want := map[string]any{
+		"record": "pipeline_item", "id": id.String(), "company_org_id": companyA.String(), "host_org_id": clubA.String(),
+		"event_id": eventA.String(), "created_by_you": true, "assigned_to_you": true,
+		"created_at": v.Item.CreatedAt.UTC().Format(time.RFC3339), "stage": "contacted",
+	}
+	items, before := export()
+	if len(items) != 1 || !maps.Equal(items[0], want) {
+		t.Fatalf("a member's record = %v\nwant %v", items, want)
+	}
+
+	e.orgs.leave(companyA, recruiter.UserID)
+	e.deliver(t, domainevent.MembershipEnded{OrgID: companyA, OrgKind: "company", UserID: recruiter.UserID, Role: "recruiter"})
+	cur, err := e.svc.GetItem(ctx, admin, companyA, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := civil.Today(e.clk.Now()).AddDays(5)
+	e.clk.Advance(time.Hour)
+	if _, err := e.svc.UpdateItem(ctx, admin, companyA, id, cur.ETag, pipeline.Patch{
+		Stage: ptr(pipeline.StageNegotiating), NextStep: ptr("Sonradan yazılan adım"), NextStepOn: &day,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "stage")
+	want["assigned_to_you"] = false
+	items, after := export()
+	if len(items) != 1 || !maps.Equal(items[0], want) {
+		t.Fatalf("a former member's record = %v\nwant %v", items, want)
+	}
+	if len(before) < 2 || !slices.EqualFunc(before, after, maps.Equal[map[string]any, map[string]any]) {
+		t.Fatalf("the user's own history changed: %v, before %v", after, before)
 	}
 }
 

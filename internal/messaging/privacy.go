@@ -6,6 +6,8 @@ import (
 	"time"
 	"uuid"
 
+	"koro/internal/authz"
+	"koro/internal/orgs"
 	"koro/internal/platform/privacy"
 )
 
@@ -44,6 +46,11 @@ const privacyRetainedReason = "contact_requests sent and conversation_messages w
 // same rules: the live messages of a club's admin go with the account, a
 // kept copy stays until its report goes.
 //
+// What a user did for an organization is exported as they did it. How it
+// stands now (a sent request's or an inquiry's status, its answer and its
+// end) is the organization's: it is exported only while the user acts for
+// it (BE-325).
+//
 // Inquiries (BE-289): the export holds the inquiries the user sent or
 // answered and the messages the user wrote (never the other side's, nor
 // another person's ID). The erasure deletes the messages the user wrote for
@@ -77,9 +84,18 @@ func (p privacyProvider) Export(ctx context.Context, userID uuid.UUID) (privacy.
 	if err != nil {
 		return privacy.ExportSection{}, err
 	}
+	acts := p.actsFor(userID)
 	for _, r := range sent {
+		member, err := acts(ctx, r.OrgID, orgs.KindCompany)
+		if err != nil {
+			return privacy.ExportSection{}, err
+		}
 		item := exportRequest("contact_request_sent", r, now)
 		item["org_id"] = r.OrgID.String()
+		if !member {
+			delete(item, "status")
+			delete(item, "responded_at")
+		}
 		out.Items = append(out.Items, item)
 	}
 	for after := (*BlockKey)(nil); ; {
@@ -104,15 +120,42 @@ func (p privacyProvider) Export(ctx context.Context, userID uuid.UUID) (privacy.
 		return privacy.ExportSection{}, err
 	}
 	out.Items = append(out.Items, items...)
-	if items, err = p.exportInquiries(ctx, userID, now); err != nil {
+	if items, err = p.exportInquiries(ctx, userID, now, acts); err != nil {
 		return privacy.ExportSection{}, err
 	}
 	out.Items = append(out.Items, items...)
 	return out, nil
 }
 
-// exportInquiries is the inquiry part of the export (BE-289).
-func (p privacyProvider) exportInquiries(ctx context.Context, userID uuid.UUID, now time.Time) ([]map[string]any, error) {
+// actsForFunc reports whether the data subject acts for an org of kind now.
+type actsForFunc func(ctx context.Context, orgID uuid.UUID, kind orgs.Kind) (bool, error)
+
+// actsFor is the actsForFunc of userID: a company's panel member, a club's
+// or university's member who answers its inquiries (hostRoles). Each org is
+// read once.
+func (p privacyProvider) actsFor(userID uuid.UUID) actsForFunc {
+	known := map[uuid.UUID]bool{}
+	return func(ctx context.Context, orgID uuid.UUID, kind orgs.Kind) (bool, error) {
+		if member, ok := known[orgID]; ok {
+			return member, nil
+		}
+		roles := hostRoles(kind)
+		if kind == orgs.KindCompany {
+			roles = []authz.MemberRole{authz.MemberRecruiter, authz.MemberCompanyAdmin, authz.MemberCompanyOwner}
+		}
+		member, err := p.s.d.Orgs.HasRole(ctx, orgID, userID, roles...)
+		if err != nil {
+			return false, fmt.Errorf("messaging: export member role: %w", err)
+		}
+		known[orgID] = member
+		return member, nil
+	}
+}
+
+// exportInquiries is the inquiry part of the export (BE-289): how an
+// inquiry stands only while the user acts for the side they sent or
+// answered it for; when they answered it is theirs.
+func (p privacyProvider) exportInquiries(ctx context.Context, userID uuid.UUID, now time.Time, acts actsForFunc) ([]map[string]any, error) {
 	st := p.s.d.Store
 	var out []map[string]any
 	rows, err := st.InquiriesOfUser(ctx, userID)
@@ -120,19 +163,33 @@ func (p privacyProvider) exportInquiries(ctx context.Context, userID uuid.UUID, 
 		return nil, err
 	}
 	for _, q := range rows {
+		sent, answered := isUser(q.SenderUserID, userID), isUser(q.RespondedByUserID, userID)
+		member := false
+		if sent {
+			if member, err = acts(ctx, q.OrgID, orgs.KindCompany); err != nil {
+				return nil, err
+			}
+		}
+		if answered && !member {
+			if member, err = acts(ctx, q.HostOrgID, q.HostOrgKind); err != nil {
+				return nil, err
+			}
+		}
 		item := map[string]any{
 			"record": "club_inquiry", "club_inquiry_id": q.ID.String(), "company_org_id": q.OrgID.String(),
 			"host_org_id": q.HostOrgID.String(), "topic": string(q.Topic), "subject": q.Subject,
-			"status": string(q.Effective(now)), "sent_by_me": isUser(q.SenderUserID, userID),
-			"answered_by_me": isUser(q.RespondedByUserID, userID), "created_at": q.CreatedAt.UTC().Format(time.RFC3339),
+			"sent_by_me": sent, "answered_by_me": answered, "created_at": q.CreatedAt.UTC().Format(time.RFC3339),
+		}
+		if member {
+			item["status"] = string(q.Effective(now))
 		}
 		if q.EventID != nil {
 			item["event_id"] = q.EventID.String()
 		}
-		if q.RespondedAt != nil {
+		if q.RespondedAt != nil && (member || answered) {
 			item["responded_at"] = q.RespondedAt.UTC().Format(time.RFC3339)
 		}
-		if at := q.EndedAt(); at != nil {
+		if at := q.EndedAt(); at != nil && member {
 			item["ended_at"] = at.UTC().Format(time.RFC3339)
 		}
 		out = append(out, item)

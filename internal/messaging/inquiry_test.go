@@ -974,6 +974,50 @@ func TestInquiry_ExportAndErase(t *testing.T) {
 	}
 }
 
+// TestInquiry_ExportOfAFormerMember: an inquiry's present status, its answer
+// and its end are in the export of the member who sent or answered it only
+// while they act for their organization; the texts they wrote and, for who
+// answered, when they did stay theirs. One side's change leaves the other
+// side's export as it was.
+func TestInquiry_ExportOfAFormerMember(t *testing.T) {
+	t.Parallel()
+	e := newInquiryEnv(t)
+	ctx := t.Context()
+	id := e.write(t, aboutEvent(e.eventA)).Inquiry.ID
+	e.answer(t, id, messaging.DecisionAccepted)
+	if _, err := e.svc.EndInquiry(ctx, actor(t, "club_admin"), e.to(), id); err != nil {
+		t.Fatal(err)
+	}
+	sender, admin := authztest.ID("company_member"), authztest.ID("club_admin")
+	check := func(when string, user uuid.UUID, want ...string) {
+		t.Helper()
+		sec, err := e.mod.Privacy.Export(ctx, user)
+		if err != nil || len(sec.Items) == 0 || sec.Items[0]["record"] != "club_inquiry" {
+			t.Fatalf("%s: export = %+v, %v", when, sec, err)
+		}
+		q := sec.Items[0]
+		for _, k := range []string{"status", "responded_at", "ended_at"} {
+			if _, has := q[k]; has != slices.Contains(want, k) {
+				t.Errorf("%s: %s present %v, want %v", when, k, has, !has)
+			}
+		}
+		if q["subject"] != inquirySubject || q["created_at"] == nil || q["event_id"] != e.eventA.String() {
+			t.Errorf("%s: inquiry %v", when, q)
+		}
+		if user == sender && (len(sec.Items) != 2 || sec.Items[1]["text"] != inquiryText) {
+			t.Errorf("%s: the sender's own message is missing: %v", when, sec.Items)
+		}
+	}
+	all := []string{"status", "responded_at", "ended_at"}
+	check("sender, a member", sender, all...)
+	check("answerer, a member", admin, all...)
+	e.orgs.leave(e.companyA, sender)
+	check("sender, left", sender)
+	check("answerer, the sender left", admin, all...)
+	e.orgs.leave(e.clubA, admin)
+	check("answerer, left", admin, "responded_at")
+}
+
 // TestInquiry_Retention (club_inquiry_closed): an inquiry goes with its
 // messages 12 months after its last activity: the closing of a closed one,
 // the last message of an accepted one. An unapproved policy counts only.

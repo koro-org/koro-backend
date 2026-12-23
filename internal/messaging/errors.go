@@ -43,8 +43,9 @@ var (
 		"An open inquiry to this organization about the same subject exists")
 	// ErrInquiryNotTaken: the host takes no such inquiry from the company now:
 	// it declined one without an event within InquiryDeclineCooldown, or it
-	// blocked the company (BE-292). One answer for both, without a date, as
-	// the contact requests' 404: the company is never told of a block.
+	// blocked the company (BE-292). One answer for both, without a date or a
+	// reason, as the contact requests' 404: the answer never names a block,
+	// which is not a promise that the company cannot infer one.
 	ErrInquiryNotTaken = problem.New(problem.Conflict, "messaging.inquiry_not_taken",
 		"The organization is not taking this inquiry now")
 	// ErrInquiryDailyLimit: the company wrote MaxInquiriesPerDay inquiries
